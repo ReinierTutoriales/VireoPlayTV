@@ -1796,7 +1796,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.27 release candidate
 
-Base `20df62a` includes #238 and #239. The signed rules channel carries generation `1798308291`. The APK build and device checks are pending.
+Work merged in #238 to #241, #243 and #246, plus the [audit fixes](#fixes-from-the-audit-of-0127-2026-12-27). The packaged rules are generation `1798387456`, pending publication on the signed channel. The final APK build and the device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patches 0001 and 0026 changed, 0030 to 0033 are new, and the native content filter changed, so the engine must be rebuilt. Verify version 0.1.27 (127), package and signing certificate.
 - TV checks follow publication. Install over 0.1.26 and check that preferences and sign-in survive, then startup, playback, quality, history, resume point and ad blocking.
@@ -2522,7 +2522,7 @@ Owner report on 0.1.26: in Music, videos of subscriptions that have nothing to d
 - **APK.** [Run 52017646348](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52017646348) built `48fd890` (android-arm, gold): 83,035,436 bytes, SHA-256 `7d5347f2bce9f7f09abf11647afd71f8faeb76427dcf747877d608513d2582c6`, debug signature. The 33 patches compile, patch 0033 included. Not seen on a TV.
 - **Tests.** [Run 52031387260](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52031387260) on the same commit: 26 of 27 passed, the second media server among them. `ChangesTheRequestFormTheServerRejects`, new since 0.1.26, failed at its last form.
 - **Cause.** A fault of the test. It loaded the packaged rules but looked for the member that only the test rules name (`vireoplayFallback`). The same calls through the C ABI on this host change to `lactMilliseconds` with the packaged rules, and to `vireoplayFallback` with the test rules. The change of form works in the APK as built.
-- **Now.** The test keeps the test rules its fixture already loads. No product code changed.
+- **Now.** The test keeps the test rules its fixture already loads. No product code changed. Repeated on `7d25896`: 27 of 27 passed ([run 52038257225](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52038257225)).
 - **Superseded.** The owner chose on 2026-12-27 to include the [frame rate switch](#frame-rate-label-with-its-own-switch-2026-12-27) in 0.1.27 and build again from `main`. This APK is not published.
 
 ## Frame rate label with its own switch (2026-12-27)
@@ -2558,3 +2558,57 @@ Owner report on 0.1.26: in Music, videos of subscriptions that have nothing to d
 
 - **Cause.** The five settings only remove entries from the client's `guide` response. The text did not say so.
 - **Change.** Text only, for the five entries: it is removed if YouTube sends it, and cannot be added. No entry is added by VireoPlayTV.
+
+## Fixes from the audit of 0.1.27 (2026-12-27)
+
+The owner brought an external audit of `33a8610`. Each finding was checked in the code; the three faults have a test that fails on `33a8610` and passes now.
+
+| Finding | Result | Now |
+|---|---|---|
+| The end of an ad advances the queue and skips the requested video | Reproduced, on `ended` and on `seeked`, also when the player drops `ad-showing` just before | An ad with its own source does not end the session. The end of the video still opens the next entry, once |
+| An error of another media element withdraws the stream start guard | Reproduced | Only the element that plays the title counts |
+| Stall recovery can watch a secondary video while loading | Reproduced: a preview that loads beside the title took over its watch, and the title was never reloaded | A preview is not watched, and recovery acts only on the element that plays the title. With several elements and none identified, it does nothing |
+| Build documentation out of date | Confirmed, except one point: the engine test it lists as pending had already passed, 27 of 27 | Updated here and in PENDING-WORK.md |
+
+- **Age of the first one.** The session has always taken the end of an ad for the end of the video. 0.1.27 made it likely, because it takes every ad with its own source to its end.
+- **Found on the way.** "Up next" could be announced in the last seconds of an ad of a minute or more. It waits for the video.
+- **Unchanged.** Blocking, rules, the jumps over ads, protected playback and the engine patches.
+- **Not verified.** Nothing ran on a TV.
+
+## Rules reviewed by request type (2026-12-27)
+
+A second external audit looked at FluxShield. Its three findings were reproduced through the Rust C ABI with the previous list, generation `1798316243`.
+
+| Finding | Before | Generation `1798387456` |
+|---|---|---|
+| `youtube.com/pagead/adview` sent as `ping` | Allowed | Blocked, also as `other` |
+| `youtube.googleapis.com/youtubei/v1/player/ad_break` | Allowed | Blocked |
+| `youtubei/v1/log_event_extra`, which only resembles a telemetry path | Blocked | Allowed |
+
+- **Same faults elsewhere.** `api/stats/ads`, `ptracking` and `userpaneltv-pa` also depended on the request type. `player/ad_break` and `get_midroll_info` also matched longer names. All follow the same criterion now.
+- **Left open on purpose.** Media under `youtube.com/pagead/`: a refused video could stop playback. No Google domain is blocked as a whole.
+- **Before and after.** 972 decisions, 108 addresses by nine request types: 33 changed to blocked, all on the ad and measurement addresses above, and 36 to allowed, all on four look-alike names. Sign-in, OAuth2, Widevine provisioning, licenses, playback, history, `att/get` and `atr` did not change.
+- **New tests.** Both fail with the previous list: covered addresses are blocked, and essential ones allowed, as any kind of request.
+- **Activity.** It adds the ads jumped over beside the ad breaks on screen. The numbers stay in memory, as before.
+- **Selective recovery.** Already in place: the stream start guard, the request forms and the second media host each withdraw on their own. Nothing changed.
+- **Checks.** 102 engine tests in debug and release, format, clippy, the upstream rule watch without pending changes, and `npm run check` with 499 tests.
+- **Not verified.** No capture shows the TV client using the first two variants, so they are preventive. Nothing ran on a TV.
+
+## Cheaper filtering with hidden channels (2026-12-27)
+
+The owner brought a prototype for `response.rs`: the hidden channel list is borrowed from the settings instead of copied into a new string per channel. It was measured again before adopting it, and extended.
+
+- **Change.** The items are borrowed. The two rules that name hidden channels, tiles and lockups, now share one sorted list; each built its own. The list is not validated a second time per rule, because `Options::parse` already did.
+- **Same decisions.** 36,000 comparisons of the previous code, the prototype and this one, with changed bodies and options: identical output. 7,592 of them depended on the options.
+- **Cost.** One response of Home with 60 tiles and their channels, 30 KB, from the option text to the rewritten body. The x86-64 column is time; the ARMv7 one is instructions under QEMU, without loading the rules.
+
+| Hidden channels | x86-64 before | Prototype | Now | ARMv7 before | Prototype | Now |
+|---|---|---|---|---|---|---|
+| 0 | 25.7 µs | 25.2 µs | 25.4 µs | 601 k | 598 k | 598 k |
+| 20 | 39.1 µs | 35.0 µs | 33.2 µs | 936 k | 865 k | 814 k |
+| 200 | 104.8 µs | 70.9 µs | 53.6 µs | 2,530 k | 1,964 k | 1,405 k |
+
+- **What it means.** With 200 hidden channels, 44 % fewer ARMv7 instructions per response; without hidden channels, no difference. It saves microseconds on each list response. It does not block more ads, and nobody would notice it on screen.
+- **Player container.** `StitchedAdSkipper.syncVideo` looked it up twice; now once.
+- **Not adopted.** Responses without rules: the engine already discards every address outside the YouTube API before calling Rust, so there was nothing worth saving. `ads.fast-forward` stays in the engine and the rules for older clients.
+- **Not verified.** Not measured on a TV and not compiled into an APK.

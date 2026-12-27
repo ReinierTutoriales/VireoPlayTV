@@ -42,14 +42,17 @@ Las capas actúan en este orden. Cada una cubre lo que se escapa de la anterior:
 
 La prueba `packaged_rules_cover_every_reviewed_endpoint_and_key` cruza el inventario con la lista empaquetada: si una fuente añade una ruta o alguien retira una regla, falla y obliga a decidir.
 
+Dos pruebas más recorren las direcciones con cada tipo de solicitud que distingue el interceptor. `covered_addresses_are_blocked_as_any_kind_of_request` exige que lo revisado se bloquee se envíe como se envíe. `essential_services_are_allowed_as_any_kind_of_request` exige que [estas direcciones](../engine/content-filter/tests/fixtures/network-allowed.txt) sigan abiertas: inicio de sesión, licencias DRM, reproducción, historial y rutas que solo se parecen a una bloqueada. Al añadir una regla de red, añade ahí su ruta parecida.
+
 **Telemetría: qué se corta y qué se deja.**
 
 | Destino | Decisión |
 |---|---|
-| `log_event`, `api/stats/ads`, `ptracking`, `pagead`, `userpaneltv-pa` | Bloqueado. |
+| `log_event`, `api/stats/ads`, `ptracking`, `pagead`, `userpaneltv-pa` | Bloqueado. Desde la generación 1798387456, con cualquier tipo de solicitud; antes `pagead` pasaba si se enviaba como `ping`. En `pagead` se siguen permitiendo vídeo, estilos y fuentes. |
 | `adtrafficquality.google`, `2mdn.net`, `adservice.google.*`, `google.*/pagead/`, `fcmatch`, `csi.gstatic.com` | Bloqueado desde la generación 1798122434. |
 | `client_204`, `csi_204`, `gen_204`, `youtube.com/error_204`, `play.google.com/log`, `google-analytics.com`, `googletagmanager.com` | Bloqueado desde la generación 1798254701. `generate_204` comprueba la conexión y sigue permitido. Desde la generación 1798299516 también se cortan sin parámetros en la dirección, por ejemplo al enviarlos por POST. |
 | `log_event` y `player/ad_break` en `youtubei.googleapis.com` | Bloqueado desde la generación 1798299516. Es la misma API en su dominio propio, que está exento del resto de reglas. |
+| `player/ad_break` en `youtube.googleapis.com` | Bloqueado desde la generación 1798387456. Preventivo: no se ha visto al cliente de TV usar ese dominio para esta ruta. |
 | Identificador publicitario de Android | La página recibe un identificador a cero y el seguimiento limitado ([parche 0026](../engine/cobalt/patches/0026-no-engine-telemetry.patch)). Quitar el permiso solo bastaba desde Android 13: en versiones anteriores se entregaba el real. Requiere APK. |
 | Informes de fallos de Cobalt a `clients2.google.com/cr/report` | No pasan por FluxShield: los envía un proceso nativo. El [parche 0016](../engine/cobalt/patches/0016-local-crash-reports.patch) los deja en el aparato. Requiere APK. |
 | Informes de error de red del navegador (`gvt2.com` y similares) | Cobalt ya deniega su envío: no tiene gestor de permisos y Chromium los rechaza. Sin cambios. |
@@ -101,6 +104,8 @@ Si un anuncio escapa a las capas de red, se distinguen los casos por la duració
 
 No se salta en contenido protegido, en directos ni cuando se desconoce la duración del vídeo. Un anuncio más largo que el vídeo tampoco se salta. El servidor puede contar el salto como anuncio no visto; no se ha medido si reacciona. Código: [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
 
+**El final de un anuncio no es el final del vídeo.** Al terminar un anuncio con fuente propia, la sesión del vídeo sigue abierta: la cola, el canal y el temporizador no avanzan. Vale también si el reproductor quita `ad-showing` justo antes de avisar del final. Un anuncio cosido al final del vídeo sí termina con él. Código: `endsAd` en [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
+
 **Por qué se espera un segundo en el anuncio cosido.** Tras un salto, el reproductor puede seguir informando del anuncio anterior. Saltar con ese dato quitaría vídeo. Por eso el inicio calculado del anuncio tiene que ser el mismo en dos lecturas separadas por un segundo de reproducción: un dato atrasado se queda quieto mientras el vídeo avanza, y no pasa la comprobación.
 
 **Sin confirmar en TV.** La señal se ha visto usar en la web de escritorio. Si el reproductor de TV no ofrece `getProgressState` o la marca `SSAP, AD`, el anuncio sigue, igual que antes. El salto no evita que el servidor inserte el anuncio.
@@ -113,7 +118,7 @@ No se salta en contenido protegido, en directos ni cuando se desconoce la duraci
 |---|---|
 | Ningún anuncio en pantalla | Nada cambia y no se crea ningún temporizador. |
 | Primera pausa publicitaria (`ad-showing`) con FluxShield activo | [stream-start-guard.ts](../modules/content/stream-start-guard.ts) envía la opción `ads.block-stream-start`. La regla `!vf-stream-start block if ads.block-stream-start` bloquea `initplayback` con `source=youtube` y `c=TVHTML5` en `googlevideo.com`. Vale desde el vídeo siguiente. |
-| Un vídeo falla o no tiene metadatos en 15 segundos con la app visible | Se retira hasta reiniciar la app. |
+| El vídeo pedido falla o no tiene metadatos en 15 segundos con la app visible | Se retira hasta reiniciar la app. El fallo de otro elemento, por ejemplo una vista previa, no cuenta. |
 | Tres pausas publicitarias más con la vía cerrada | Se retira: los anuncios llegan por otro sitio y el viaje extra no aporta nada. |
 
 No es un ajuste y no se guarda en los del usuario. El registro local anota `ads.streamStart` con el estado y el motivo. El vídeo que revela el fallo puede tardar esos 15 segundos; los siguientes ya usan el camino normal. La regla llega por el canal firmado, pero solo actúa con un APK que la entienda.
@@ -226,6 +231,7 @@ Está en FluxShield, bajo «Versión de reglas». Suma lo ocurrido desde que se 
 | Formas de pedir vídeo sin anuncios rechazadas | Con 1 está en uso la forma 2 y con 2 la forma 3. Con 3 se agotaron y volvió la primera. Si aparece a menudo, anotar el número y revisar el orden de las reglas. |
 | Respuestas de vídeo sin longitud | Respuestas SABR que no declaran su tamaño. Desde 0.1.27 se comprueba la espera en las 32 primeras de cada reproducción; las demás pasan sin comprobar. |
 | Pausas publicitarias en pantalla | Veces que el reproductor activó `ad-showing` durante la reproducción, con la aceleración encendida o apagada. Varios anuncios seguidos cuentan como una. Es el dato que confirma que un anuncio escapó. |
+| Anuncios saltados | Veces que se llevó un anuncio a su final. Si hay pausas en pantalla y este número no sube, el salto no actuó. |
 | Excepción antigua de filtrado | Debe valer cero desde 0.1.24. En clientes anteriores indicaba una excepción aplicable a la ruta, sin confirmar que hubiera publicidad. |
 | Con error del servidor, en otro formato, demasiado grandes o ilegibles | Respuestas que una regla nombra y pasaron intactas. El motivo indica la ruta del código que hay que revisar. |
 

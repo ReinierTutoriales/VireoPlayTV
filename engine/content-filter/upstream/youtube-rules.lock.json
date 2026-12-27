@@ -427,8 +427,8 @@
     "||youtube.com/api/stats/ads?": {
       "source": "easyprivacy/easyprivacy_specific.txt",
       "decision": "covered",
-      "note": "||youtube.com/api/stats/ads^$xmlhttprequest,ping,image",
-      "as_rule": "||youtube.com/api/stats/ads^$xmlhttprequest,ping,image",
+      "note": "||youtube.com/api/stats/ads^",
+      "as_rule": "||youtube.com/api/stats/ads^",
       "sample": "xmlhttprequest\thttps://www.youtube.com/api/stats/ads?ad=1"
     },
     "||youtube.com/api/stats/atr?ns=*&ver=2&cmt=1.*&fs=0&*&euri&lact=$xhr,method=post,badfilter": {
@@ -466,8 +466,8 @@
     "||youtube.com/pagead/": {
       "source": "easylist/easylist_specific_block.txt",
       "decision": "covered",
-      "note": "||youtube.com/pagead/$script,xmlhttprequest,image,subdocument",
-      "as_rule": "||youtube.com/pagead/$script,xmlhttprequest,image,subdocument",
+      "note": "||youtube.com/pagead/$script,xmlhttprequest,image,subdocument,ping,other",
+      "as_rule": "||youtube.com/pagead/$script,xmlhttprequest,image,subdocument,ping,other",
       "sample": "image\thttps://www.youtube.com/pagead/adview?x=1"
     },
     "||youtube.com/pcs/activeview?": {
@@ -483,8 +483,8 @@
     "||youtube.com/ptracking?html5=1&video_id=*&cpn=*&ei=*&ptk=youtube_*&pltype=content": {
       "source": "easyprivacy/easyprivacy_specific.txt",
       "decision": "covered",
-      "note": "||youtube.com/ptracking^$xmlhttprequest,ping,image",
-      "as_rule": "||youtube.com/ptracking^$xmlhttprequest,ping,image",
+      "note": "||youtube.com/ptracking^",
+      "as_rule": "||youtube.com/ptracking^",
       "sample": "ping\thttps://www.youtube.com/ptracking?html5=1&video_id=ABCDEFGHIJK&cpn=1&ei=1&ptk=youtube_tv&pltype=content"
     },
     "||youtube.com/redirect?*^q=http$urlskip=?q +https": {
@@ -515,12 +515,12 @@
     "||youtube.com/youtubei/v1/log_event": {
       "source": "ubo/privacy.txt",
       "decision": "adopted",
-      "as": "||youtube.com/youtubei/v1/log_event"
+      "as": "||youtube.com/youtubei/v1/log_event^"
     },
     "||youtube.com/youtubei/v1/player/ad_break": {
       "source": "easylist/easylist_specific_block.txt",
       "decision": "adopted",
-      "as": "||youtube.com/youtubei/v1/player/ad_break",
+      "as": "||youtube.com/youtubei/v1/player/ad_break^",
       "note": "own rule for the endpoint confirmed in the TV player script; no EasyList text is reused beyond the endpoint address"
     },
     "||youtube.com^$removeparam=pp": {

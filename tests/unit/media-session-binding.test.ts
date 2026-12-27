@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { VireoPlayRuntime } from '../../core/runtime/vireoplay-runtime.js';
 
 function videoFixture(): HTMLVideoElement {
@@ -1865,5 +1865,128 @@ it('reloads a stuck title with the client command when the player has no load me
   } finally {
     vi.useRealTimers();
     view.dispatchEvent(new Event('pagehide'));
+  }
+});
+
+describe('the end of an ad', () => {
+  /** A 600-second video with an entry waiting, whose element holds an ad first. */
+  async function withAd(source: { duration: number; joined?: boolean }) {
+    const classes = new Set(['ad-showing']);
+    const root = { classList: { contains: (name: string) => classes.has(name) } };
+    const video = Object.assign(videoFixture(), {
+      closest: () => root, muted: false, mediaKeys: null, currentTime: 1, duration: source.duration,
+    });
+    const opened: string[] = [];
+    const runtime = new VireoPlayRuntime({
+      onOpenQueuedVideo: ({ videoId }) => { opened.push(videoId); return true; },
+      getContentLength: () => 600,
+      getStitchedAd: () => (source.joined ? { position: 15, length: 15 } : undefined),
+    });
+    await runtime.start();
+    await runtime.config.update((s) => ({ ...s, contentFilter: { ...s.contentFilter, enabled: true } }));
+    runtime.player.bind(video, { videoId: 'requested00' });
+    runtime.queue.add({ videoId: 'queued00001' });
+    const send = (name: string, state: Partial<Record<'ended' | 'currentTime' | 'duration' | 'mediaKeys', unknown>> = {}): void => {
+      Object.assign(video, state);
+      video.dispatchEvent(new Event(name));
+    };
+    return { classes, opened, runtime, send, video };
+  }
+
+  it.each([
+    ['ended', true], ['seeked', true], ['ended', false], ['seeked', false],
+  ])('leaves the queue alone on %s, with the mark still there: %s', async (event, marked) => {
+    const { classes, opened, runtime, send, video } = await withAd({ duration: 30 });
+    try {
+      send('timeupdate');
+      expect(video.currentTime).toBe(30);
+      if (!marked) classes.clear();
+      send(event, { ended: true });
+      expect(opened).toEqual([]);
+      expect(runtime.playback.getSnapshot()).toMatchObject({ videoId: 'requested00' });
+      // The video plays in the same element, and its own end opens the entry.
+      classes.clear();
+      send('playing', { ended: false, currentTime: 1, duration: 600 });
+      send('timeupdate', { currentTime: 599 });
+      send('ended', { ended: true });
+      expect(opened).toEqual(['queued00001']);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('does not announce the next video over an ad that plays to its end', async () => {
+    const { classes, runtime, send } = await withAd({ duration: 90 });
+    const show = vi.spyOn(runtime.ui, 'showUpNext');
+    try {
+      send('timeupdate', { mediaKeys: {}, currentTime: 85 });
+      expect(show).not.toHaveBeenCalled();
+      classes.clear();
+      send('timeupdate', { duration: 600, currentTime: 595 });
+      expect(show).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('is the end of the video when the ad is its last part', async () => {
+    const { opened, runtime, send } = await withAd({ duration: 615, joined: true });
+    try {
+      send('ended', { ended: true, currentTime: 615 });
+      expect(opened).toEqual(['queued00001']);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});
+
+it('watches the start of the title only, beside a preview that loads and fails', async () => {
+  const { activateTvDocument } = await import('../../core/runtime/tv-document.js');
+  const { StreamStartGuard } = await import('../../modules/content/stream-start-guard.js');
+  const error = vi.spyOn(StreamStartGuard.prototype, 'noteError').mockImplementation(() => undefined);
+  const element = () => {
+    const player = {
+      setPlaybackQualityRange: vi.fn(), seekTo: vi.fn(), loadVideoById: vi.fn(),
+      getPlayerResponse: () => ({ videoDetails: { videoId: 'abcDEF12345' } }),
+      classList: { contains: () => false },
+    };
+    const video = Object.assign(videoFixture(), {
+      tagName: 'VIDEO', readyState: 0, isConnected: true, parentElement: player, closest: () => player,
+    });
+    return { player, video };
+  };
+  const title = element();
+  const preview = element();
+  const videos = [preview.video, title.video];
+  const doc = Object.assign(new EventTarget(), {
+    visibilityState: 'visible', getElementById: () => title.player, querySelector: () => title.player,
+    getElementsByTagName: () => ({ length: videos.length, item: (index: number) => videos[index] ?? null }),
+    querySelectorAll: () => Object.assign([title.video], { item: () => title.video }),
+  });
+  const view = Object.assign(new EventTarget(), {
+    location: { href: 'https://www.youtube.com/tv#/watch?v=abcDEF12345' }, document: doc,
+  });
+  Object.assign(view, { top: view });
+  vi.useFakeTimers();
+  try {
+    activateTvDocument(view as unknown as Window);
+    await vi.advanceTimersByTimeAsync(0);
+    doc.dispatchEvent(eventFrom('loadstart', title.video));
+    await vi.advanceTimersByTimeAsync(1000);
+    doc.dispatchEvent(eventFrom('loadstart', preview.video));
+    await vi.advanceTimersByTimeAsync(23_500);
+    expect(preview.player.loadVideoById).not.toHaveBeenCalled();
+    expect(title.player.loadVideoById.mock.calls).toEqual([['abcDEF12345', 0]]);
+
+    Object.assign(preview.video, { error: { code: 4 } });
+    doc.dispatchEvent(eventFrom('error', preview.video));
+    expect(error).not.toHaveBeenCalled();
+    Object.assign(title.video, { error: { code: 4 } });
+    doc.dispatchEvent(eventFrom('error', title.video));
+    expect(error).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    view.dispatchEvent(new Event('pagehide'));
+    error.mockRestore();
   }
 });

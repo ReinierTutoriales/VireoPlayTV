@@ -57,10 +57,15 @@ export class MediaSessionBinding {
       if (video.paused) return 'paused';
       return video.readyState >= 3 ? 'playing' : 'buffering';
     };
+    // The end of an ad with its own source is not the end of the video: the queue would open its
+    // next entry and skip what the viewer asked for. The session waits for the video.
+    const settle = (phase: PlaybackPhase): void => {
+      if (phase !== 'ended' || !this.adSkipper?.endsAd(video)) update(phase);
+    };
     for (const [event, phase] of Object.entries(phases)) {
-      video.addEventListener(event, () => update(phase), { signal });
+      video.addEventListener(event, () => settle(phase), { signal });
     }
-    video.addEventListener('seeked', () => update(mediaPhase()), { signal });
+    video.addEventListener('seeked', () => settle(mediaPhase()), { signal });
     for (const event of ['timeupdate', 'durationchange', 'ratechange']) {
       video.addEventListener(event, () => {
         if (event === 'timeupdate') this.adSkipper?.onTimeUpdate();

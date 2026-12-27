@@ -18,25 +18,27 @@
 ||csi.gstatic.com^$third-party
 ||imasdk.googleapis.com^$third-party
 ||googletagservices.com^$third-party
-||youtube.com/api/stats/ads^$xmlhttprequest,ping,image
-||youtube.com/pagead/$script,xmlhttprequest,image,subdocument
-||youtube.com/ptracking^$xmlhttprequest,ping,image
+! These name only ads and measurement, so they hold for any kind of request. Media under
+! /pagead/ stays open: a refused video could stop playback.
+||youtube.com/api/stats/ads^
+||youtube.com/pagead/$script,xmlhttprequest,image,subdocument,ping,other
+||youtube.com/ptracking^
 
 ! Adapted from uBlock Origin uAssets (GPL-3.0, https://github.com/uBlockOrigin/uAssets), checked 2026-12-05:
 ! TV client ad-stream initialization (filters/filters.txt). `important` overrides the googlevideo playback exception below.
 /^https?:\/\/(?:[a-z0-9-]+\.)*googlevideo\.com\/initplayback\?(?:[^&#]*&)*(?:source=youtube&(?:[^&#]*&)*c=TVHTML5&(?:[^&#]*&)*oad=[^&#]*|source=youtube&(?:[^&#]*&)*oad=[^&#]*&(?:[^&#]*&)*c=TVHTML5|c=TVHTML5&(?:[^&#]*&)*source=youtube&(?:[^&#]*&)*oad=[^&#]*|c=TVHTML5&(?:[^&#]*&)*oad=[^&#]*&(?:[^&#]*&)*source=youtube|oad=[^&#]*&(?:[^&#]*&)*source=youtube&(?:[^&#]*&)*c=TVHTML5|oad=[^&#]*&(?:[^&#]*&)*c=TVHTML5&(?:[^&#]*&)*source=youtube)(?:[&#]|$)/$xmlhttprequest,important,domain=youtube.com
 ! Client telemetry batches (filters/privacy.txt).
-||youtube.com/youtubei/v1/log_event
+||youtube.com/youtubei/v1/log_event^
 ! Mid-roll ad-break requests. The endpoint was confirmed in the TV player script (player 05692067,
 ! 2026-12-05). The rule states only that endpoint address; EasyList lists the same endpoint.
-||youtube.com/youtubei/v1/player/ad_break
+||youtube.com/youtubei/v1/player/ad_break^
 ! The older mid-roll request. A live player response for the TV client carried its address in
 ! `adBreakServiceRenderer.getAdBreakUrl` (2026-12-23). The prune rules remove that schedule; this
 ! covers a schedule they miss.
-||youtube.com/get_midroll_info
+||youtube.com/get_midroll_info^
 ! Audience panel measurement: device token, registration and playback logging. The client asks for
 ! it only after its eligibility probe fails, and plays without it (client script, 2026-12-23).
-||userpaneltv-pa.googleapis.com^$xmlhttprequest
+||userpaneltv-pa.googleapis.com^
 ! Google measurement beacons, script error reports, activity log and analytics. `generate_204`, the
 ! connection check, stays allowed.
 /client_204^
@@ -63,6 +65,7 @@
 ||youtubei.googleapis.com/youtubei/v1/log_event^$important
 ||youtube.googleapis.com/youtubei/v1/log_event^
 ||youtubei.googleapis.com/youtubei/v1/player/ad_break^$important
+||youtube.googleapis.com/youtubei/v1/player/ad_break^
 
 ! Pure-CSS cosmetic hiding for the TV ad slot element present in the current client (no executable scriptlets).
 ! Ad data is removed from responses by the prune rules below; this is a fallback. User-choice

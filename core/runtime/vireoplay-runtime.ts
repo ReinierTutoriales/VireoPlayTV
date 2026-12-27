@@ -346,8 +346,7 @@ export class VireoPlayRuntime {
       playback: this.playback,
       getDimAfterMinutes: () => this.config.get().display.dimAfterMinutes,
     });
-    const isAdShowing = (): boolean =>
-      findAdStateElement(this.player.getActiveVideo())?.classList?.contains('ad-showing') ?? false;
+    const isAdShowing = (): boolean => this.isAdShowing();
     this.resume = new FluxResume({
       storage,
       isEnabled: () => this.config.get().ui.resumePosition,
@@ -739,6 +738,7 @@ export class VireoPlayRuntime {
               capped: count('streamWaitsCapped'),
               servers: count('mediaHostChanges'),
               ads: this.stitchedAds.adBreaksShown,
+              passed: this.stitchedAds.adsPassed,
               skipped: skipped.join(', ') || this.ui.text('shield.noneSkipped'),
             });
           },
@@ -1059,6 +1059,10 @@ export class VireoPlayRuntime {
   }
 
   /** Names the next video over the end of this one, and until that one plays. */
+  private isAdShowing(): boolean {
+    return findAdStateElement(this.player.getActiveVideo())?.classList?.contains('ad-showing') ?? false;
+  }
+
   private syncUpNext({ sessionId, phase, currentTimeSec, durationSec, playbackRate }: PlaybackSessionSnapshot): void {
     const shown = this.upNext;
     if (shown && shown.sessionId !== sessionId) {
@@ -1067,7 +1071,7 @@ export class VireoPlayRuntime {
     }
     if (phase === 'idle' || phase === 'ended') return;
     const near = durationSec !== null && durationSec >= UP_NEXT_MIN_DURATION_SEC && currentTimeSec > 0 &&
-      durationSec - currentTimeSec <= UP_NEXT_SEC * Math.max(1, playbackRate) && !this.stitchedAds.isActive() &&
+      durationSec - currentTimeSec <= UP_NEXT_SEC * Math.max(1, playbackRate) && !this.isAdShowing() &&
       !this.isRepeating();
     if (!near) {
       this.clearUpNext();
