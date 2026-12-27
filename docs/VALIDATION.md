@@ -2551,3 +2551,10 @@ Owner report on 0.1.26: in Music, videos of subscriptions that have nothing to d
 | On, or no record | a1 a2 a3 b1 | a1 a2 a3 b1 |
 
 - **Not verified.** Not compiled into an APK, and not run on a TV or against YouTube. If the client stores the setting in another way on some device, playback goes on as before. On a TV: turn the setting off, open a video from a channel and let it end.
+
+## News and Sports in the side menu (2026-12-27)
+
+[Issue 244](https://github.com/ReinierTutoriales/VireoPlayTV/issues/244) on 0.1.26: both stay out of the side menu whatever the setting says. The reporter then found that they are missing from the official app on the same TV too: the client does not send them.
+
+- **Cause.** The five settings only remove entries from the client's `guide` response. The text did not say so.
+- **Change.** Text only, for the five entries: it is removed if YouTube sends it, and cannot be added. No entry is added by VireoPlayTV.
