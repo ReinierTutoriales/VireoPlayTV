@@ -175,6 +175,8 @@ export interface FluxUISettings {
   readonly showResolution: boolean;
   /** Shows the playing audio format (codec, layout, DRC) in the player HUD. */
   readonly showAudio: boolean;
+  /** Shows the frame rate requested from the TV in the player HUD. */
+  readonly showFrameRate: boolean;
   readonly clock24Hour: boolean;
   readonly reduceMotion: boolean;
   /** Scale of every VireoPlayTV surface. */
@@ -409,6 +411,7 @@ const DEFAULT_SETTINGS: VireoPlaySettings = {
     showClock: false,
     showResolution: false,
     showAudio: false,
+    showFrameRate: false,
     clock24Hour: false,
     reduceMotion: false,
     menuSize: 'normal',
@@ -761,6 +764,7 @@ function migrateSettings(raw: unknown): {
       showClock: readBoolean(uiRaw['showClock'], DEFAULT_SETTINGS.ui.showClock),
       showResolution: readBoolean(uiRaw['showResolution'], DEFAULT_SETTINGS.ui.showResolution),
       showAudio: readBoolean(uiRaw['showAudio'], DEFAULT_SETTINGS.ui.showAudio),
+      showFrameRate: readBoolean(uiRaw['showFrameRate'], DEFAULT_SETTINGS.ui.showFrameRate),
       clock24Hour: readBoolean(uiRaw['clock24Hour'], DEFAULT_SETTINGS.ui.clock24Hour),
       reduceMotion: readBoolean(uiRaw['reduceMotion'], DEFAULT_SETTINGS.ui.reduceMotion),
       menuSize: MENU_SIZES.find((size) => size === uiRaw['menuSize']) ?? DEFAULT_SETTINGS.ui.menuSize,

@@ -1142,6 +1142,24 @@ it('shows the playing audio only while its switch is on', async () => {
   }
 });
 
+it('shows the requested frame rate only while its switch is on', async () => {
+  // Issue 242 (0.1.26): matching the TV refresh rate always printed the rate over the video.
+  const runtime = new VireoPlayRuntime({ document: null });
+  await runtime.start();
+  try {
+    vi.spyOn(runtime.display, 'getRequestedFps').mockReturnValue(24);
+    const hud = vi.spyOn(runtime.ui, 'updatePlayerHud');
+    runtime.player.bind(videoFixture(), { videoId: 'first' });
+    expect(hud.mock.calls.at(-1)?.[0].requestedFrameRate).toBeNull();
+    await runtime.config.update((s) => ({ ...s, ui: { ...s.ui, showFrameRate: true } }));
+    expect(hud.mock.calls.at(-1)?.[0].requestedFrameRate).toBe(24);
+    await runtime.config.update((s) => ({ ...s, ui: { ...s.ui, showFrameRate: false } }));
+    expect(hud.mock.calls.at(-1)?.[0].requestedFrameRate).toBeNull();
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 it('keeps the HUD clear of the client screens: watch route, playing and a resting remote', async () => {
   // Owner device photos (0.1.16): the resolution HUD stayed over the home rows while a preview
   // played and over the watch-next shelf while the player controls were open.

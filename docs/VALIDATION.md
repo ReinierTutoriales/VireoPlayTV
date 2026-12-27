@@ -2523,3 +2523,12 @@ Owner report on 0.1.26: in Music, videos of subscriptions that have nothing to d
 - **Tests.** [Run 52031387260](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52031387260) on the same commit: 26 of 27 passed, the second media server among them. `ChangesTheRequestFormTheServerRejects`, new since 0.1.26, failed at its last form.
 - **Cause.** A fault of the test. It loaded the packaged rules but looked for the member that only the test rules name (`vireoplayFallback`). The same calls through the C ABI on this host change to `lactMilliseconds` with the packaged rules, and to `vireoplayFallback` with the test rules. The change of form works in the APK as built.
 - **Now.** The test keeps the test rules its fixture already loads. No product code changed.
+
+## Frame rate label with its own switch (2026-12-27)
+
+[Issue 242](https://github.com/ReinierTutoriales/VireoPlayTV/issues/242) on 0.1.26: a frame rate stays at the bottom left of every video. Base `7d25896`.
+
+- **Cause (static).** With "Match the TV refresh rate" on, the HUD always printed the rate requested from the TV. The resolution and audio labels had a switch; this one did not. 0.1.27 behaves the same.
+- **Change.** New switch "Show frame rate on screen" in Video → Advanced, off by default and available while rate matching is on. Matching itself does not change. A viewer who wants the label turns it on.
+- **Regression.** `tests/unit/media-session-binding.test.ts`: a requested rate reaches the HUD only while the switch is on.
+- **Not verified.** Not compiled into an APK and not checked on a TV. The issue has no screenshot; the cause comes from the code and its description.
