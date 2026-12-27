@@ -1147,7 +1147,7 @@ export class VireoPlayRuntime {
   public syncPlayerHud(): void {
     const snap = this.playback.getSnapshot();
     const queueItems = this.queue.getItems();
-    const { showResolution, showAudio } = this.config.get().ui;
+    const { showResolution, showAudio, showFrameRate } = this.config.get().ui;
     const video = showResolution || showAudio ? this.player.getActiveVideo() : null;
     const videoId = snap.videoId;
     this.ui.updatePlayerHud({
@@ -1156,7 +1156,7 @@ export class VireoPlayRuntime {
       playbackRate: snap.playbackRate,
       queueIndex: this.queue.getCurrentIndex(),
       queueTotal: queueItems.length,
-      requestedFrameRate: this.display.getRequestedFps(),
+      requestedFrameRate: showFrameRate ? this.display.getRequestedFps() : null,
       qualityLabel: showResolution && video && video.videoWidth > 0 && video.videoHeight > 0
         ? `${video.videoWidth}×${video.videoHeight}` : null,
       audioLabel: showAudio && video && videoId ? this.playingAudio?.(video, videoId) ?? null : null,
@@ -1191,7 +1191,10 @@ export class VireoPlayRuntime {
       if (changed.length > 0) {
         this.queueModuleEnablement(current, changed);
       }
-      if (previous.ui.showResolution !== current.ui.showResolution || previous.ui.showAudio !== current.ui.showAudio) {
+      if (
+        previous.ui.showResolution !== current.ui.showResolution || previous.ui.showAudio !== current.ui.showAudio ||
+        previous.ui.showFrameRate !== current.ui.showFrameRate
+      ) {
         this.syncPlayerHud();
       }
       if (previous.display.dimAfterMinutes !== current.display.dimAfterMinutes) {

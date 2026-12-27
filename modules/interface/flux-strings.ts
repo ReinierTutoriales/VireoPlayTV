@@ -614,6 +614,10 @@ const ES_ITEMS: Readonly<Record<string, { readonly label: string; readonly descr
     label: 'Mostrar resolución en pantalla',
     description: 'Muestra la resolución del video mientras se reproduce',
   },
+  'ui.showFrameRate': {
+    label: 'Mostrar fotogramas en pantalla',
+    description: 'Muestra la frecuencia pedida a la TV mientras se reproduce un video',
+  },
   'display.dimAfterMinutes': {
     label: 'Atenuar la pantalla',
     description: 'Tras este tiempo sin usar el control',

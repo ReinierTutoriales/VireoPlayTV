@@ -397,7 +397,7 @@ const SHIELD_ROWS: ReadonlySet<string> = new Set([
 export function disabledDependency(id: string, settings: VireoPlaySettings): FluxMessageKey | null {
   if (SHIELD_ROWS.has(id) && !settings.contentFilter.enabled) return 'dependency.shield';
   if (id.startsWith('smartSkip.') && id !== 'smartSkip.enabled' && !settings.smartSkip.enabled) return 'dependency.skip';
-  if ((id === 'display.seamlessOnly' || id === 'display.switchHoldMs') &&
+  if ((id === 'display.seamlessOnly' || id === 'display.switchHoldMs' || id === 'ui.showFrameRate') &&
       !(settings.display.enabled && settings.display.autoFrameRate)) return 'dependency.display';
   return null;
 }
@@ -656,6 +656,14 @@ const DEFAULT_SETTINGS_ITEMS: readonly FluxUISettingItem[] = [
     "Shows the playing video's resolution while it plays",
     (s) => s.ui.showResolution,
     (s) => ({ ...s, ui: { ...s.ui, showResolution: !s.ui.showResolution } }),
+  ),
+  boolItem(
+    'ui.showFrameRate',
+    'VideoMore',
+    'Show frame rate on screen',
+    'Shows the frame rate requested from the TV while a video plays',
+    (s) => s.ui.showFrameRate,
+    (s) => ({ ...s, ui: { ...s.ui, showFrameRate: !s.ui.showFrameRate } }),
   ),
   boolItem(
     'ui.numberKeySeek',
@@ -1071,7 +1079,7 @@ const SUBPAGES: readonly FluxUISubpageLayout[] = [
     id: 'VideoMore', parent: 'Video',
     sections: [
       { title: null, rows: ['smartSpeed.preferredCodec', 'display.seamlessOnly', 'display.switchHoldMs'] },
-      { title: 'section.nowPlaying', rows: ['ui.showResolution', 'playback.videoState'] },
+      { title: 'section.nowPlaying', rows: ['ui.showResolution', 'ui.showFrameRate', 'playback.videoState'] },
     ],
   },
   { id: 'AudioMore', parent: 'Audio', sections: [{ title: null, rows: ['ui.showAudio', 'playback.audioInfo'] }] },
@@ -1149,6 +1157,7 @@ export const ROW_ICONS: Readonly<Record<string, FluxIcon>> = {
   'display.seamlessOnly': 'swap_horiz',
   'display.switchHoldMs': 'pause_circle',
   'ui.showResolution': 'aspect_ratio',
+  'ui.showFrameRate': '60fps_select',
   'playback.videoState': 'info',
   'smartSpeed.audioFormat': 'surround_sound',
   'smartSpeed.audioLanguage': 'translate',
