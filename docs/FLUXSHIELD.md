@@ -42,14 +42,17 @@ Las capas actúan en este orden. Cada una cubre lo que se escapa de la anterior:
 
 La prueba `packaged_rules_cover_every_reviewed_endpoint_and_key` cruza el inventario con la lista empaquetada: si una fuente añade una ruta o alguien retira una regla, falla y obliga a decidir.
 
+Dos pruebas más recorren las direcciones con cada tipo de solicitud que distingue el interceptor. `covered_addresses_are_blocked_as_any_kind_of_request` exige que lo revisado se bloquee se envíe como se envíe. `essential_services_are_allowed_as_any_kind_of_request` exige que [estas direcciones](../engine/content-filter/tests/fixtures/network-allowed.txt) sigan abiertas: inicio de sesión, licencias DRM, reproducción, historial y rutas que solo se parecen a una bloqueada. Al añadir una regla de red, añade ahí su ruta parecida.
+
 **Telemetría: qué se corta y qué se deja.**
 
 | Destino | Decisión |
 |---|---|
-| `log_event`, `api/stats/ads`, `ptracking`, `pagead`, `userpaneltv-pa` | Bloqueado. |
+| `log_event`, `api/stats/ads`, `ptracking`, `pagead`, `userpaneltv-pa` | Bloqueado. Desde la generación 1798387456, con cualquier tipo de solicitud; antes `pagead` pasaba si se enviaba como `ping`. En `pagead` se siguen permitiendo vídeo, estilos y fuentes. |
 | `adtrafficquality.google`, `2mdn.net`, `adservice.google.*`, `google.*/pagead/`, `fcmatch`, `csi.gstatic.com` | Bloqueado desde la generación 1798122434. |
 | `client_204`, `csi_204`, `gen_204`, `youtube.com/error_204`, `play.google.com/log`, `google-analytics.com`, `googletagmanager.com` | Bloqueado desde la generación 1798254701. `generate_204` comprueba la conexión y sigue permitido. Desde la generación 1798299516 también se cortan sin parámetros en la dirección, por ejemplo al enviarlos por POST. |
 | `log_event` y `player/ad_break` en `youtubei.googleapis.com` | Bloqueado desde la generación 1798299516. Es la misma API en su dominio propio, que está exento del resto de reglas. |
+| `player/ad_break` en `youtube.googleapis.com` | Bloqueado desde la generación 1798387456. Preventivo: no se ha visto al cliente de TV usar ese dominio para esta ruta. |
 | Identificador publicitario de Android | La página recibe un identificador a cero y el seguimiento limitado ([parche 0026](../engine/cobalt/patches/0026-no-engine-telemetry.patch)). Quitar el permiso solo bastaba desde Android 13: en versiones anteriores se entregaba el real. Requiere APK. |
 | Informes de fallos de Cobalt a `clients2.google.com/cr/report` | No pasan por FluxShield: los envía un proceso nativo. El [parche 0016](../engine/cobalt/patches/0016-local-crash-reports.patch) los deja en el aparato. Requiere APK. |
 | Informes de error de red del navegador (`gvt2.com` y similares) | Cobalt ya deniega su envío: no tiene gestor de permisos y Chromium los rechaza. Sin cambios. |
@@ -228,6 +231,7 @@ Está en FluxShield, bajo «Versión de reglas». Suma lo ocurrido desde que se 
 | Formas de pedir vídeo sin anuncios rechazadas | Con 1 está en uso la forma 2 y con 2 la forma 3. Con 3 se agotaron y volvió la primera. Si aparece a menudo, anotar el número y revisar el orden de las reglas. |
 | Respuestas de vídeo sin longitud | Respuestas SABR que no declaran su tamaño. Desde 0.1.27 se comprueba la espera en las 32 primeras de cada reproducción; las demás pasan sin comprobar. |
 | Pausas publicitarias en pantalla | Veces que el reproductor activó `ad-showing` durante la reproducción, con la aceleración encendida o apagada. Varios anuncios seguidos cuentan como una. Es el dato que confirma que un anuncio escapó. |
+| Anuncios saltados | Veces que se llevó un anuncio a su final. Si hay pausas en pantalla y este número no sube, el salto no actuó. |
 | Excepción antigua de filtrado | Debe valer cero desde 0.1.24. En clientes anteriores indicaba una excepción aplicable a la ruta, sin confirmar que hubiera publicidad. |
 | Con error del servidor, en otro formato, demasiado grandes o ilegibles | Respuestas que una regla nombra y pasaron intactas. El motivo indica la ruta del código que hay que revisar. |
 

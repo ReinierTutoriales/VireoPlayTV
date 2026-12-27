@@ -1635,6 +1635,79 @@ mod tests {
         unsafe { vireoplay_content_filter_destroy(handle) };
     }
 
+    /// Every kind the interceptor can name for a request that is not a page
+    /// (`MapToAdblockResourceType`, patch 0001), and `subdocument`.
+    const REQUEST_KINDS: [&CStr; 9] = [
+        c"xmlhttprequest",
+        c"ping",
+        c"image",
+        c"script",
+        c"stylesheet",
+        c"font",
+        c"media",
+        c"subdocument",
+        c"other",
+    ];
+
+    fn blocks_as(handle: *const VireoplayContentFilter, url: &str, kind: &CStr) -> bool {
+        let url = CString::new(url).unwrap();
+        // SAFETY: All inputs live through this synchronous call.
+        unsafe {
+            vireoplay_content_filter_blocks(
+                handle,
+                url.as_ptr(),
+                c"https://www.youtube.com".as_ptr(),
+                kind.as_ptr(),
+                c"POST".as_ptr(),
+                ptr::null(),
+            )
+        }
+    }
+
+    /// A rule that names an ad address must hold however the client sends the request.
+    #[test]
+    fn covered_addresses_are_blocked_as_any_kind_of_request() {
+        let handle = default_handle();
+        let api = [
+            "https://www.youtube.com",
+            "https://youtubei.googleapis.com",
+            "https://youtube.googleapis.com",
+        ]
+        .iter()
+        .flat_map(|host| {
+            ["log_event", "player/ad_break"].map(|path| format!("{host}/youtubei/v1/{path}"))
+        });
+        let samples = include_str!("../tests/fixtures/network-coverage.tsv")
+            .lines()
+            .map(|line| line.split_once('\t').unwrap().1.to_owned())
+            // The media host also serves the video: its rule stays on the kind the client uses.
+            .filter(|url| !url.contains("googlevideo.com"));
+        for url in samples.chain(api) {
+            for kind in REQUEST_KINDS {
+                // That rule names its kinds: a refused video could stop playback, and an ad
+                // address does not serve styles or fonts.
+                let open = url.contains("www.youtube.com/pagead/")
+                    && [c"media", c"stylesheet", c"font"].contains(&kind);
+                assert_eq!(blocks_as(handle, &url, kind), !open, "{url} as {kind:?}");
+            }
+        }
+        // SAFETY: This is the only owner.
+        unsafe { vireoplay_content_filter_destroy(handle) };
+    }
+
+    /// Sign-in, licenses, playback, history and addresses that only resemble a blocked one.
+    #[test]
+    fn essential_services_are_allowed_as_any_kind_of_request() {
+        let handle = default_handle();
+        for url in include_str!("../tests/fixtures/network-allowed.txt").lines() {
+            for kind in REQUEST_KINDS {
+                assert!(!blocks_as(handle, url, kind), "{url} as {kind:?}");
+            }
+        }
+        // SAFETY: This is the only owner.
+        unsafe { vireoplay_content_filter_destroy(handle) };
+    }
+
     #[test]
     fn stream_start_closes_only_with_its_option_and_only_for_the_tv_client() {
         const SEEN: &str = "feed.shorts,ads.block-stream-start";

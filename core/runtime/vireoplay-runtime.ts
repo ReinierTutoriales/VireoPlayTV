@@ -738,6 +738,7 @@ export class VireoPlayRuntime {
               capped: count('streamWaitsCapped'),
               servers: count('mediaHostChanges'),
               ads: this.stitchedAds.adBreaksShown,
+              passed: this.stitchedAds.adsPassed,
               skipped: skipped.join(', ') || this.ui.text('shield.noneSkipped'),
             });
           },

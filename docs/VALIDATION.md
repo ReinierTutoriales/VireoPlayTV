@@ -1796,7 +1796,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.27 release candidate
 
-Work merged in #238 to #241, #243 and #246, plus the [audit fixes](#fixes-from-the-audit-of-0127-2026-12-27). The packaged rules are generation `1798316243`. The final APK build and the device checks are pending.
+Work merged in #238 to #241, #243 and #246, plus the [audit fixes](#fixes-from-the-audit-of-0127-2026-12-27). The packaged rules are generation `1798387456`, pending publication on the signed channel. The final APK build and the device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patches 0001 and 0026 changed, 0030 to 0033 are new, and the native content filter changed, so the engine must be rebuilt. Verify version 0.1.27 (127), package and signing certificate.
 - TV checks follow publication. Install over 0.1.26 and check that preferences and sign-in survive, then startup, playback, quality, history, resume point and ad blocking.
@@ -2574,3 +2574,22 @@ The owner brought an external audit of `33a8610`. Each finding was checked in th
 - **Found on the way.** "Up next" could be announced in the last seconds of an ad of a minute or more. It waits for the video.
 - **Unchanged.** Blocking, rules, the jumps over ads, protected playback and the engine patches.
 - **Not verified.** Nothing ran on a TV.
+
+## Rules reviewed by request type (2026-12-27)
+
+A second external audit looked at FluxShield. Its three findings were reproduced through the Rust C ABI with the previous list, generation `1798316243`.
+
+| Finding | Before | Generation `1798387456` |
+|---|---|---|
+| `youtube.com/pagead/adview` sent as `ping` | Allowed | Blocked, also as `other` |
+| `youtube.googleapis.com/youtubei/v1/player/ad_break` | Allowed | Blocked |
+| `youtubei/v1/log_event_extra`, which only resembles a telemetry path | Blocked | Allowed |
+
+- **Same faults elsewhere.** `api/stats/ads`, `ptracking` and `userpaneltv-pa` also depended on the request type. `player/ad_break` and `get_midroll_info` also matched longer names. All follow the same criterion now.
+- **Left open on purpose.** Media under `youtube.com/pagead/`: a refused video could stop playback. No Google domain is blocked as a whole.
+- **Before and after.** 972 decisions, 108 addresses by nine request types: 33 changed to blocked, all on the ad and measurement addresses above, and 36 to allowed, all on four look-alike names. Sign-in, OAuth2, Widevine provisioning, licenses, playback, history, `att/get` and `atr` did not change.
+- **New tests.** Both fail with the previous list: covered addresses are blocked, and essential ones allowed, as any kind of request.
+- **Activity.** It adds the ads jumped over beside the ad breaks on screen. The numbers stay in memory, as before.
+- **Selective recovery.** Already in place: the stream start guard, the request forms and the second media host each withdraw on their own. Nothing changed.
+- **Checks.** 102 engine tests in debug and release, format, clippy, the upstream rule watch without pending changes, and `npm run check` with 499 tests.
+- **Not verified.** No capture shows the TV client using the first two variants, so they are preventive. Nothing ran on a TV.

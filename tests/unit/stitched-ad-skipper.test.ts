@@ -213,6 +213,7 @@ describe('ads with a source of their own', () => {
     h.skipper.onTimeUpdate();
     expect(h.video.currentTime).toBe(15);
     expect(h.skipper.adBreaksShown).toBe(1);
+    expect(h.skipper.adsPassed).toBe(2);
     h.root.classes.delete('ad-showing');
     Object.assign(h.video, { duration: 600, currentTime: 4 });
     h.skipper.onTimeUpdate();

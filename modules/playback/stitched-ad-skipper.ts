@@ -102,6 +102,7 @@ export class StitchedAdSkipper {
   /** The ad on screen is part of the video's own source. */
   private joined = false;
   private breaks = 0;
+  private passed = 0;
   private saved: { muted: boolean; rate: number; applied?: number } | null = null;
 
   public constructor(private readonly deps: StitchedAdSkipperDeps) {}
@@ -209,6 +210,7 @@ export class StitchedAdSkipper {
     this.joined = false;
     if (duration - currentTime < 1) return;
     this.jumps += 1;
+    this.passed += 1;
     video.currentTime = duration;
   }
 
@@ -239,6 +241,7 @@ export class StitchedAdSkipper {
     if (currentTime - known.seenAt < STITCHED_CONFIRM_SEC || end - currentTime < 1) return;
     this.stitched = null;
     this.jumps += 1;
+    this.passed += 1;
     video.currentTime = end;
   }
 
@@ -253,6 +256,11 @@ export class StitchedAdSkipper {
   /** Ad breaks the player showed since the app started while FluxShield was on. */
   public get adBreaksShown(): number {
     return this.breaks;
+  }
+
+  /** Jumps over an ad since the app started. With `adBreaksShown`, it tells ads passed from ads left. */
+  public get adsPassed(): number {
+    return this.passed;
   }
 
   /** True during a detected residual ad, including protected mute-only playback. */
