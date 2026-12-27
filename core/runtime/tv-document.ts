@@ -777,7 +777,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     canRecover: (video) => currentTitle !== null && protectedTitle === null && !video.mediaKeys && video.isConnected &&
       !video.paused && !video.ended && video.error === null && doc.visibilityState !== 'hidden' &&
       view.navigator?.onLine !== false && !findAdStateElement(video)?.classList.contains('ad-showing') &&
-      (video.readyState === 0 || runtime.player.getActiveVideo() === video),
+      (runtime.player.getActiveVideo() === video || (video.readyState === 0 && playsTitle(video) === true)),
     seek: (video) => {
       const player = findPlayer(video, 'seekTo');
       if (player?.seekTo) player.seekTo(video.currentTime, true);
@@ -1123,6 +1123,29 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     return reported !== null && reported !== id && recentRouteIds.includes(reported);
   };
 
+  /** The element that plays the title `id`, or null when the page holds several and none is known. */
+  const pageVideo = (id: string | null): HTMLVideoElement | null => {
+    const videos = doc.getElementsByTagName('video');
+    if (videos.length <= 1 || !id) return videos.length === 1 ? videos.item(0) : null;
+    // A preview can coexist with the active player. Keep that player only
+    // while it remains in this document and belongs to the current route.
+    const bound = runtime.player.getBoundVideo(id);
+    for (let index = 0; bound && index < videos.length; index += 1) {
+      if (videos.item(index) === bound) return bound;
+    }
+    const playerVideos = doc.querySelectorAll?.<HTMLVideoElement>('#movie_player video, .html5-video-player video');
+    // Without an existing binding, only a unique player-scoped match is safe.
+    return playerVideos?.length === 1 ? playerVideos.item(0) : null;
+  };
+  /** Whether `video` plays the title on screen; null when nothing on the page tells. */
+  const playsTitle = (video: HTMLVideoElement): boolean | null => {
+    if (currentTitle === null) return false;
+    const found = pageVideo(currentTitle);
+    if (found) return found === video;
+    const reported = readPlayerVideoId(video);
+    return reported === null ? null : reported === currentTitle;
+  };
+
   // Every event, route change and setting change runs this. A failure in it, for example from the
   // page's own code, must not stop VireoPlayTV: the next event tries again.
   const sync = (): void => {
@@ -1226,26 +1249,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       followChannel(tvRoute(current), id);
       noteRouteId(id);
     }
-    const videos = doc.getElementsByTagName('video');
-    let video = videos.length === 1 ? videos.item(0) : null;
-    if (id && videos.length > 1) {
-      const boundVideo = runtime.player.getBoundVideo(id);
-      // A preview can coexist with the active player. Keep that player only
-      // while it remains in this document and belongs to the current route.
-      for (let index = 0; boundVideo && index < videos.length; index += 1) {
-        if (videos.item(index) === boundVideo) {
-          video = boundVideo;
-          break;
-        }
-      }
-      if (!video) {
-        const playerVideos = doc.querySelectorAll?.<HTMLVideoElement>(
-          '#movie_player video, .html5-video-player video',
-        );
-        // Without an existing binding, only a unique player-scoped match is safe.
-        if (playerVideos?.length === 1) video = playerVideos.item(0);
-      }
-    }
+    let video = pageVideo(id);
     if (id && video && holdsEarlierVideo(video, id)) video = null;
     // A route-matched response can disappear before the new element has metadata.
     const metadata = id ? readPlayerMetadata(doc, id) : null;
@@ -1561,8 +1565,10 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     doc.addEventListener('loadstart', (event) => {
       const video = event.target as HTMLVideoElement | null;
       if (video?.tagName === 'VIDEO' && findPlayer(video, 'setPlaybackQualityRange')) {
+        // A preview that loads beside the title must not take over its watch.
+        if (playsTitle(video) === false) return;
         watchStart(video);
-        if (currentTitle !== null) stall.noteWaiting(video);
+        stall.noteWaiting(video);
       }
     }, { capture: true, signal });
     const handleBuffering = (event: Event): void => {
@@ -1606,10 +1612,11 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     doc.addEventListener(
       'error',
       (event) => {
-        const target = event.target as { readonly readyState?: unknown; readonly error?: unknown } | null;
+        const target = event.target as HTMLVideoElement | null;
         if (target && typeof target.readyState === 'number' && 'error' in target) {
-          if (target.error) streamStart.noteError();
           sync();
+          // A preview or a sound that fails says nothing about how the title starts.
+          if (target.error && playsTitle(target) === true) streamStart.noteError();
         }
       },
       { capture: true, signal },
@@ -1672,8 +1679,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     }, { capture: true, signal });
     doc.addEventListener('ended', (event) => {
       const video = runtime.player.getActiveVideo();
-      if (!video || event.target !== video || !video.ended ||
-          findAdStateElement(video)?.classList.contains('ad-showing')) return;
+      if (!video || event.target !== video || !video.ended || runtime.stitchedAds.endsAd(video)) return;
       const { videoId, sessionId } = runtime.playback.getSnapshot();
       const url = new URL(view.location.href);
       if (!videoId || watchId(url) !== videoId) return;

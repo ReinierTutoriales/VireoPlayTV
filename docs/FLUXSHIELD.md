@@ -101,6 +101,8 @@ Si un anuncio escapa a las capas de red, se distinguen los casos por la duració
 
 No se salta en contenido protegido, en directos ni cuando se desconoce la duración del vídeo. Un anuncio más largo que el vídeo tampoco se salta. El servidor puede contar el salto como anuncio no visto; no se ha medido si reacciona. Código: [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
 
+**El final de un anuncio no es el final del vídeo.** Al terminar un anuncio con fuente propia, la sesión del vídeo sigue abierta: la cola, el canal y el temporizador no avanzan. Vale también si el reproductor quita `ad-showing` justo antes de avisar del final. Un anuncio cosido al final del vídeo sí termina con él. Código: `endsAd` en [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
+
 **Por qué se espera un segundo en el anuncio cosido.** Tras un salto, el reproductor puede seguir informando del anuncio anterior. Saltar con ese dato quitaría vídeo. Por eso el inicio calculado del anuncio tiene que ser el mismo en dos lecturas separadas por un segundo de reproducción: un dato atrasado se queda quieto mientras el vídeo avanza, y no pasa la comprobación.
 
 **Sin confirmar en TV.** La señal se ha visto usar en la web de escritorio. Si el reproductor de TV no ofrece `getProgressState` o la marca `SSAP, AD`, el anuncio sigue, igual que antes. El salto no evita que el servidor inserte el anuncio.
@@ -113,7 +115,7 @@ No se salta en contenido protegido, en directos ni cuando se desconoce la duraci
 |---|---|
 | Ningún anuncio en pantalla | Nada cambia y no se crea ningún temporizador. |
 | Primera pausa publicitaria (`ad-showing`) con FluxShield activo | [stream-start-guard.ts](../modules/content/stream-start-guard.ts) envía la opción `ads.block-stream-start`. La regla `!vf-stream-start block if ads.block-stream-start` bloquea `initplayback` con `source=youtube` y `c=TVHTML5` en `googlevideo.com`. Vale desde el vídeo siguiente. |
-| Un vídeo falla o no tiene metadatos en 15 segundos con la app visible | Se retira hasta reiniciar la app. |
+| El vídeo pedido falla o no tiene metadatos en 15 segundos con la app visible | Se retira hasta reiniciar la app. El fallo de otro elemento, por ejemplo una vista previa, no cuenta. |
 | Tres pausas publicitarias más con la vía cerrada | Se retira: los anuncios llegan por otro sitio y el viaje extra no aporta nada. |
 
 No es un ajuste y no se guarda en los del usuario. El registro local anota `ads.streamStart` con el estado y el motivo. El vídeo que revela el fallo puede tardar esos 15 segundos; los siguientes ya usan el camino normal. La regla llega por el canal firmado, pero solo actúa con un APK que la entienda.

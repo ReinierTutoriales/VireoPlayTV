@@ -99,6 +99,8 @@ export class StitchedAdSkipper {
   private jumps = 0;
   private stitched: { start: number; length: number; seenAt: number } | null = null;
   private adOnScreen = false;
+  /** The ad on screen is part of the video's own source. */
+  private joined = false;
   private breaks = 0;
   private saved: { muted: boolean; rate: number; applied?: number } | null = null;
 
@@ -156,6 +158,18 @@ export class StitchedAdSkipper {
     return this.isActive() || this.awaitingContentTime || this.jumps > 0;
   }
 
+  /**
+   * Whether the source of `video` that just ended is an ad, so the video itself goes on. The player
+   * can drop the mark before the end is reported; until time passes without it, the ad still counts.
+   * An ad joined to the video ends with it: that end is the video's.
+   */
+  public endsAd(video: HTMLVideoElement): boolean {
+    const root = findAdStateElement(video);
+    const showing = root?.classList?.contains('ad-showing') ?? false;
+    if (!showing && !(this.adOnScreen && video === this.countedVideo)) return false;
+    return !this.joined && this.joinedAd(video, this.deps.contentLength?.() ?? 0) === undefined;
+  }
+
   public onTimeUpdate(): void {
     if (!this.isActive()) this.awaitingContentTime = false;
     // One read per time update; a break of several ads keeps the class and counts once.
@@ -165,6 +179,7 @@ export class StitchedAdSkipper {
     if (!showing) {
       this.jumps = 0;
       this.stitched = null;
+      this.joined = false;
     }
     if (!showing || !(this.deps.isCounting?.() ?? false)) return;
     if (began) {
@@ -191,6 +206,7 @@ export class StitchedAdSkipper {
       this.passStitchedAd(video, length);
       return;
     }
+    this.joined = false;
     if (duration - currentTime < 1) return;
     this.jumps += 1;
     video.currentTime = duration;
@@ -206,12 +222,12 @@ export class StitchedAdSkipper {
    */
   private passStitchedAd(video: HTMLVideoElement, contentLength: number): void {
     const { duration, currentTime } = video;
-    const ad = contentLength > 0 && Number.isFinite(duration) ? this.deps.stitchedAd?.(video) : undefined;
-    if (!ad || ad.length > MAX_AD_SEC || ad.length >= contentLength - AD_LENGTH_MARGIN_SEC ||
-        duration < contentLength + ad.length - AD_LENGTH_MARGIN_SEC) {
+    const ad = this.joinedAd(video, contentLength);
+    if (!ad) {
       this.stitched = null;
       return;
     }
+    this.joined = true;
     const start = currentTime - ad.position;
     const known = this.stitched;
     if (!known || known.length !== ad.length || Math.abs(known.start - start) > STITCHED_DRIFT_SEC ||
@@ -224,6 +240,14 @@ export class StitchedAdSkipper {
     this.stitched = null;
     this.jumps += 1;
     video.currentTime = end;
+  }
+
+  /** The declared ad, when the video's timeline is long enough to hold both. */
+  private joinedAd(video: HTMLVideoElement, contentLength: number): StitchedAdProgress | undefined {
+    const { duration } = video;
+    const ad = contentLength > 0 && Number.isFinite(duration) ? this.deps.stitchedAd?.(video) : undefined;
+    return ad && ad.length <= MAX_AD_SEC && ad.length < contentLength - AD_LENGTH_MARGIN_SEC &&
+      duration >= contentLength + ad.length - AD_LENGTH_MARGIN_SEC ? ad : undefined;
   }
 
   /** Ad breaks the player showed since the app started while FluxShield was on. */
