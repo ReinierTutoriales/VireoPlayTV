@@ -2533,3 +2533,28 @@ Owner report on 0.1.26: in Music, videos of subscriptions that have nothing to d
 - **Change.** New switch "Show frame rate on screen" in Video → Advanced, off by default and available while rate matching is on. Matching itself does not change. A viewer who wants the label turns it on.
 - **Regression.** `tests/unit/media-session-binding.test.ts`: a requested rate reaches the HUD only while the switch is on.
 - **Not verified.** Not compiled into an APK and not checked on a TV. The issue has no screenshot; the cause comes from the code and its description.
+
+## Autoplay turned off in YouTube (2026-12-27)
+
+[Issue 245](https://github.com/ReinierTutoriales/VireoPlayTV/issues/245) on 0.1.26: with "Autoplay next video" off, a video opened from a channel is followed by the next one. Base `a82c99b`. The owner stopped the second 0.1.27 build ([run 52124776234](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52124776234)) to include this.
+
+- **Cause.** At the end of a video our channel order opened the next one without asking for the client's setting. 0.1.27 would have extended that to the whole channel page and to the rows of Music, subscriptions and the library.
+- **Change.** With the setting off, the end is left to the client and the next video of a channel or row is not announced. The next-track key, "Next in queue" and FluxQueue act as before. With the setting on nothing changes.
+- **Where the setting is read.** The client keeps it in local storage: `yt.leanback.default::AUTONAV_FOR_LIVING_ROOM`, by account ID, and `AUTONAV_FOR_SIGN_OUT` for a guest; `last-identity-used` names the account. The names come from the public code of other TV clients. It is only read, at the end of a video and near it, and never sent.
+- **Unknown record.** It counts as on, which is the client's default.
+- **Checks.** `npm run check` steps: 492 tests, types, lint, documents and bundle, on Node 22. In Chromium, the bundle of `a82c99b` and this one on a synthetic page that imitates the client, a channel with `a1 a2 a3 b1`:
+
+| Setting | Before | Now |
+|---|---|---|
+| Off, signed in | a1 a2 a3 b1 | a1, stops, nothing announced; the next-track key opens a2 |
+| Off, guest | a1 a2 a3 b1 | a1, stops, nothing announced; the next-track key opens a2 |
+| On, or no record | a1 a2 a3 b1 | a1 a2 a3 b1 |
+
+- **Not verified.** Not compiled into an APK, and not run on a TV or against YouTube. If the client stores the setting in another way on some device, playback goes on as before. On a TV: turn the setting off, open a video from a channel and let it end.
+
+## News and Sports in the side menu (2026-12-27)
+
+[Issue 244](https://github.com/ReinierTutoriales/VireoPlayTV/issues/244) on 0.1.26: both stay out of the side menu whatever the setting says. The reporter then found that they are missing from the official app on the same TV too: the client does not send them.
+
+- **Cause.** The five settings only remove entries from the client's `guide` response. The text did not say so.
+- **Change.** Text only, for the five entries: it is removed if YouTube sends it, and cannot be added. No entry is added by VireoPlayTV.

@@ -73,6 +73,8 @@ What plays next, in this order: the entries of FluxQueue, the list or mix the vi
 - **Home and search.** One row mixes subjects, so the client's related video follows, as before.
 - **Mixes.** A song whose card carries a hidden mix follows the row. A card that is a mix plays as a mix.
 
+**With YouTube's "Autoplay next video" off**, for the account in use, a channel or row does not go on by itself and no next video is announced: the client ends as it does without VireoPlayTV. The next-track key and "Next in queue" still open the next one, and FluxQueue, which the viewer fills, still plays in order. VireoPlayTV has no switch of its own for this. [Validation](VALIDATION.md#autoplay-turned-off-in-youtube-2026-12-27)
+
 Shorts, collections without a video of their own and premieres that are not out are passed over. Going back to an earlier video keeps the order. Choosing another card, another playlist or leaving the player ends it.
 
 The next video of the queue, the channel or the row is named with its thumbnail in the last 12 seconds and until it plays. The remote's next-track key and "Next in queue" open it. A video opened this way that has no metadata after 20 seconds is passed over, up to three in a row. No network request is made to find videos. [Validation](VALIDATION.md#what-plays-next-in-music-and-channels-2026-12-26)

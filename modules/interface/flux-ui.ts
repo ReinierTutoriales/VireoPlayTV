@@ -595,7 +595,7 @@ const DEFAULT_SETTINGS_ITEMS: readonly FluxUISettingItem[] = [
       `contentFilter.guide.${entry}`,
       'Hidden',
       GUIDE_ENTRY_TEXT[entry],
-      'Removes this entry from the side menu',
+      'Removes it if YouTube sends it; it cannot be added',
       (s) => s.contentFilter.hiddenGuideEntries.includes(entry),
       // Rebuilt in GUIDE_ENTRIES order so the stored list stays canonical.
       (s) => ({
