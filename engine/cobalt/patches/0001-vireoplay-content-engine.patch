@@ -2071,7 +2071,7 @@ new file mode 100644
 index 0000000..bb2deb4
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc
-@@ -0,0 +1,1095 @@
+@@ -0,0 +1,1093 @@
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
@@ -2599,8 +2599,6 @@ index 0000000..bb2deb4
 +  const std::string request =
 +      R"({"playbackContext":{"contentPlaybackContext":{"vis":0}}})";
 +  auto* service = ContentEngineService::GetInstance();
-+  service->ResetForTesting();
-+  ASSERT_TRUE(service->EnsureBundledRulesLoaded());
 +  const GURL player(kPlayerUrl);
 +  auto marked = [&](const std::string& member) {
 +    const std::optional<std::vector<uint8_t>> body =

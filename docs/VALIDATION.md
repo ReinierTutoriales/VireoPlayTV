@@ -2516,3 +2516,10 @@ Owner report on 0.1.26: in Music, videos of subscriptions that have nothing to d
 - **Checks.** Full unit and regression suite (488 tests), types, lint and bundle on Node 22.
 - **Not verified.** Nothing ran on a TV or against YouTube. The addresses of channel, Music and playlist pages (`browse?c=…`) agree with what another client reads on real TVs; no capture of a music channel is in this repository. If the client keeps the suggestions outside its watch element, a repeat simply stays.
 - **Limit.** A collection card that names no video cannot be opened next, so the order passes to the next videos of the page. Only what the client has loaded is followed.
+
+## 0.1.27 engine build and content engine tests (2026-12-27)
+
+- **APK.** [Run 52017646348](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52017646348) built `48fd890` (android-arm, gold): 83,035,436 bytes, SHA-256 `7d5347f2bce9f7f09abf11647afd71f8faeb76427dcf747877d608513d2582c6`, debug signature. The 33 patches compile, patch 0033 included. Not seen on a TV.
+- **Tests.** [Run 52031387260](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52031387260) on the same commit: 26 of 27 passed, the second media server among them. `ChangesTheRequestFormTheServerRejects`, new since 0.1.26, failed at its last form.
+- **Cause.** A fault of the test. It loaded the packaged rules but looked for the member that only the test rules name (`vireoplayFallback`). The same calls through the C ABI on this host change to `lactMilliseconds` with the packaged rules, and to `vireoplayFallback` with the test rules. The change of form works in the APK as built.
+- **Now.** The test keeps the test rules its fixture already loads. No product code changed.
