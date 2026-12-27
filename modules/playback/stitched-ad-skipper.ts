@@ -109,9 +109,10 @@ export class StitchedAdSkipper {
 
   /** Recheck the live container on binding or preference changes, including a reused video. */
   public syncVideo(video: HTMLVideoElement | null): void {
-    if (video && this.deps.isEnabled()) this.attach(video, findAdStateElement(video));
+    const root = findAdStateElement(video);
+    if (video && this.deps.isEnabled()) this.attach(video, root);
     else this.detach();
-    this.countedRoot = findAdStateElement(video);
+    this.countedRoot = root;
     this.countedVideo = video;
   }
 

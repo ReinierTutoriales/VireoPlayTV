@@ -2593,3 +2593,22 @@ A second external audit looked at FluxShield. Its three findings were reproduced
 - **Selective recovery.** Already in place: the stream start guard, the request forms and the second media host each withdraw on their own. Nothing changed.
 - **Checks.** 102 engine tests in debug and release, format, clippy, the upstream rule watch without pending changes, and `npm run check` with 499 tests.
 - **Not verified.** No capture shows the TV client using the first two variants, so they are preventive. Nothing ran on a TV.
+
+## Cheaper filtering with hidden channels (2026-12-27)
+
+The owner brought a prototype for `response.rs`: the hidden channel list is borrowed from the settings instead of copied into a new string per channel. It was measured again before adopting it, and extended.
+
+- **Change.** The items are borrowed. The two rules that name hidden channels, tiles and lockups, now share one sorted list; each built its own. The list is not validated a second time per rule, because `Options::parse` already did.
+- **Same decisions.** 36,000 comparisons of the previous code, the prototype and this one, with changed bodies and options: identical output. 7,592 of them depended on the options.
+- **Cost.** One response of Home with 60 tiles and their channels, 30 KB, from the option text to the rewritten body. The x86-64 column is time; the ARMv7 one is instructions under QEMU, without loading the rules.
+
+| Hidden channels | x86-64 before | Prototype | Now | ARMv7 before | Prototype | Now |
+|---|---|---|---|---|---|---|
+| 0 | 25.7 µs | 25.2 µs | 25.4 µs | 601 k | 598 k | 598 k |
+| 20 | 39.1 µs | 35.0 µs | 33.2 µs | 936 k | 865 k | 814 k |
+| 200 | 104.8 µs | 70.9 µs | 53.6 µs | 2,530 k | 1,964 k | 1,405 k |
+
+- **What it means.** With 200 hidden channels, 44 % fewer ARMv7 instructions per response; without hidden channels, no difference. It saves microseconds on each list response. It does not block more ads, and nobody would notice it on screen.
+- **Player container.** `StitchedAdSkipper.syncVideo` looked it up twice; now once.
+- **Not adopted.** Responses without rules: the engine already discards every address outside the YouTube API before calling Rust, so there was nothing worth saving. `ads.fast-forward` stays in the engine and the rules for older clients.
+- **Not verified.** Not measured on a TV and not compiled into an APK.

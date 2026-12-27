@@ -9,6 +9,8 @@
 //! Any uncertainty (malformed JSON, excessive depth or size, unexpected URL) leaves the
 //! response unchanged: pruning fails open and never blocks playback.
 
+use std::sync::Arc;
+
 use crate::rotation::PlayerResponse;
 
 /// Largest response body that is inspected. Larger bodies pass through unchanged.
@@ -61,8 +63,11 @@ enum Step {
     Element,
 }
 
+/// Items of an option list, sorted for binary search.
+type Items<'a> = Arc<[&'a [u8]]>;
+
 #[derive(Debug, Clone, PartialEq)]
-enum Test {
+enum Test<'a> {
     Exists,
     /// Exact raw JSON token: `true`, `"TEXT"` or a number written as in the response.
     Equals(Vec<u8>),
@@ -72,8 +77,9 @@ enum Test {
     AtLeastOption,
     /// String equal to one of the `|`-separated items given with the rule's option.
     EqualsOption,
-    /// Raw string token equal to one of these quoted tokens, sorted for binary search.
-    OneOf(Vec<Vec<u8>>),
+    /// String equal to one of these unquoted items, borrowed from the settings. Rules that name
+    /// the same option share them.
+    OneOf(Items<'a>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,7 +87,10 @@ enum Action {
     /// Removes this member, with its value, wherever it appears.
     Member(Vec<u8>),
     /// Drops every array element whose object matches the path test.
-    Element { path: Vec<Step>, test: Test },
+    Element {
+        path: Vec<Step>,
+        test: Test<'static>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +180,14 @@ fn is_item_list(value: &str) -> bool {
     })
 }
 
+/// The `|`-separated items, sorted and without repeats.
+fn sorted_items(value: &str) -> Items<'_> {
+    let mut items: Vec<&[u8]> = value.split('|').map(str::as_bytes).collect();
+    items.sort_unstable();
+    items.dedup();
+    items.into()
+}
+
 fn is_option_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 32
@@ -226,7 +243,8 @@ impl PruneRules {
             })
             .filter(|(rule, value)| match &rule.action {
                 // A threshold taken from an option needs that option to carry a number, and a
-                // list test needs that option to carry items.
+                // list test needs that option to carry items. `Options::parse` accepts only
+                // numbers and lists, so a long list is not checked again for each rule.
                 Action::Element {
                     test: Test::AtLeastOption,
                     ..
@@ -234,7 +252,7 @@ impl PruneRules {
                 Action::Element {
                     test: Test::EqualsOption,
                     ..
-                } => value.is_some_and(is_item_list),
+                } => value.is_some_and(|value| number(value).is_none() || is_item_list(value)),
                 _ => true,
             })
     }
@@ -281,6 +299,7 @@ impl PruneRules {
         }
         let mut members = Vec::new();
         let mut elements = Vec::new();
+        let mut items: Option<(Option<&str>, Items<'_>)> = None;
         for (rule, value) in self.active(url, options) {
             match &rule.action {
                 Action::Member(key) => members.push(key.as_slice()),
@@ -291,14 +310,13 @@ impl PruneRules {
                             Test::AtLeast(value.and_then(number).unwrap_or(f64::INFINITY))
                         }
                         Test::EqualsOption => {
-                            let mut tokens: Vec<Vec<u8>> = value
-                                .unwrap_or_default()
-                                .split('|')
-                                .map(|item| format!("\"{item}\"").into_bytes())
-                                .collect();
-                            tokens.sort_unstable();
-                            tokens.dedup();
-                            Test::OneOf(tokens)
+                            let option = rule.option.as_deref();
+                            let shared = match &items {
+                                Some((name, set)) if *name == option => Arc::clone(set),
+                                _ => sorted_items(value.unwrap_or_default()),
+                            };
+                            items = Some((option, Arc::clone(&shared)));
+                            Test::OneOf(shared)
                         }
                         other => other.clone(),
                     },
@@ -621,7 +639,7 @@ fn items<'a>(container: &'a [u8], mut visit: impl FnMut(&'a [u8], &'a [u8])) -> 
 
 struct ElementTest<'r> {
     path: &'r [Step],
-    test: Test,
+    test: Test<'r>,
 }
 
 /// One step of the current position: a member key (raw bytes of the input) or an array
@@ -757,9 +775,7 @@ impl<'a, 'r> Scanner<'a, 'r> {
             let hit = match (&test.test, value) {
                 (Test::Exists, None) => true,
                 (Test::Equals(want), Some(raw)) => want.as_slice() == raw,
-                (Test::OneOf(set), Some(raw)) => set
-                    .binary_search_by(|token| token.as_slice().cmp(raw))
-                    .is_ok(),
+                (Test::OneOf(set), Some([b'"', raw @ .., b'"'])) => set.binary_search(&raw).is_ok(),
                 (Test::AtLeast(min), Some(raw)) => std::str::from_utf8(raw)
                     .ok()
                     .and_then(|s| s.parse::<f64>().ok())
@@ -1478,6 +1494,26 @@ mod tests {
         }
         assert!(r.applies(url, &Options::parse("hidden=A")));
         assert!(!r.applies(url, &Options::parse("hidden")));
+    }
+
+    #[test]
+    fn rules_share_the_items_of_their_own_option_only() {
+        let r = rules(
+            "!vf-prune browse element a.id=@ if one\n!vf-prune browse element b.id=@ if two\n\
+             !vf-prune browse element c.id=@ if two\n!vf-prune browse element d.id=@ if one",
+        );
+        let url = "https://www.youtube.com/youtubei/v1/browse";
+        let body = br#"[{"a":{"id":"1"}},{"a":{"id":"2"}},{"b":{"id":"1"}},{"b":{"id":"2"}},{"c":{"id":"1"}},{"c":{"id":"2"}},{"d":{"id":"1"}},{"d":{"id":"2"}},{"d":{"id":""}},{"d":{"id":1}}]"#;
+        match r.prune(url, &Options::parse("one=1,two=2|3"), body) {
+            PruneOutcome::Pruned(out) => assert_eq!(
+                String::from_utf8(out).unwrap(),
+                r#"[{"a":{"id":"2"}},{"b":{"id":"1"}},{"c":{"id":"1"}},{"d":{"id":"2"}},{"d":{"id":""}},{"d":{"id":1}}]"#
+            ),
+            other => panic!("{other:?}"),
+        }
+        // A number that is not an item list enables no list rule.
+        assert!(!r.applies(url, &Options::parse("one=1.5")));
+        assert!(!r.applies(url, &Options::parse("one=-1.5")));
     }
 
     #[test]
