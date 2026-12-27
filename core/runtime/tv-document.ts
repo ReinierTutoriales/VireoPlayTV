@@ -23,6 +23,7 @@ import { StreamStartGuard } from '../../modules/content/stream-start-guard.js';
 import { effectiveVideoCodec, VireoPlayRuntime } from './vireoplay-runtime.js';
 import { alternateAudioRole, currentAudioTrackId, findPlayerApi, findPlayerWith } from './player-api.js';
 import { SharpThumbnails } from '../../modules/interface/sharp-thumbnails.js';
+import { clientAutoplays } from './client-autoplay.js';
 import { holdAccountQuestion, isHomeRoute, START_PAGE_BROWSE_IDS } from './startup-choices.js';
 import { speedCeiling } from './speed-quality.js';
 import { StallWatch } from './stall-watch.js';
@@ -471,6 +472,13 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
 
   let tvAdapter: TvCommandAdapter | null = null;
   const channel = new ChannelSequence();
+  const autoplays = (): boolean => {
+    try {
+      return clientAutoplays(view.localStorage);
+    } catch {
+      return true;
+    }
+  };
   let clearViewObserver: ClearViewDomObserver | null = null;
   let sharpThumbnails: SharpThumbnails | null = null;
   const syncSharpThumbnails = (): void => {
@@ -638,6 +646,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       upcoming: (count) => channel.upcoming(count),
       next: () => channel.next(currentTitle ?? '', openVideo),
       clear: () => channel.clear(),
+      automatic: autoplays,
     },
     onManualSkipPrompt: (prompt) => {
       const category = localizeSkipCategory(runtime.ui.getLocale(), prompt.segment.category);
@@ -1685,6 +1694,9 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
         if (runtime.queue.getPending().length < waiting) event.stopPropagation();
         return;
       }
+      // The viewer turned autoplay off: the client stops here, as it does without VireoPlayTV. The
+      // channel keeps its place for the next-track key.
+      if (!autoplays()) return;
       if (!channel.finish(videoId, openVideo)) {
         // The host continues on its own. A list, a generated mix included, already has its order.
         const route = tvRoute(url);

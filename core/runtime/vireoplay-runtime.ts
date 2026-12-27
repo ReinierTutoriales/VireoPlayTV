@@ -133,6 +133,8 @@ export interface VireoPlayRuntimeOptions {
     readonly upcoming: (count: number) => readonly QueuedVideoItem[];
     readonly next: () => boolean;
     readonly clear: () => void;
+    /** False while the viewer has the client's autoplay off: `next` then runs only on request. */
+    readonly automatic: () => boolean;
   };
   /** An ad break reached the screen while FluxShield was on. */
   readonly onAdBreak?: () => void;
@@ -1071,7 +1073,8 @@ export class VireoPlayRuntime {
       this.clearUpNext();
       return;
     }
-    const next = this.queue.getPending()[0] ?? this.continuation?.upcoming(1)[0];
+    const next = this.queue.getPending()[0] ??
+      (this.continuation?.automatic() ? this.continuation.upcoming(1)[0] : undefined);
     if (next?.videoId === shown?.videoId) return;
     this.clearUpNext();
     if (!next) return;

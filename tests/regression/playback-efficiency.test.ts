@@ -45,6 +45,7 @@ describe('Next video', () => {
   it('comes from the queue and then from the channel, and is named only near the end', async () => {
     const opened: string[] = [];
     const channel = [{ videoId: 'channel0001', title: 'From the channel' }];
+    let automatic = false;
     const runtime = new VireoPlayRuntime({
       document: null,
       onOpenQueuedVideo: ({ videoId }) => { opened.push(videoId); return true; },
@@ -52,6 +53,7 @@ describe('Next video', () => {
         upcoming: (count) => channel.slice(0, count),
         next: () => { opened.push(channel.shift()?.videoId ?? ''); return true; },
         clear: () => { channel.length = 0; },
+        automatic: () => automatic,
       },
     });
     await runtime.start();
@@ -63,6 +65,11 @@ describe('Next video', () => {
         runtime.playback.updateSession({ sessionId, phase: 'playing', currentTimeSec });
       at(100);
       expect(show).not.toHaveBeenCalled();
+      // With the client's autoplay off nothing follows, so nothing is named.
+      at(189);
+      expect(show).not.toHaveBeenCalled();
+      expect(runtime.hasNext()).toBe(true);
+      automatic = true;
       at(190);
       at(191);
       expect(show).toHaveBeenCalledExactlyOnceWith(channel[0]);
