@@ -2696,3 +2696,24 @@ Owner report: playback leaves the channel being watched, and what follows is a d
 - **How the channel is told.** By the channel link in the suggested card's data or by the name on the line under its title, against the author of the open video. One case uses the [card captured from the TV client](../tests/fixtures/tv-client/tile-watch-next.html), without its data. Cards of other pages are never used. Live streams, mixes and lists are left out. No network request.
 - **Changed on purpose.** Home and search went to the client's related video before. This rule only acts when the client's autoplay is on, and "Clear queue" turns it off for the current video.
 - **Not verified.** That the TV client has built the suggestions when the video ends, and that its next button carries the `SKIP_NEXT` icon in its data. Without them the previous behavior stays. Not compiled into an APK, not seen on a TV.
+
+## Every menu page, card and function used in a browser (2026-12-28)
+
+Owner request: check that the menu is up to date and that everything in it works well. Base `da7695d`. The bundle ran in Chromium with a stand-in for the TV client and for the native side. Every row of the 17 pages was used with the remote's keys: each switch both ways, each selector through all its options, each list, each action and its confirmation. The stored settings, the message shown, the focus and the way back were read after each one.
+
+What answered as it should: every switch, selector and list stores its value, and every setting offered has code that uses it. What did not serve the viewer:
+
+| Fault | Before | Now |
+|---|---|---|
+| Information and channel cards while a page stays open | Read once, when the page opened: the queue, the video data and "Hide this channel" stayed on the earlier video | Read again every two seconds, only on pages that have them, and never while the app is hidden |
+| Two pages with the same name | "More options" in Home and in Playback | "Start, menu and channels" and "This video and queue" |
+| Activity | One paragraph of ten counters, most of them zero | One fact per line; replaced servers, shortened waits and exceptions only when there are any |
+| Up next | Titles in one run-on line | One title per line, numbered |
+| Restore previous settings, with nothing saved | Asked to confirm and then failed | Off, and says that nothing is saved |
+| Hidden things on the Home card | A bare number | "2 hidden" |
+| Names and icons | "Letters" for the caption style; "Audio in this video" for a page and a card inside it; one icon for Repeat and for Reset | "Caption style", "Format in use", and Material's `repeat_one` for Repeat |
+
+- **Up to date with Google.** [Compose for TV](https://developer.android.com/jetpack/androidx/releases/tv) is still at tv-material 1.1.0 and `material-color-utilities` at 0.4.0, the versions the cards and colors follow. The [TV list guide](https://developer.android.com/design/ui/tv/guides/components/lists) asks not to rely on background color alone for a selection and not to repeat one icon: a card that is on also fills its icon and names its state. The icon font was generated again from the pinned commit with one more icon: 92 icons, 12,152 bytes. Whether that commit is still the newest was not checked.
+- **Kept in the repository.** `npm run test:sessions` now walks the whole menu in Spanish and English, at the normal and the largest size. It fails if a row does not change, does not change back, cuts its text, has no icon, stays out of view with focus, is off without saying why, or if Back loses its place or changes a setting. A fifth session queues videos behind an open page.
+- **Checks.** 46 browser sessions, 510 tests, types and lint. All pages rendered at 720p and 1080p, and at the largest size with high contrast, without clipped text.
+- **Not verified.** Not compiled into an APK, not seen on a TV. The native answers were stand-ins, so picture-in-picture, refresh rate, audio format and the update dialog were checked only as far as the call. The player's own settings menu was not reviewed.

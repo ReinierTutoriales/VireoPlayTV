@@ -822,7 +822,8 @@ describe('VireoPlayRuntime acceptance', () => {
       // The runtime, SmartSpeed and FluxCaptions each subscribe during startup.
       expect(subscribe).toHaveBeenCalledTimes(3);
       await runtime.start();
-      expect(read).toHaveBeenCalledTimes(1);
+      // The settings, and whether an earlier copy can be restored.
+      expect(read).toHaveBeenCalledTimes(2);
       expect(subscribe).toHaveBeenCalledTimes(3);
     } finally {
       await runtime.dispose();

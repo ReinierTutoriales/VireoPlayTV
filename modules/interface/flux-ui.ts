@@ -421,6 +421,9 @@ function applyIfChanged(current: VireoPlaySettings, choice: FluxChoice): VireoPl
   return sameValue(next, current) ? current : next;
 }
 
+/** Marks a page row's value as a number of hidden things, which the menu language words. */
+const HIDDEN_COUNT = 'hidden:';
+
 /** Draws a `choice` row's options in the row. */
 export function inRow(
   item: FluxUISettingItem,
@@ -943,16 +946,16 @@ const DEFAULT_SETTINGS_ITEMS: readonly FluxUISettingItem[] = [
     (s, locale) => ({ ...s, ui: { ...s.ui, locale } }),
   )),
   pageItem('Activity', 'Ads', 'Activity and rules', 'What was blocked since the app opened, and the rule version'),
-  pageItem('Hidden', 'Home', 'More options', 'Page at start, live streams, side menu and channels', (s) => {
+  pageItem('Hidden', 'Home', 'Start, menu and channels', 'Page at start, live streams, side menu and channels', (s) => {
     const { hiddenGuideEntries, hiddenChannels, hideLive, hideUpcoming } = s.contentFilter;
     const total = hiddenGuideEntries.length + hiddenChannels.length + Number(hideLive) + Number(hideUpcoming);
-    return total > 0 ? String(total) : '';
+    return total > 0 ? `${HIDDEN_COUNT}${total}` : '';
   }),
   pageItem('VideoMore', 'Video', 'Advanced', 'Codec, refresh rate switches and what plays now'),
   pageItem('AudioMore', 'Audio', 'Audio in this video', 'The format that plays and the ones the video has'),
-  pageItem('CaptionStyle', 'Audio', 'Letters', 'Color and edge of the text'),
+  pageItem('CaptionStyle', 'Audio', 'Caption style', 'Color, background and edge of the text'),
   pageItem('SkipMore', 'Playback', 'More parts', 'Reminders, previews, filler, and this channel'),
-  pageItem('PlaybackMore', 'Playback', 'More options', 'This video, the queue, picture-in-picture and the remote'),
+  pageItem('PlaybackMore', 'Playback', 'This video and queue', 'This video, the queue, picture-in-picture and the remote'),
   pageItem('Accessibility', 'System', 'Accessibility', 'Text size, contrast and animations'),
   pageItem('Updates', 'System', 'Updates', 'The installed version, new versions and their notices'),
   pageItem('Backup', 'System', 'Restore and reset', 'Bring back your settings or return to the initial ones'),
@@ -987,6 +990,8 @@ const CLOSE_KEYS = new Set(['Escape', 'Backspace', 'GoBack', 'BrowserBack']);
 const ACTIVATE_KEYS = new Set(['Enter', ' ', 'Select']);
 /** A selector stores its option once the remote rests, so passing over levels never loads them. */
 const SELECT_REST_MS = 400;
+/** How often a page on screen reads again what depends on the video playing now. */
+const LIVE_ROWS_MS = 2000;
 
 /** A group of rows in a page. */
 interface FluxUISectionLayout {
@@ -1185,8 +1190,8 @@ export const ROW_ICONS: Readonly<Record<string, FluxIcon>> = {
   'smartSkip.policy.hook': 'waving_hand',
   'smartSkip.policy.music_offtopic': 'music_off',
   'smartSkip.policy.filler': 'chat_bubble',
-  'page.PlaybackMore': 'more_horiz',
-  'playback.repeat': 'restart_alt',
+  'page.PlaybackMore': 'playlist_play',
+  'playback.repeat': 'repeat_one',
   'playback.share': 'qr_code_2',
   'display.pictureInPicture': 'picture_in_picture_alt',
   'display.blackScreen': 'tv_off',
@@ -1345,6 +1350,7 @@ export class FluxUIModule implements FeatureModule {
   /** A selector option chosen but not stored yet. */
   private pending: { readonly item: FluxUISettingItem; readonly choice: FluxChoice } | null = null;
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveTimer: ReturnType<typeof setInterval> | null = null;
   private overlayEl: HTMLElement | null = null;
   private panelEl: HTMLElement | null = null;
   private paneEl: HTMLElement | null = null;
@@ -1652,6 +1658,9 @@ export class FluxUIModule implements FeatureModule {
   }
 
   private valueText(raw: string, locale: FluxLocale): string {
+    if (raw.startsWith(HIDDEN_COUNT)) {
+      return formatMessage(locale, 'value.hiddenCount', { count: raw.slice(HIDDEN_COUNT.length) });
+    }
     const key = `value.${raw}`;
     return hasMessage(key) ? formatMessage(locale, key) : raw;
   }
@@ -1722,6 +1731,7 @@ export class FluxUIModule implements FeatureModule {
     this.choiceDirect = false;
     this.overlayConfigSub?.();
     this.overlayConfigSub = null;
+    this.stopLiveRows();
     this.panelController?.abort();
     this.panelController = null;
     this.listObserver?.disconnect();
@@ -1938,10 +1948,7 @@ export class FluxUIModule implements FeatureModule {
       }
       // Rows drawn from runtime state (the current channel, the queue) are read again after it runs.
       if (this.isOpenState) {
-        for (const view of this.rows) {
-          const shown = view.itemIndex === null ? undefined : this.items[view.itemIndex];
-          if (shown?.kind === 'info') this.loadInfo(view, shown);
-        }
+        this.reloadInfo();
         this.refreshRows();
       }
       return true;
@@ -2551,6 +2558,37 @@ export class FluxUIModule implements FeatureModule {
     this.syncCategories();
     this.refreshRows(false);
     this.focusCursor();
+    this.startLiveRows();
+  }
+
+  private reloadInfo(): void {
+    for (const view of this.rows) {
+      const item = view.itemIndex === null ? undefined : this.items[view.itemIndex];
+      if (item?.kind === 'info') this.loadInfo(view, item);
+    }
+  }
+
+  /**
+   * Information rows and channel actions follow the video, which goes on behind the menu and can
+   * change. Only the pages that have them keep a timer, and equal text writes nothing.
+   */
+  private startLiveRows(): void {
+    this.stopLiveRows();
+    const live = this.rows.some((view) => {
+      const item = view.itemIndex === null ? undefined : this.items[view.itemIndex];
+      return item?.kind === 'info' || (item?.kind === 'action' && (item.getSwitch ?? item.unavailable) !== undefined);
+    });
+    if (!live) return;
+    this.liveTimer = setInterval(() => {
+      if (this.doc?.visibilityState === 'hidden') return;
+      this.reloadInfo();
+      if (this.refreshRows(false)) this.keepRowVisible();
+    }, LIVE_ROWS_MS);
+  }
+
+  private stopLiveRows(): void {
+    if (this.liveTimer !== null) clearInterval(this.liveTimer);
+    this.liveTimer = null;
   }
 
   /** The caption sample beside the panel, while a page with caption settings is shown. */
@@ -2696,7 +2734,7 @@ export class FluxUIModule implements FeatureModule {
    */
   private loadInfo(view: RowView, item: FluxUISettingItem): void {
     const show = (text: string | null): void => {
-      if (!text || !this.rows.includes(view)) return;
+      if (!text || text === view.info || !this.rows.includes(view)) return;
       view.info = text;
       this.refreshRows(false);
       if (this.rows[this.cursor] === view) this.keepRowVisible();
@@ -2795,7 +2833,7 @@ export class FluxUIModule implements FeatureModule {
       const reason = this.unavailable(item, settings);
       const text = reason ? formatMessage(locale, reason) : (view.info ?? copy.description);
       setAttr(view.row, 'aria-disabled', String(reason !== null));
-      setAttr(view.row, 'aria-label', `${copy.label}. ${text}`);
+      setAttr(view.row, 'aria-label', `${copy.label}. ${text.replace(/\n/g, '. ')}`);
       if (view.detail && setText(view.detail, view.info ?? '')) resized = true;
       const on = item.getValue(settings);
       setAttr(view.row, 'data-state', on ? 'on' : 'off');
@@ -3125,7 +3163,8 @@ export const FLUX_UI_CSS = [
   `${O} .vf-row-text{display:flex;flex-direction:column;flex:1;min-width:0}`,
   `${O} .vf-row-label{font-size:.9375em;font-weight:500;line-height:1.2}`,
   `${O} .vireoplay-setting-row:is([data-side="start"],[data-side="end"]) .vf-row-label{font-size:.875em;line-height:1.12}`,
-  `${O} .vf-row-desc{padding-block:.2em;font-size:.78125em;line-height:1.35;color:var(--vf-muted)}`,
+  // An information row puts each fact on its own line.
+  `${O} .vf-row-desc{white-space:pre-line;padding-block:.2em;font-size:.78125em;line-height:1.35;color:var(--vf-muted)}`,
   `${O} .vf-row-state{font-size:.78125em;line-height:1.3;color:var(--vf-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
   `${O} .vireoplay-setting-row[data-kind="switch"][data-state="on"] :is(.vf-row-desc,.vf-row-state){color:inherit}`,
   `${O} .vireoplay-setting-row:focus :is(.vf-row-desc,.vf-row-state){color:var(--vf-focus-muted)}`,

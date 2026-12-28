@@ -161,6 +161,7 @@ describe('FluxVault (regression CFG-01: memory and storage diverged after a fail
     const store = new ConfigurationStore(storage);
     await store.load();
     expect(storage.read(SETTINGS_BACKUP_KEY)).toBe('{broken');
+    expect(store.hasBackup()).toBe(false);
     expect(await store.restoreBackup()).toBe(false);
 
     const old = JSON.stringify({ schemaVersion: 3, ui: { clock24Hour: true } });
@@ -177,7 +178,9 @@ describe('FluxVault (regression CFG-01: memory and storage diverged after a fail
       contentFilter: { ...s.contentFilter, enabled: true, hideShorts: true },
       ui: { ...s.ui, clock24Hour: true },
     }));
+    expect(store.hasBackup()).toBe(false);
     await store.reset();
+    expect(store.hasBackup()).toBe(true);
     await store.reset();
     expect(store.get().ui.clock24Hour).toBe(false);
     expect(store.get().contentFilter).toMatchObject({ enabled: true, hideShorts: false });

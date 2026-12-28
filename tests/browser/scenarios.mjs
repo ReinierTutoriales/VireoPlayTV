@@ -465,4 +465,34 @@ export const scenarios = [
     run: queueless,
     expect: { opened: ['mine0000001'], hostEnds: 0 },
   },
+  ...['es', 'en'].flatMap((locale) => ['normal', 'larger'].map((menuSize) => ({
+    name: `menu: every page and row answers the remote (${locale}, ${menuSize})`,
+    slow: true,
+    native: true,
+    page: { author: 'Mine', channelId: `UC${'a'.repeat(22)}`, lengths: { requested00: 600 } },
+    settings: { ...ALWAYS_SKIP, ui: { enabled: true, locale, menuSize }, display: { enabled: true, autoFrameRate: true } },
+    run: `
+      await host.playing('requested00');
+      return host.walkMenu();`,
+    expect: { pages: 17, faults: [] },
+  }))),
+  {
+    name: 'menu: an open page follows what changes behind it',
+    page: { author: 'Mine', lengths: { requested00: 600 } },
+    run: `
+      await host.playing('requested00');
+      host.send('flux.ui.toggleSettings');
+      await host.wait(80);
+      document.querySelector('[data-page="Playback"]').click();
+      await host.wait(80);
+      document.querySelector('[data-id="page.PlaybackMore"]').click();
+      await host.wait(80);
+      const text = () => document.querySelector('[data-id="playback.queue"] .vf-row-desc').textContent;
+      const usable = () => document.querySelector('[data-id="playback.clearQueue"]').getAttribute('aria-disabled') === 'false';
+      const before = [text(), usable()];
+      await host.queue('queued00001', 'queued00002');
+      await host.until(() => usable(), 3000);
+      return [before, [text(), usable()]];`,
+    expect: [['No videos in the queue', false], ['1. queued00001\n2. queued00002', true]],
+  },
 ];
