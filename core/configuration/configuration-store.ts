@@ -453,6 +453,7 @@ export class ConfigurationStore {
   private current: VireoPlaySettings = DEFAULT_SETTINGS;
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  private backupKept = false;
 
   public constructor(storage?: StorageAdapter) {
     this.storage = storage ?? new InMemoryStorageAdapter();
@@ -485,6 +486,7 @@ export class ConfigurationStore {
           }
         }
       }
+      this.backupKept = (await this.readBackup()) !== null;
       if (next !== this.current && JSON.stringify(next) !== JSON.stringify(this.current)) {
         this.commit(next);
       }
@@ -494,6 +496,11 @@ export class ConfigurationStore {
 
   public get(): VireoPlaySettings {
     return this.current;
+  }
+
+  /** Whether earlier settings are kept, so that restoring them would do something. */
+  public hasBackup(): boolean {
+    return this.backupKept;
   }
 
   public onChange(
@@ -526,14 +533,8 @@ export class ConfigurationStore {
    */
   public restoreBackup(): Promise<boolean> {
     return this.enqueue(async () => {
-      const raw = await this.storage.read(SETTINGS_BACKUP_KEY);
-      let parsed: unknown;
-      try {
-        parsed = raw === null ? null : JSON.parse(raw);
-      } catch {
-        parsed = null;
-      }
-      if (!isObjectRecord(parsed)) return false;
+      const parsed = await this.readBackup();
+      if (!parsed) return false;
       await this.replaceKeepingBackup(migrateSettings(parsed).settings);
       return true;
     });
@@ -552,6 +553,17 @@ export class ConfigurationStore {
     this.bus.dispose();
   }
 
+  private async readBackup(): Promise<Record<string, unknown> | null> {
+    const raw = await this.storage.read(SETTINGS_BACKUP_KEY);
+    if (raw === null) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isObjectRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async replaceKeepingBackup(replacement: VireoPlaySettings): Promise<void> {
     const next = migrateSettings({
       ...replacement,
@@ -564,7 +576,10 @@ export class ConfigurationStore {
     const serialized = JSON.stringify(next);
     const previous = JSON.stringify(this.current);
     if (serialized === previous) return;
-    if (keepBackup) await this.storage.writeAtomic(SETTINGS_BACKUP_KEY, previous);
+    if (keepBackup) {
+      await this.storage.writeAtomic(SETTINGS_BACKUP_KEY, previous);
+      this.backupKept = true;
+    }
     await this.storage.writeAtomic(SETTINGS_STORAGE_KEY, serialized);
     this.commit(next);
   }

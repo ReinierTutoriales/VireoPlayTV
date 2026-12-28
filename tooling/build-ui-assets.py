@@ -35,7 +35,7 @@ ICONS = """
     grid_view group hdr_on high_quality history home how_to_reg image info language last_page linear_scale
     live_tv memory monitoring more_horiz movie music_note music_off newsmode notifications paid palette
     pause_circle person_off picture_in_picture_alt play_arrow playlist_play preview qr_code_2
-    record_voice_over refresh restart_alt restore rule schedule sell settings_backup_restore share shield
+    record_voice_over refresh repeat_one restart_alt restore rule schedule sell settings_backup_restore share shield
     skip_next slow_motion_video speed sports_esports sports_soccer star start storefront subtitles
     surround_sound swap_horiz text_fields thumb_up title translate tune tv tv_off update verified
     video_settings visibility_off volume_up waving_hand 60fps_select

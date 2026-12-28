@@ -7,7 +7,7 @@
   const PLAYER_ID = 'ytlr-player__player-container-player';
   const scenario = window.scenario;
   const lengths = { requested00: 40, ...scenario.lengths };
-  const log = { opened: [], hostEnds: 0, resumed: [] };
+  const log = { opened: [], hostEnds: 0, resumed: [], ranges: [], answersRead: 0 };
   let current = 'requested00';
   let video;
   let player;
@@ -42,6 +42,8 @@
 
   function play(seconds, at = 0) {
     video.src = silence(seconds);
+    // The client can ask for a position before anything has loaded.
+    if (scenario.startAt && !ad) video.currentTime = scenario.startAt;
     if (at > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = at; }, { once: true });
     void video.play().catch(() => undefined);
   }
@@ -141,8 +143,12 @@
     }
     player.getVideoData = () => ({ video_id: current });
     player.seekTo = (seconds) => { video.currentTime = seconds; };
-    player.getPlayerResponse = () => ({
-      videoDetails: { videoId: current, lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
+    if (scenario.levels) {
+      player.getAvailableQualityLevels = () => scenario.levels;
+      player.setPlaybackQualityRange = (min, max) => { log.ranges.push(`${min}..${max}`); };
+    }
+    player.getPlayerResponse = () => (log.answersRead += 1, {
+      videoDetails: { videoId: current, ...(scenario.live ? { isLive: true } : {}), ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
       playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
     });
     // The player can drop the mark before, with or after the end of the ad's source.
@@ -229,6 +235,94 @@
     key(key) {
       (document.activeElement ?? document.body).dispatchEvent(
         new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    },
+    /** One press of the remote: the key goes down and up. */
+    async tap(key) {
+      this.key(key);
+      (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
+      await wait(15);
+    },
+    /**
+     * Goes through every page of the VireoPlayTV menu and uses every switch, selector and list
+     * there with the remote, both ways. Returns what did not answer, or did not fit its card.
+     */
+    async walkMenu() {
+      const faults = [];
+      const pages = [];
+      const rows = () => [...document.querySelectorAll('.vireoplay-setting-row')];
+      const row = (id) => document.querySelector(`[data-id="${id}"]`);
+      const view = () => document.querySelector('.vf-pane').dataset.view;
+      const shown = (id) => row(id).getAttribute('aria-checked') ??
+        row(id).getAttribute('aria-valuetext') ?? row(id).querySelector('.vf-row-state, .vf-value')?.textContent;
+      const stored = async () => {
+        await wait(60);
+        return localStorage.getItem('vireoplay.settings');
+      };
+      const visit = async (page) => {
+        pages.push(page);
+        if (view() !== page) return void faults.push(`${page}: opened ${view()}`);
+        const ids = rows().map((element) => element.dataset.id);
+        for (const id of ids) {
+          row(id).focus();
+          const { kind } = row(id).dataset;
+          const text = [...row(id).querySelectorAll('.vf-row-label, .vf-row-state, .vf-row-desc, .vf-segment, .vf-value')];
+          const card = row(id).getBoundingClientRect();
+          if (text.some((el) => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().bottom > card.bottom + 1)) {
+            faults.push(`${id}: text cut off`);
+          }
+          const list = document.querySelector('.vf-list').getBoundingClientRect();
+          if (card.top < list.top - 4 || card.bottom > list.bottom + 4) faults.push(`${id}: out of view with focus`);
+          if (!row(id).querySelector('.vf-icon')?.textContent) faults.push(`${id}: no icon`);
+          if (row(id).getAttribute('aria-disabled') === 'true') {
+            if (!document.querySelector('.vf-help').textContent) faults.push(`${id}: does not say why it is off`);
+          } else if (kind === 'page') {
+            await this.tap('Enter');
+            await visit(id.slice('page.'.length));
+            await this.tap('Escape');
+            if (document.activeElement !== row(id)) faults.push(`${id}: Back lost its row`);
+          } else if (kind === 'switch') {
+            const before = shown(id);
+            await this.tap('Enter');
+            await wait(60);
+            if (shown(id) === before) faults.push(`${id}: did not change`);
+            await this.tap('Enter');
+            await wait(60);
+            if (shown(id) !== before) faults.push(`${id}: did not change back`);
+          } else if (row(id).querySelector('.vf-segment')) {
+            const count = row(id).querySelectorAll('.vf-segment').length;
+            const seen = new Set([shown(id)]);
+            // To the last option, and back to the first: one more would leave the page.
+            for (const [key, end] of [['ArrowRight', ':last-child'], ['ArrowLeft', ':first-child']]) {
+              for (let i = 0; i < count && row(id).querySelector(`.vf-segment${end}`).dataset.on !== 'true'; i += 1) {
+                await this.tap(key);
+                seen.add(shown(id));
+              }
+            }
+            await wait(420);
+            if (seen.size !== count) faults.push(`${id}: ${seen.size} of ${count} options`);
+          } else if (row(id).getAttribute('aria-haspopup')) {
+            const before = await stored();
+            await this.tap('Enter');
+            if (view() !== 'choice') faults.push(`${id}: no list`);
+            await this.tap('Escape');
+            if (view() !== page || document.activeElement !== row(id)) faults.push(`${id}: Back lost its row`);
+            if (await stored() !== before) faults.push(`${id}: Back changed a setting`);
+          }
+        }
+      };
+      this.send('flux.ui.toggleSettings');
+      await wait(80);
+      const categories = [...document.querySelectorAll('[role=tab]')].map((tab) => tab.dataset.page);
+      for (const [index, category] of categories.entries()) {
+        if (index > 0) await this.tap('ArrowDown');
+        await this.tap('ArrowRight');
+        await visit(category);
+        await this.tap('Escape');
+        if (document.activeElement.dataset.page !== category) faults.push(`${category}: Back lost its category`);
+      }
+      await this.tap('Escape');
+      if (document.querySelector('.vf-panel')) faults.push('Back did not close the menu');
+      return { pages: pages.length, faults };
     },
     choose(id) {
       const card = [...document.querySelectorAll('ytlr-tile-renderer')]

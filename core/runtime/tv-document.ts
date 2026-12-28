@@ -832,14 +832,17 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
   }
 
   /** Seconds of the title on screen, kept because an ad's own response replaces it during the ad. */
-  let knownLength: { readonly title: string; readonly seconds: number } | undefined;
+  let knownLength: { readonly title: string; readonly seconds: number | undefined } | undefined;
   function contentLength(): number | undefined {
     if (currentTitle === null) return undefined;
     if (knownLength?.title !== currentTitle) {
       const details = readPlayerMetadata(doc, currentTitle)?.response['videoDetails'];
-      const seconds = isRecord(details) && details['isLive'] !== true ? Number(details['lengthSeconds']) : NaN;
-      if (!(seconds > 0)) return undefined;
-      knownLength = { title: currentTitle, seconds };
+      if (!isRecord(details)) return undefined;
+      // A live stream has none for as long as it is on: asked once, not on every time update.
+      const live = details['isLive'] === true;
+      const seconds = Number(details['lengthSeconds']);
+      if (!live && !(seconds > 0)) return undefined;
+      knownLength = { title: currentTitle, seconds: live ? undefined : seconds };
     }
     return knownLength.seconds;
   }

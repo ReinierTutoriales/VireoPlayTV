@@ -50,7 +50,7 @@ describe('FluxSkipBar', () => {
     expect(querySelectorAll).toHaveBeenCalled();
     expect(observers).toHaveLength(1);
     bar.onPlayback({ durationSec: 600 });
-    flush();
+    expect(frames).toHaveLength(0); // no bar on screen: nothing to draw
     expect(observers).toHaveLength(1); // the same watch until the bar appears
 
     bar.setMarks([]);

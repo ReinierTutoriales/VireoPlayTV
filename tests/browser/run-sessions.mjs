@@ -22,6 +22,20 @@ const { values } = parseArgs({ options: {
 const bundle = readFileSync(values.bundle, 'utf8');
 const hostPage = readFileSync(path.join(import.meta.dirname, 'host-page.js'), 'utf8');
 
+/** The parts of the native side that the menu reads and writes, on a 4K TV with HDR. */
+const NATIVE = `{
+  let blocks = true;
+  const facts = { appVersion: '1.2.3', abi: 'armeabi-v7a', sdkInt: 34, supportsHdr: true, pictureInPicture: true,
+    hardwareVideoCodecs: ['av1', 'vp9'], displayMode: { width: 3840, height: 2160 } };
+  window.VireoPlayNativeBridge = {
+    getDeviceCapabilitiesJson: () => JSON.stringify(facts),
+    isContentEngineEnabled: () => blocks,
+    setContentEngineEnabled: (on) => { blocks = on; return true; },
+    getContentEngineGeneration: () => 2,
+    getContentEngineCounters: () => JSON.stringify({ requestsExamined: 1234, requestsBlocked: 56, streamWaitsCapped: 7 }),
+  };
+}`;
+
 function findBrowser() {
   const candidates = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium',
     '/usr/bin/chromium-browser', '/opt/pw-browsers/chromium'];
@@ -124,6 +138,7 @@ async function play({ send, listeners }, scenario) {
       storage[key] = typeof value === 'function' ? value() : value;
     }
     const before = `window.scenario = ${JSON.stringify(scenario.page ?? {})};
+      ${scenario.native ? NATIVE : ''}
       for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);`;
     await page('Page.enable');
     await page('Runtime.enable');

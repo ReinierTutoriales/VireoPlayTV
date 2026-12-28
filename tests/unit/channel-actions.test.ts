@@ -230,11 +230,12 @@ describe('FluxShield activity row', () => {
       streamWaitsCapped: 7, mediaHostChanges: 3, streamStartsAllowed: 8, unmarkedForm: 0,
     }));
     expect(text).toBe(
-      'Requests: 120 checked, 9 blocked, 3 changed. Responses: 5 cleaned (2 from the player), 4 with nothing to remove. ' +
-        'Waits shortened: 7. Video servers replaced: 3. Ad breaks on screen: 0. Ads jumped over: 0. ' +
+      'Requests: 120 checked, 9 blocked, 3 changed\nResponses: 5 cleaned (2 from the player), 4 with nothing to remove\n' +
+        'Ad breaks on screen: 0\nAds jumped over: 0\nWaits shortened: 7\nVideo servers replaced: 3\n' +
         'Skipped: 1 with legacy ad filtering exception, 6 unreadable, 8 stream starts allowed',
     );
-    expect(await show('{}')).toContain('Skipped: none');
+    // What did not happen takes no line, except the ads, whose zero is the news.
+    expect((await show('{}'))?.split('\n')).toHaveLength(4);
   });
 
   it('says when the numbers are missing or malformed', async () => {

@@ -402,7 +402,7 @@ export class VireoPlayRuntime {
           if (pending.length === 0) return this.ui.text('queue.empty');
           const shown = pending.slice(0, MAX_LISTED_QUEUE).map((item, index) => `${index + 1}. ${item.title ?? item.videoId}`);
           const more = pending.length - shown.length;
-          return [...shown, ...(more > 0 ? [`+${more}`] : [])].join('  ·  ');
+          return [...shown, ...(more > 0 ? [`+${more}`] : [])].join('\n');
         }),
         actionItem('playback.playQueue', 'PlaybackMore', 'Play queue',
           'Starts the next queued video, also when nothing is playing', () => {
@@ -438,7 +438,7 @@ export class VireoPlayRuntime {
         infoItem(
           'playback.audioInfo',
           'AudioMore',
-          'Audio in this video',
+          'Format in use',
           'What plays now, how the sound goes out and the formats in this video',
           () => {
             const { videoId } = this.playback.getSnapshot();
@@ -727,19 +727,22 @@ export class VireoPlayRuntime {
             if (!count) return this.ui.text('shield.unavailable');
             const skipped = SKIP_REASONS.filter((name) => count(name) > 0)
               .map((name) => this.ui.text(`shield.${name}`, { count: count(name) }));
-            return this.ui.text('shield.activity', {
+            const waits = count('streamWaitsCapped');
+            const servers = count('mediaHostChanges');
+            return [this.ui.text('shield.activity', {
               examined: count('requestsExamined'),
               blocked: count('requestsBlocked'),
               marked: count('requestsMarked'),
               cleaned: count('responsesCleaned'),
               player: count('playerResponsesCleaned'),
               unmatched: count('responsesUnmatched'),
-              capped: count('streamWaitsCapped'),
-              servers: count('mediaHostChanges'),
               ads: this.stitchedAds.adBreaksShown,
               passed: this.stitchedAds.adsPassed,
-              skipped: skipped.join(', ') || this.ui.text('shield.noneSkipped'),
-            });
+            }),
+            ...(waits > 0 ? [this.ui.text('shield.capped', { count: waits })] : []),
+            ...(servers > 0 ? [this.ui.text('shield.servers', { count: servers })] : []),
+            ...(skipped.length > 0 ? [this.ui.text('shield.skipped', { skipped: skipped.join(', ') })] : []),
+            ].join('\n');
           },
         ),
         actionItem(
@@ -786,7 +789,7 @@ export class VireoPlayRuntime {
           'Returns to the settings saved before the last full change',
           async () =>
             this.ui.text((await this.config.restoreBackup()) ? 'vault.restored' : 'vault.noBackup'),
-          { keepOpen: true, confirm: true },
+          { keepOpen: true, confirm: true, unavailable: () => (this.config.hasBackup() ? null : 'vault.noBackup') },
         ),
         actionItem(
           'ui.resetSettings',
