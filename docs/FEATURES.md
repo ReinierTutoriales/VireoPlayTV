@@ -77,7 +77,7 @@ What plays next, in this order: the entries of FluxQueue, the list or mix the vi
 
 Shorts, collections without a video of their own and premieres that are not out are passed over. Going back to an earlier video keeps the order. Choosing another card, another playlist or leaving the player ends it.
 
-The next video of the queue, the channel or the row is named with its thumbnail in the last 12 seconds and until it plays. The remote's next-track key and "Next in queue" open it. A video opened this way that has no metadata after 20 seconds is passed over, up to three in a row. No network request is made to find videos. [Validation](VALIDATION.md#what-plays-next-in-music-and-channels-2026-12-26)
+The next video of the queue, the channel or the row is named with its thumbnail in the last 12 seconds and until it plays. The remote's next-track key and "Next in queue" open it. A video opened this way that has no metadata after 20 seconds is passed over, up to three in a row. While the app is hidden or offline nothing is passed over, and the 20 seconds start again on return. A video of the channel that already played from FluxQueue is not repeated. No network request is made to find videos. [Validation](VALIDATION.md#what-plays-next-in-music-and-channels-2026-12-26)
 
 ## FluxDiscovery
 

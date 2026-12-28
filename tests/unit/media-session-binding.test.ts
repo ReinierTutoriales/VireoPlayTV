@@ -1957,6 +1957,21 @@ describe('the end of an ad', () => {
     }
   });
 
+  it('is the end of the video when the mark stays on the source that showed the video', async () => {
+    const { classes, opened, runtime, send } = await withAd({ duration: 615 });
+    try {
+      send('timeupdate');
+      classes.clear();
+      send('timeupdate', { currentTime: 300 });
+      classes.add('ad-showing');
+      send('timeupdate', { currentTime: 614 });
+      send('ended', { ended: true, currentTime: 615 });
+      expect(opened).toEqual(['queued00001']);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('is the end of the video when the ad is its last part', async () => {
     const { opened, runtime, send } = await withAd({ duration: 615, joined: true });
     try {
@@ -2016,5 +2031,98 @@ it('watches the start of the title only, beside a preview that loads and fails',
     vi.useRealTimers();
     view.dispatchEvent(new Event('pagehide'));
     error.mockRestore();
+  }
+});
+
+it('waits for the end itself after a jump to it, unless the video is paused', async () => {
+  // Chromium reports seeked, playing, timeupdate, pause and ended in this order while it plays, with
+  // the video already marked paused at the first one. While it is paused, only seeked.
+  const opened: string[] = [];
+  const runtime = new VireoPlayRuntime({ onOpenQueuedVideo: ({ videoId }) => opened.push(videoId) > 0 });
+  await runtime.start();
+  try {
+    for (const paused of [false, true]) {
+      const video = Object.assign(videoFixture(), { paused });
+      runtime.player.bind(video, { videoId: paused ? 'second00000' : 'first000000' });
+      runtime.queue.add({ videoId: paused ? 'queued00002' : 'queued00001' });
+      const before = opened.length;
+      video.dispatchEvent(new Event('seeking'));
+      Object.assign(video, { currentTime: 120, ended: true, paused: true });
+      video.dispatchEvent(new Event('seeked'));
+      expect(opened).toHaveLength(before + (paused ? 1 : 0));
+      video.dispatchEvent(new Event('ended'));
+      expect(opened).toHaveLength(before + 1);
+    }
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+it('keeps the queue while the app is offline or hidden, then skips a video that does not start', async () => {
+  const { activateTvDocument } = await import('../../core/runtime/tv-document.js');
+  const { FluxPlaybackQueue } = await import('../../core/lifecycle/flux-queue.js');
+  const { StreamStartGuard } = await import('../../modules/content/stream-start-guard.js');
+  const failure = vi.spyOn(StreamStartGuard.prototype, 'noteError');
+  const spy = vi.spyOn(FluxPlaybackQueue.prototype, 'getPending');
+  const player = {
+    getPlayerResponse: () => ({ videoDetails: { videoId: 'abcDEF12345' } }),
+    classList: { contains: () => false },
+  };
+  const video = Object.assign(videoFixture(), { closest: () => player, isConnected: true, parentElement: player });
+  const doc = Object.assign(new EventTarget(), {
+    visibilityState: 'visible', getElementById: () => player,
+    getElementsByTagName: () => ({ length: 1, item: () => video }), querySelector: () => player,
+    querySelectorAll: () => [],
+  });
+  const location = { href: 'https://www.youtube.com/tv#/watch?v=abcDEF12345' };
+  const opened: string[] = [];
+  const resolveCommand = ({ watchEndpoint }: { watchEndpoint: { videoId: string } }): boolean => {
+    opened.push(watchEndpoint.videoId);
+    location.href = `https://www.youtube.com/tv#/watch?v=${watchEndpoint.videoId}`;
+    Object.assign(video, { readyState: 0, ended: false });
+    return true;
+  };
+  const navigator = { onLine: true };
+  const view = Object.assign(new EventTarget(), {
+    location, document: doc, navigator, _yttv: { main: { instance: { resolveCommand } } },
+  });
+  Object.assign(doc, { defaultView: view });
+  Object.assign(view, { top: view });
+  const send = (name: string): void => {
+    doc.dispatchEvent(Object.defineProperty(new Event(name), 'target', { value: video }));
+  };
+  vi.useFakeTimers();
+  try {
+    activateTvDocument(view as unknown as Window);
+    await vi.advanceTimersByTimeAsync(0);
+    send('playing');
+    send('keydown');
+    Object.assign(video, { error: { code: 2 } });
+    send('error');
+    expect(failure).not.toHaveBeenCalled(); // The video had started.
+    Object.assign(video, { error: null, ended: true });
+    send('ended');
+    const queue = spy.mock.contexts.at(-1) as InstanceType<typeof FluxPlaybackQueue>;
+    for (const videoId of ['queued00001', 'queued00002']) queue.add({ videoId });
+    send('ended');
+    expect(opened).toEqual(['queued00001']);
+    navigator.onLine = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    navigator.onLine = true;
+    view.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(10_000);
+    Object.assign(doc, { visibilityState: 'hidden' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    Object.assign(doc, { visibilityState: 'visible' });
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(opened).toEqual(['queued00001']);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(opened).toEqual(['queued00001', 'queued00002']);
+  } finally {
+    vi.useRealTimers();
+    view.dispatchEvent(new Event('pagehide'));
+    spy.mockRestore();
+    failure.mockRestore();
   }
 });

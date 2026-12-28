@@ -528,6 +528,19 @@ describe('TvCommandAdapter & FluxPlaybackQueue & FluxCaptions events', () => {
     queue.dispose();
   });
 
+  it('advances again when the same video is played again after its end', () => {
+    const playback = new PlaybackStateMachine();
+    const opened: string[] = [];
+    const queue = new FluxPlaybackQueue(playback, (item) => opened.push(item.videoId) > 0);
+    const { sessionId } = playback.startSession({ videoId: 'vid_0000000', durationSec: 100 }).snapshot;
+    playback.updateSession({ sessionId, phase: 'ended' });
+    playback.updateSession({ sessionId, phase: 'playing' });
+    queue.add({ videoId: 'vid_aaaaaaa' });
+    playback.updateSession({ sessionId, phase: 'ended' });
+    expect(opened).toEqual(['vid_aaaaaaa']);
+    queue.dispose();
+  });
+
   it('lists pending entries and starts over after a clear', () => {
     const playback = new PlaybackStateMachine();
     const queue = new FluxPlaybackQueue(playback, () => true);

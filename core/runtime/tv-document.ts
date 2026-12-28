@@ -763,6 +763,8 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     clearTimeout(recoveryTimer);
     recoveryTimer = undefined;
   };
+  /** Hidden or offline, no video can start, and that says nothing about the video. */
+  const canLoad = (): boolean => doc.visibilityState !== 'hidden' && view.navigator?.onLine !== false;
   // Refuses the client's combined video start only after an ad was seen, and gives it up on failure.
   let syncResponseOptions = (): Promise<void> => Promise.resolve();
   const streamStart = new StreamStartGuard({
@@ -771,7 +773,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       void syncResponseOptions();
     },
     hasStarted: () => currentTitle === null || (runtime.player.getBoundVideo(currentTitle)?.readyState ?? 0) > 0,
-    isVisible: () => doc.visibilityState !== 'hidden',
+    canStart: canLoad,
   });
   const stall = new StallWatch({
     canRecover: (video) => currentTitle !== null && protectedTitle === null && !video.mediaKeys && video.isConnected &&
@@ -1205,12 +1207,18 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
   // channel would stop there for good.
   let advanceTimer: ReturnType<typeof setTimeout> | undefined;
   let skippedVideos = 0;
-  const openVideo = (video: SequenceVideo): boolean => {
+  let openedVideo: string | null = null;
+  /** Gives the video just opened its time to start; it counts again once the app can load it. */
+  const watchOpenedVideo = (): void => {
     clearTimeout(advanceTimer);
-    if (!(tvAdapter?.dispatchWatchVideo(video.videoId, 0, video.playlistId) ?? false)) return false;
+    const videoId = openedVideo;
+    if (videoId === null) return;
     advanceTimer = setTimeout(() => {
-      if (signal.aborted || doc.visibilityState === 'hidden' || watchId(new URL(view.location.href)) !== video.videoId) return;
-      if ((runtime.player.getBoundVideo(video.videoId)?.readyState ?? 0) > 0) {
+      // Skipping now would only use up the queue.
+      if (signal.aborted || !canLoad()) return;
+      openedVideo = null;
+      if (watchId(new URL(view.location.href)) !== videoId) return;
+      if ((runtime.player.getBoundVideo(videoId)?.readyState ?? 0) > 0) {
         skippedVideos = 0;
         return;
       }
@@ -1220,6 +1228,13 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       channel.leaveList();
       runtime.playNext();
     }, ADVANCE_TIMEOUT_MS);
+  };
+  const openVideo = (video: SequenceVideo): boolean => {
+    clearTimeout(advanceTimer);
+    openedVideo = null;
+    if (!(tvAdapter?.dispatchWatchVideo(video.videoId, 0, video.playlistId) ?? false)) return false;
+    openedVideo = video.videoId;
+    watchOpenedVideo();
     return true;
   };
   signal.addEventListener('abort', () => clearTimeout(advanceTimer), { once: true });
@@ -1601,7 +1616,10 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
         if (e.target === runtime.player.getActiveVideo()) stall.settle();
       }, { capture: true, signal });
     }
-    view.addEventListener('online', noteWaiting, { signal });
+    view.addEventListener('online', () => {
+      noteWaiting();
+      watchOpenedVideo();
+    }, { signal });
     for (const event of ['pause', 'seeking', 'ended']) {
       doc.addEventListener(event, (e) => {
         if (e.target === runtime.player.getActiveVideo()) cancelRecovery();
@@ -1615,8 +1633,10 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
         const target = event.target as HTMLVideoElement | null;
         if (target && typeof target.readyState === 'number' && 'error' in target) {
           sync();
-          // A preview or a sound that fails says nothing about how the title starts.
-          if (target.error && playsTitle(target) === true) streamStart.noteError();
+          // Only a title that fails before its metadata says how it starts: not a preview, a lost
+          // connection or a fault in the middle of a video.
+          if (target.error && target.readyState === 0 && canLoad() &&
+              playsTitle(target) === true) streamStart.noteError();
         }
       },
       { capture: true, signal },
@@ -1633,6 +1653,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
         }
         if (doc.visibilityState === 'visible') {
           noteWaiting();
+          watchOpenedVideo();
           const capabilities = readStartupCapabilities(nativeBridge);
           outputLines = capabilities.displayModeLines;
           const ceiling = autoQualityCeiling(outputLines);
@@ -1683,6 +1704,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       const { videoId, sessionId } = runtime.playback.getSnapshot();
       const url = new URL(view.location.href);
       if (!videoId || watchId(url) !== videoId) return;
+      skippedVideos = 0;
       if (runtime.isRepeating()) {
         // The player never sees the end, so it starts nothing else.
         event.stopPropagation();

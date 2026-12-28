@@ -27,8 +27,8 @@ export interface StreamStartGuardDeps {
   readonly onChange: (state: StreamStartState, reason: 'ad' | 'error' | 'timeout' | 'no-effect') => void;
   /** Whether the watched video has started, read once when its time is up. */
   readonly hasStarted: () => boolean;
-  /** A hidden app may legitimately hold a video back; it is not a failure. */
-  readonly isVisible: () => boolean;
+  /** False while the app is hidden or offline: a video held back then is not a failure. */
+  readonly canStart: () => boolean;
 }
 
 export class StreamStartGuard {
@@ -54,11 +54,11 @@ export class StreamStartGuard {
     if (!title || this.current !== 'closed') return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      if (this.deps.isVisible() && !this.deps.hasStarted()) this.change('withdrawn', 'timeout');
+      if (this.deps.canStart() && !this.deps.hasStarted()) this.change('withdrawn', 'timeout');
     }, STREAM_START_TIMEOUT_MS);
   }
 
-  /** The video on screen failed to load or stopped with an error. */
+  /** The video on screen failed before it had metadata. */
   public noteError(): void {
     if (this.current === 'closed') this.change('withdrawn', 'error');
   }

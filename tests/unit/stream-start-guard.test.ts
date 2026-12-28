@@ -11,7 +11,7 @@ describe('StreamStartGuard', () => {
     const guard = new StreamStartGuard({
       onChange: (state, reason) => changes.push(`${state}:${reason}`),
       hasStarted: () => world.started,
-      isVisible: () => world.visible,
+      canStart: () => world.visible,
     });
     return { guard, world, changes };
   }

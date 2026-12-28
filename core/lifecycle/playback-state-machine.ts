@@ -25,7 +25,6 @@ export interface PlaybackEvents {
   readonly sessionStarted: {
     readonly snapshot: PlaybackSessionSnapshot;
     readonly signal: AbortSignal;
-    readonly previousSessionId: number;
   };
   readonly stateChanged: {
     readonly previous: PlaybackSessionSnapshot;
@@ -145,7 +144,6 @@ export class PlaybackStateMachine {
     this.bus.emit('sessionStarted', {
       snapshot: next,
       signal: controller.signal,
-      previousSessionId: previous.sessionId,
     });
     this.bus.emit('stateChanged', { previous, current: next });
     return { snapshot: next, signal: controller.signal };

@@ -101,6 +101,8 @@ export class StitchedAdSkipper {
   // A visible break can span bindings, but its timeline belongs to one session.
   private adOnScreen = false;
   private adDuration: number | null = null;
+  /** Length of the source that already showed the video itself in this session. */
+  private videoDuration: number | null = null;
   /** The ad on screen is part of the video's own source. */
   private joined = false;
   private breaks = 0;
@@ -111,7 +113,7 @@ export class StitchedAdSkipper {
 
   /** Recheck the live container on binding or preference changes, including a reused video. */
   public syncVideo(video: HTMLVideoElement | null): void {
-    if (video !== this.countedVideo) this.resetBreak();
+    if (video !== this.countedVideo) this.forgetSession();
     const root = findAdStateElement(video);
     if (video && this.deps.isEnabled()) this.attach(video, root);
     else this.stopWatching();
@@ -151,6 +153,11 @@ export class StitchedAdSkipper {
     this.stopWatching();
     this.countedRoot = null;
     this.countedVideo = null;
+    this.forgetSession();
+  }
+
+  private forgetSession(): void {
+    this.videoDuration = null;
     this.resetBreak();
   }
 
@@ -184,6 +191,8 @@ export class StitchedAdSkipper {
     const root = findAdStateElement(video);
     const showing = root?.classList?.contains('ad-showing') ?? false;
     if (!showing && (video !== this.countedVideo || this.adDuration !== video.duration)) return false;
+    // The mark can stay, or an undeclared ad can be the last part, on the source that showed the video.
+    if (video === this.countedVideo && video.duration === this.videoDuration) return false;
     return !this.joined && this.joinedAd(video, this.deps.contentLength?.() ?? 0) === undefined;
   }
 
@@ -199,6 +208,10 @@ export class StitchedAdSkipper {
     if (!this.isActive()) this.awaitingContentTime = false;
     if (!showing || !video) {
       if (this.adDuration !== null) this.resetBreak();
+      if (video && video.duration !== this.videoDuration) {
+        const length = this.deps.contentLength?.() ?? 0;
+        this.videoDuration = length > 0 && video.duration >= length - AD_LENGTH_MARGIN_SEC ? video.duration : null;
+      }
       return;
     }
     this.adDuration = video.duration;

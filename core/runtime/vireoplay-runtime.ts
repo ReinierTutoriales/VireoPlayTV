@@ -1058,11 +1058,11 @@ export class VireoPlayRuntime {
     this.ui.clearUpNext();
   }
 
-  /** Names the next video over the end of this one, and until that one plays. */
   private isAdShowing(): boolean {
     return findAdStateElement(this.player.getActiveVideo())?.classList?.contains('ad-showing') ?? false;
   }
 
+  /** Names the next video over the end of this one, and until that one plays. */
   private syncUpNext({ sessionId, phase, currentTimeSec, durationSec, playbackRate }: PlaybackSessionSnapshot): void {
     const shown = this.upNext;
     if (shown && shown.sessionId !== sessionId) {

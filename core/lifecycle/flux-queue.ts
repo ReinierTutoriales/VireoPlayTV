@@ -23,6 +23,8 @@ export class FluxPlaybackQueue {
     private readonly onOpenVideo: (item: QueuedVideoItem) => boolean,
   ) {
     this.sub = this.playback.on('stateChanged', ({ current }) => {
+      // The same video played again after its end has another end of its own.
+      if (current.phase === 'playing') this.lastEndedSessionId = 0;
       if (current.phase === 'ended' && current.sessionId !== this.lastEndedSessionId) {
         this.lastEndedSessionId = current.sessionId;
         this.next();

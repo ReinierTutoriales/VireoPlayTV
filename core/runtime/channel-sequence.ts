@@ -296,7 +296,13 @@ export class ChannelSequence {
 
   /** FluxQueue plays this video first; the channel goes on after it. */
   public noteQueued(videoId: string): void {
-    if (this.active) this.aside = videoId;
+    if (this.active) this.setAside(videoId);
+  }
+
+  /** Another video plays out of order. The one before it has played: the channel must not repeat it. */
+  private setAside(videoId: string | null): void {
+    if (this.aside !== null && this.aside !== videoId) this.played.add(this.aside);
+    this.aside = videoId;
   }
 
   /**
@@ -350,17 +356,17 @@ export class ChannelSequence {
     this.controlAt = 0;
     if (listEnded && !control) {
       this.leaveList();
-      this.aside = videoId;
+      this.setAside(videoId);
       return true;
     }
     if (at >= 0 && list === null) {
       this.leaveList();
-      this.aside = null;
+      this.setAside(null);
       this.position = at;
       this.played.add(videoId);
     } else if (control && list === null) {
       // The player's own controls, for example its next button. The channel goes on afterwards.
-      this.aside = videoId;
+      this.setAside(videoId);
     } else {
       this.clear();
     }

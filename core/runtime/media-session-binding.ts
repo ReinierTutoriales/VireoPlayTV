@@ -65,7 +65,19 @@ export class MediaSessionBinding {
     for (const [event, phase] of Object.entries(phases)) {
       video.addEventListener(event, () => settle(phase), { signal });
     }
-    video.addEventListener('seeked', () => settle(mediaPhase()), { signal });
+    // Chromium marks the video paused before it reports `seeked` at the end, so whether it was
+    // playing is noted earlier.
+    let running = !video.paused;
+    for (const event of ['play', 'pause', 'seeking']) {
+      video.addEventListener(event, () => { running = !video.paused; }, { signal });
+    }
+    video.addEventListener('seeked', () => {
+      // A jump to the end while playing reports `seeked` first and `ended` after it. Ending the
+      // session here would open the next video before `ended` decides about repeat and the queue.
+      // A paused video sends no `ended`, so this is its only sign.
+      if (video.ended && running) return;
+      settle(mediaPhase());
+    }, { signal });
     for (const event of ['timeupdate', 'durationchange', 'ratechange']) {
       video.addEventListener(event, () => {
         if (event === 'timeupdate') this.adSkipper?.onTimeUpdate();

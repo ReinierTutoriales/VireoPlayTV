@@ -1796,7 +1796,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.27 release candidate
 
-Work merged in #238 to #241, #243 and #246, plus the [audit fixes](#fixes-from-the-audit-of-0127-2026-12-27). The packaged rules are generation `1798387456`, pending publication on the signed channel. The final APK build and the device checks are pending.
+Published [v0.1.27](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.27) on 2026-12-27 from `90d9d6c`: work merged in #238 to #241, #243, #246 and #247. APK of 83,096,362 bytes, SHA-256 `f7e29c8168a7393b6a567d7c62eb29f7913e40e71047b6a59e078622ffb5b501`. The signed rules channel carries generation `1798387456`. The device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patches 0001 and 0026 changed, 0030 to 0033 are new, and the native content filter changed, so the engine must be rebuilt. Verify version 0.1.27 (127), package and signing certificate.
 - TV checks follow publication. Install over 0.1.26 and check that preferences and sign-in survive, then startup, playback, quality, history, resume point and ad blocking.
@@ -2619,3 +2619,33 @@ The owner brought a prototype for `response.rs`: the hidden channel list is borr
 - Updated oxlint to 1.100.0 and the Rust lock to curve25519-dalek 5.1.1, proc-macro2 1.0.113 and syn 3.0.12. The [development inventory](../tooling/development-sources.txt) uses the packaged source revisions. Reviewed the two client API references at their new pins without changing requests. The matcher watch now discovers live branches across pages instead of requesting the retired 0.14.x branch. The filter source comparison found no new rule candidate.
 - The playback watch now includes shared player filters. [Cobalt #14821](https://github.com/youtube/cobalt/pull/14821) covers an unbounded wait when experimental minimums exceed the decoder guarantee. The pinned 27.lts.30 uses relative timeouts. No device trace establishes both experimental settings here. Do not impose a general 250 ms timeout.
 - Host checks include the binding suite, dependency watcher, release Rust tests, host module ABI, Java logic, rule initialization and host fallback. ARMv7 cargo check does not link an APK. On TV queue two entries, observe a separate ad, verify the selected title plays first and its end advances once. Repeat with residual acceleration off and on and check a protected title. No device speedup or new ad coverage claimed.
+
+## Queue ends, ad paths and telemetry reviewed again (2026-12-28)
+
+Review of `addd858` and of the paths around it. Its three queue fixes and its ad handling hold: the same ad scenarios give the same result before and after this change in Chromium.
+
+**Reproduced in Chromium with the real bundle.** A page with the client's player element, its command dispatcher and an `ended` listener that opens a recommendation, as the client does. With two entries queued, a jump to the end of the video:
+
+| | Opened | Ends the client saw |
+|---|---|---|
+| `addd858`, jump to the end | `queued00001`, then the recommendation over it | 1 |
+| Now, jump to the end | `queued00001` | 0 |
+| Both, natural end | `queued00001` | 0 |
+
+Any jump that lands on the end does this, by hand or by FluxSkip over a last segment. The browser reports `seeked` with `ended` already true, then `playing`, `timeupdate`, `pause` and `ended`. The session ended at `seeked`, so the queue opened its entry before `ended` was handled, and that event then reached the client. Now `ended` decides. A paused video sends no `ended`, so there `seeked` still ends it. The browser marks the video paused before it reports `seeked`: the state before the jump is the one that counts.
+
+**Host tests that failed on `addd858` and pass now.**
+
+- A video played again after its end did not advance the queue the second time: the guard against a double advance was never released in the same session.
+- Two entries queued in a row that belong to the channel: the first one was repeated later by the channel.
+- With the ad mark still on at the end of the source that had shown the video, the end was taken for an ad's and the queue stayed still.
+- Offline or behind Home, up to three queued videos were passed over as unavailable, or none was checked again on return.
+- The stream start guard gave up for the rest of the session on any playback error, a lost connection included. That left the combined start open to ads again. Only a failure before the metadata, visible and online, counts now.
+
+**Rules, generation `1798477613`.** 32 rules of `player` and `next` did not name `get_watch`, whose answer carries both: ad tiles inside a wrapper, promotion shelves and bars, shopping cards, and the options for Shorts, live streams and hidden channels. `combined_watch_follows_every_rule_of_the_responses_it_carries` now fails if a rule forgets it. `youtube.com/pcs/activeview` is blocked. Both are preventive: no capture shows the TV client using them. Installed versions read these rules.
+
+**Sources.** uAssets `d602cbfb`, EasyList `842c84a9` and AdGuard `ca2f5e97`: no entry waiting for review.
+
+**Unused code.** Searched unused exports, private members, texts, settings, native entry points and scripts. The only leftover was one field of the session event, removed. `ads.fast-forward` stays for older clients.
+
+**Open.** An ad joined to the video that the player does not declare still plays. Media under `/pagead/` stays allowed. Responses from `youtube.googleapis.com` are not cleaned: the client has not been seen using that host, and it needs a change in patch 0001. Not compiled into an APK and not seen on a TV.
