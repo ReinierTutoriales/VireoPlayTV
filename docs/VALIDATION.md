@@ -1794,6 +1794,15 @@ Build review before dispatch (cobalt-engine runs on `main` from 2026-12-18 to 20
 
 Release validation requires a gold ARMv7 APK and verification of its signature and version. The owner then uses it on TV; problems found are reported and fixed.
 
+### 0.1.28 release candidate
+
+Base `ea6c189` includes #248 and #249. The signed rules channel already carries generation `1798477613`, published on 2026-12-28. The APK build and device checks are pending.
+
+- Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed, so the engine must be rebuilt. The 33 patches apply in order over 27.lts.30. Verify version 0.1.28 (128), package and signing certificate.
+- Cobalt was read again up to main `761e8206` and proposal #14907: no 27.lts.31 and nothing to take. [#14895](https://github.com/youtube/cobalt/pull/14895) (portrait videos refused) corrects a check this version does not have. [#14899](https://github.com/youtube/cobalt/pull/14899) (sound counters after some 12 hours without a jump) applies here and waits for its merge.
+- TV checks follow publication. Install over 0.1.27 and check that preferences and sign-in survive, then startup, playback and ad blocking.
+- Then the [queue](#whole-sessions-simulated-in-a-browser-2026-12-28), [staying with the channel](#staying-with-the-channel-2026-12-28), the [menu](#every-menu-page-card-and-function-used-in-a-browser-2026-12-28) and [playback](#the-player-while-a-video-plays-2026-12-28).
+
 ### 0.1.27 release candidate
 
 Published [v0.1.27](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.27) on 2026-12-27 from `90d9d6c`: work merged in #238 to #241, #243, #246 and #247. APK of 83,096,362 bytes, SHA-256 `f7e29c8168a7393b6a567d7c62eb29f7913e40e71047b6a59e078622ffb5b501`. The signed rules channel carries generation `1798387456`. The device checks are pending.
