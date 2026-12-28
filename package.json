@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware core modules tests tooling/*.mjs vitest.config.ts",
     "test": "vitest run",
+    "test:sessions": "npm run build:modules && node tests/browser/run-sessions.mjs",
     "build:modules": "node tooling/bundle-modules.mjs",
     "verify:docs": "node tooling/verify-docs-and-locks.mjs",
     "check": "npm run verify:docs && npm run typecheck && npm run lint && npm test && npm run build:modules"
@@ -20,7 +21,7 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
-    "oxlint": "1.99.0",
+    "oxlint": "1.100.0",
     "oxlint-tsgolint": "7.1.2000",
     "typescript": "7.1.2",
     "vitest": "5.1.2"

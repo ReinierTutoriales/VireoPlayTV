@@ -35,7 +35,7 @@ const CHECKS = [
   {
     id: 'typescript',
     pattern: /^(core\/|modules\/|tests\/|tooling\/.*\.(mjs|d\.mts)$|package(-lock)?\.json$|tsconfig\.json$|\.oxlintrc\.json$|vitest\.config\.ts$)/,
-    commands: ['npm run typecheck', 'npm run lint', 'npm test', 'npm run build:modules'],
+    commands: ['npm run typecheck', 'npm run lint', 'npm test', 'npm run build:modules', 'npm run test:sessions'],
   },
   {
     id: 'content-filter',

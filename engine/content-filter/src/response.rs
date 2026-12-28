@@ -17,10 +17,11 @@ use crate::rotation::PlayerResponse;
 pub(crate) const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// Deepest nesting that is inspected. Deeper documents pass through unchanged.
 const MAX_DEPTH: usize = 256;
-/// Only responses under these API prefixes are ever pruned: the site and its own API host.
-const API_PREFIXES: [&str; 2] = [
+/// Only responses under these API prefixes are ever pruned: the site and its own API hosts.
+const API_PREFIXES: [&str; 3] = [
     "https://www.youtube.com/youtubei/v1/",
     "https://youtubei.googleapis.com/youtubei/v1/",
+    "https://youtube.googleapis.com/youtubei/v1/",
 ];
 /// Keeps player ads so the bundle can speed them up, the only option that does.
 pub(crate) const FAST_FORWARD: &str = "ads.fast-forward";

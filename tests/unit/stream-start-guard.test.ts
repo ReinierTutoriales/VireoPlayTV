@@ -6,12 +6,13 @@ describe('StreamStartGuard', () => {
   afterEach(() => vi.useRealTimers());
 
   function setup() {
-    const world = { started: false, visible: true };
+    const world = { started: false, visible: true, unavailable: false };
     const changes: string[] = [];
     const guard = new StreamStartGuard({
       onChange: (state, reason) => changes.push(`${state}:${reason}`),
       hasStarted: () => world.started,
-      isVisible: () => world.visible,
+      canStart: () => world.visible,
+      isUnavailable: () => world.unavailable,
     });
     return { guard, world, changes };
   }
@@ -59,12 +60,24 @@ describe('StreamStartGuard', () => {
     expect(changes).toEqual(['closed:ad', 'withdrawn:error']);
   });
 
-  it('withdraws when ads keep appearing, because they arrive another way', () => {
+  it('stays closed however many ads arrive another way', () => {
     const { guard, changes } = setup();
-    for (let i = 0; i < 3; i += 1) guard.noteAdBreak();
-    expect(guard.state).toBe('closed');
+    for (let i = 0; i < 20; i += 1) guard.noteAdBreak();
+    expect(changes).toEqual(['closed:ad']);
+  });
+
+  it('does not take a video that nobody can play for a failure of its own', () => {
+    const { guard, world, changes } = setup();
     guard.noteAdBreak();
-    expect(changes).toEqual(['closed:ad', 'withdrawn:no-effect']);
+    world.unavailable = true;
+    guard.watch('private');
+    guard.noteError();
+    vi.advanceTimersByTime(STREAM_START_TIMEOUT_MS);
+    expect(changes).toEqual(['closed:ad']);
+    world.unavailable = false;
+    guard.watch('b');
+    vi.advanceTimersByTime(STREAM_START_TIMEOUT_MS);
+    expect(changes).toEqual(['closed:ad', 'withdrawn:timeout']);
   });
 
   it('does not judge a video left before its time or while the app is hidden', () => {

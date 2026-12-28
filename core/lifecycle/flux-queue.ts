@@ -21,9 +21,13 @@ export class FluxPlaybackQueue {
     private readonly playback: PlaybackStateMachine,
     /** Returns false when the video could not be opened; the queue then keeps its position. */
     private readonly onOpenVideo: (item: QueuedVideoItem) => boolean,
+    /** While true, the end of a video leaves the queue where it is. */
+    private readonly isHeld: () => boolean = () => false,
   ) {
     this.sub = this.playback.on('stateChanged', ({ current }) => {
-      if (current.phase === 'ended' && current.sessionId !== this.lastEndedSessionId) {
+      // The same video played again after its end has another end of its own.
+      if (current.phase === 'playing') this.lastEndedSessionId = 0;
+      if (current.phase === 'ended' && current.sessionId !== this.lastEndedSessionId && !this.isHeld()) {
         this.lastEndedSessionId = current.sessionId;
         this.next();
       }

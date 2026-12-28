@@ -60,12 +60,27 @@ export class MediaSessionBinding {
     // The end of an ad with its own source is not the end of the video: the queue would open its
     // next entry and skip what the viewer asked for. The session waits for the video.
     const settle = (phase: PlaybackPhase): void => {
-      if (phase !== 'ended' || !this.adSkipper?.endsAd(video)) update(phase);
+      // The client's own listener runs first and can already have loaded the next source here: that
+      // end was an ad's. The end of a video is taken earlier, before the client sees it.
+      if (phase === 'ended' && (!video.ended || this.adSkipper?.endsAd(video))) return;
+      update(phase);
     };
     for (const [event, phase] of Object.entries(phases)) {
       video.addEventListener(event, () => settle(phase), { signal });
     }
-    video.addEventListener('seeked', () => settle(mediaPhase()), { signal });
+    // Chromium marks the video paused before it reports `seeked` at the end, so whether it was
+    // playing is noted earlier.
+    let running = !video.paused;
+    for (const event of ['play', 'pause', 'seeking']) {
+      video.addEventListener(event, () => { running = !video.paused; }, { signal });
+    }
+    video.addEventListener('seeked', () => {
+      // A jump to the end while playing reports `seeked` first and `ended` after it. Ending the
+      // session here would open the next video before `ended` decides about repeat and the queue.
+      // A paused video sends no `ended`, so this is its only sign.
+      if (video.ended && running) return;
+      settle(mediaPhase());
+    }, { signal });
     for (const event of ['timeupdate', 'durationchange', 'ratechange']) {
       video.addEventListener(event, () => {
         if (event === 'timeupdate') this.adSkipper?.onTimeUpdate();

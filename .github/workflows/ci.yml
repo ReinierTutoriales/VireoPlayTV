@@ -183,6 +183,10 @@ jobs:
           second_hash="$(jq -r '.bundleSha256' dist/modules/manifest.json)"
           [[ -n "$first_hash" && "$first_hash" == "$second_hash" ]]
 
+      # The runner image ships Chrome; the page and every answer come from the test itself.
+      - name: Whole playback sessions in a browser
+        run: node tests/browser/run-sessions.mjs
+
       - name: Upload bundled modules artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

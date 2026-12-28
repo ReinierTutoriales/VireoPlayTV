@@ -1796,7 +1796,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.27 release candidate
 
-Work merged in #238 to #241, #243 and #246, plus the [audit fixes](#fixes-from-the-audit-of-0127-2026-12-27). The packaged rules are generation `1798387456`, pending publication on the signed channel. The final APK build and the device checks are pending.
+Published [v0.1.27](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.27) on 2026-12-27 from `90d9d6c`: work merged in #238 to #241, #243, #246 and #247. APK of 83,096,362 bytes, SHA-256 `f7e29c8168a7393b6a567d7c62eb29f7913e40e71047b6a59e078622ffb5b501`. The signed rules channel carries generation `1798387456`. The device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patches 0001 and 0026 changed, 0030 to 0033 are new, and the native content filter changed, so the engine must be rebuilt. Verify version 0.1.27 (127), package and signing certificate.
 - TV checks follow publication. Install over 0.1.26 and check that preferences and sign-in survive, then startup, playback, quality, history, resume point and ad blocking.
@@ -2612,3 +2612,87 @@ The owner brought a prototype for `response.rs`: the hidden channel list is borr
 - **Player container.** `StitchedAdSkipper.syncVideo` looked it up twice; now once.
 - **Not adopted.** Responses without rules: the engine already discards every address outside the YouTube API before calling Rust, so there was nothing worth saving. `ads.fast-forward` stays in the engine and the rules for older clients.
 - **Not verified.** Not measured on a TV and not compiled into an APK.
+
+## Queue handoff and maintenance after 0.1.27
+
+- On `90d9d6c`, removing the ad mark before the final time update let both end paths open the next queued video too soon. Rebinding the same element could also suppress a legitimate end. Three host cases failed. The binding suite now covers both orders, a changed duration and a new session. The visible break count remains independent of session-local jumps. See [FluxShield](FLUXSHIELD.md) and the [media end event order](https://html.spec.whatwg.org/multipage/media.html#ended-playback).
+- Updated oxlint to 1.100.0 and the Rust lock to curve25519-dalek 5.1.1, proc-macro2 1.0.113 and syn 3.0.12. The [development inventory](../tooling/development-sources.txt) uses the packaged source revisions. Reviewed the two client API references at their new pins without changing requests. The matcher watch now discovers live branches across pages instead of requesting the retired 0.14.x branch. The filter source comparison found no new rule candidate.
+- The playback watch now includes shared player filters. [Cobalt #14821](https://github.com/youtube/cobalt/pull/14821) covers an unbounded wait when experimental minimums exceed the decoder guarantee. The pinned 27.lts.30 uses relative timeouts. No device trace establishes both experimental settings here. Do not impose a general 250 ms timeout.
+- Host checks include the binding suite, dependency watcher, release Rust tests, host module ABI, Java logic, rule initialization and host fallback. ARMv7 cargo check does not link an APK. On TV queue two entries, observe a separate ad, verify the selected title plays first and its end advances once. Repeat with residual acceleration off and on and check a protected title. No device speedup or new ad coverage claimed.
+
+## Queue ends, ad paths and telemetry reviewed again (2026-12-28)
+
+Review of `addd858` and of the paths around it. Its three queue fixes and its ad handling hold: the same ad scenarios give the same result before and after this change in Chromium.
+
+**Reproduced in Chromium with the real bundle.** A page with the client's player element, its command dispatcher and an `ended` listener that opens a recommendation, as the client does. With two entries queued, a jump to the end of the video:
+
+| | Opened | Ends the client saw |
+|---|---|---|
+| `addd858`, jump to the end | `queued00001`, then the recommendation over it | 1 |
+| Now, jump to the end | `queued00001` | 0 |
+| Both, natural end | `queued00001` | 0 |
+
+Any jump that lands on the end does this, by hand or by FluxSkip over a last segment. The browser reports `seeked` with `ended` already true, then `playing`, `timeupdate`, `pause` and `ended`. The session ended at `seeked`, so the queue opened its entry before `ended` was handled, and that event then reached the client. Now `ended` decides. A paused video sends no `ended`, so there `seeked` still ends it. The browser marks the video paused before it reports `seeked`: the state before the jump is the one that counts.
+
+**Host tests that failed on `addd858` and pass now.**
+
+- A video played again after its end did not advance the queue the second time: the guard against a double advance was never released in the same session.
+- Two entries queued in a row that belong to the channel: the first one was repeated later by the channel.
+- With the ad mark still on at the end of the source that had shown the video, the end was taken for an ad's and the queue stayed still.
+- Offline or behind Home, up to three queued videos were passed over as unavailable, or none was checked again on return.
+- The stream start guard gave up for the rest of the session on any playback error, a lost connection included. That left the combined start open to ads again. Only a failure before the metadata, visible and online, counts now.
+
+**Rules, generation `1798477613`.** 32 rules of `player` and `next` did not name `get_watch`, whose answer carries both: ad tiles inside a wrapper, promotion shelves and bars, shopping cards, and the options for Shorts, live streams and hidden channels. `combined_watch_follows_every_rule_of_the_responses_it_carries` now fails if a rule forgets it. `youtube.com/pcs/activeview` is blocked. Both are preventive: no capture shows the TV client using them. Installed versions read these rules.
+
+**Sources.** uAssets `d602cbfb`, EasyList `842c84a9` and AdGuard `ca2f5e97`: no entry waiting for review.
+
+**Unused code.** Searched unused exports, private members, texts, settings, native entry points and scripts. The only leftover was one field of the session event, removed. `ads.fast-forward` stays for older clients.
+
+**Open.** An ad joined to the video that the player does not declare still plays. Media under `/pagead/` stays allowed. Responses from `youtube.googleapis.com` were not cleaned here; see the next section. Not compiled into an APK and not seen on a TV.
+
+## Whole sessions simulated in a browser (2026-12-28)
+
+Second review, asked because faults kept appearing in areas already tested. The cause was the method: the tests fed events to doubles in the order their author expected, one module at a time. The faults were in the order the browser really uses and in the meeting of two features. `npm run test:sessions` plays whole sessions with the shipped bundle in Chrome, with real media, and CI runs it on every change to the bundle. The table counts the 35 of this review. [host-page.js](../tests/browser/host-page.js) stands in for the TV client; nothing reaches the network.
+
+| Bundle | Sessions passed |
+|---|---|
+| 0.1.27, `90d9d6c` | 13 of 35 |
+| `89551f1`, after the previous section | 21 of 35 |
+| Now | 35 of 35 |
+
+Several sessions share one cause, so these are not 22 separate faults.
+
+**Reproduced and corrected.**
+
+- **An ad's end used up the queue.** The client's own `ended` listener runs before ours. When it loads the video at once, the element no longer looks like an ad's and that end counted as the video's: the queue opened its next entry over the video just asked for. An end now needs an element that is still at its end; the end of a video is taken earlier, before the client sees it. The previous section and the one before it had missed this order.
+- **A mark that never went away** after an ad left the queue still. For videos over three minutes the length of the source now tells the video from an ad.
+- **Repeat with the queue.** Reaching the end while paused opened the next entry although Repeat was on.
+- **FluxResume** read the ad's last position as the video's own start and did not go back to the saved one.
+- **FluxSkip** dropped the parts later than the length of the ad that came first, and skipped again a part the viewer had restored once the player loaded the source again.
+- **A queued video the client refused** was still noted as played out of order in the channel.
+
+Until the video's first time update after an ad, the element's time and length are now treated as the ad's by every feature, not only by FluxSkip.
+
+**Ads.**
+
+- Answers and requests on `youtube.googleapis.com` are pruned and marked like the other two API hosts (patch 0001 and `response.rs`). Preventive: that host has not been seen in use by the TV client.
+- The combined start stays refused however many ads arrive another way, and a video the service itself declares unavailable no longer reopens it.
+
+**Open.** An ad joined to the video that the player does not declare still plays: nothing tells where it ends, and a guess would skip the video. Media under `/pagead/` stays allowed. The stand-in follows what is known of the client, not its code: the order of its listeners and how it drops the mark can differ on a TV. Patch 0001 was checked with the host probes, not compiled into an APK. Not seen on a TV.
+
+## Staying with the channel (2026-12-28)
+
+Owner report: playback leaves the channel being watched, and what follows is a disorder. Played in Chrome with [the session test](#whole-sessions-simulated-in-a-browser-2026-12-28).
+
+| Case | Before | Now |
+|---|---|---|
+| A video of a channel opened from Home or search ends | The client's recommendation, of any channel | The next suggested video of the same channel that has not played lately |
+| The loaded page of a channel has played | Stops, although the client offers more of that channel | Goes on with those, each once, and then stops |
+| The player's own next button, inside a channel | A recommendation, and the channel only after it | The channel's next video |
+| Channel, queued video with an ad, back to the channel | The ad's end broke the order | `channel0001`, `queued00001`, `channel0002`, `channel0003` |
+| A channel page addressed as `/channel?c=` | Not taken for a channel | Followed |
+| A song whose text shows no duration but whose data does | Taken for a mix | Followed as a song |
+
+- **How the channel is told.** By the channel link in the suggested card's data or by the name on the line under its title, against the author of the open video. One case uses the [card captured from the TV client](../tests/fixtures/tv-client/tile-watch-next.html), without its data. Cards of other pages are never used. Live streams, mixes and lists are left out. No network request.
+- **Changed on purpose.** Home and search went to the client's related video before. This rule only acts when the client's autoplay is on, and "Clear queue" turns it off for the current video.
+- **Not verified.** That the TV client has built the suggestions when the video ends, and that its next button carries the `SKIP_NEXT` icon in its data. Without them the previous behavior stays. Not compiled into an APK, not seen on a TV.

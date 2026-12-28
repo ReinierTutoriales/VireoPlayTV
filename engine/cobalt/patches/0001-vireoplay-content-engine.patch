@@ -1109,10 +1109,10 @@ index 0000000..ea3c778
 +}
 diff --git a/cobalt/browser/vireoplay_content_engine/content_engine_service.cc b/cobalt/browser/vireoplay_content_engine/content_engine_service.cc
 new file mode 100644
-index 0000000..dc54911
+index 0000000..a999d76
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service.cc
-@@ -0,0 +1,715 @@
+@@ -0,0 +1,717 @@
 +#include "cobalt/browser/vireoplay_content_engine/content_engine_service.h"
 +
 +#include <array>
@@ -1155,7 +1155,8 @@ index 0000000..dc54911
 +bool IsPlayerResponse(std::string_view url) {
 +  for (std::string_view endpoint :
 +       {"https://www.youtube.com/youtubei/v1/player",
-+        "https://youtubei.googleapis.com/youtubei/v1/player"}) {
++        "https://youtubei.googleapis.com/youtubei/v1/player",
++        "https://youtube.googleapis.com/youtubei/v1/player"}) {
 +    if (url == endpoint ||
 +        (url.starts_with(endpoint) && url[endpoint.size()] == '?')) {
 +      return true;
@@ -1184,10 +1185,11 @@ index 0000000..dc54911
 +}
 +
 +// Prune rules name endpoints under these prefixes only. Checked before the
-+// filter, so media segments cost two comparisons.
++// filter, so media segments cost three comparisons.
 +bool IsTvApiUrl(std::string_view url) {
 +  return url.starts_with("https://www.youtube.com/youtubei/v1/") ||
-+         url.starts_with("https://youtubei.googleapis.com/youtubei/v1/");
++         url.starts_with("https://youtubei.googleapis.com/youtubei/v1/") ||
++         url.starts_with("https://youtube.googleapis.com/youtubei/v1/");
 +}
 +
 +// The system locale. The VireoPlayTV panel follows the same system language,

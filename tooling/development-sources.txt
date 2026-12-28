@@ -14,15 +14,15 @@ cargo bitflags/bitflags 80ce9b545acb0bd42150695fc351889cac1d8eb4 bitflags@2.13.2
 cargo bluss/arrayvec f1a57539648565150cace9873f86240a7186aa0e arrayvec@0.7.9
 cargo dalek-cryptography/curve25519-dalek 07bef73ff85998a206cd2cea7f2605c801d0d1c9 ed25519-dalek@3.0.0
 cargo dalek-cryptography/curve25519-dalek 72761ca6b4772af985f969db53faf7accbad9b36 curve25519-dalek-derive@0.1.1
-cargo dalek-cryptography/curve25519-dalek d0d2dd7863decd4db8e05d7c575c16cdca94b83b curve25519-dalek@5.1.0
+cargo dalek-cryptography/curve25519-dalek 521c6bb3a2b001d03920e3ba4bdda7b1579f5084 curve25519-dalek@5.1.1
 cargo dalek-cryptography/subtle 5457b5448b021d1da101ababbb854e6657233943 subtle@2.6.1
 cargo djc/rustc-version-rs eeca449cca83e24150e46739e797aa82e9142809 rustc_version@0.4.1
 cargo dtolnay/itoa 9339ca99a43c550b5ee36e2afe524d1c90413461 itoa@1.0.19
-cargo dtolnay/proc-macro2 631264db61e20da6eb311de4167ca690100185f4 proc-macro2@1.0.108
+cargo dtolnay/proc-macro2 e22b09795fee2b2310ad2a3e27d2c8e236cd7310 proc-macro2@1.0.113
 cargo dtolnay/quote 723dcb47d3f0ddc896e17287c8a8d3f2ea2317d5 quote@1.0.47
 cargo dtolnay/semver 7625c7aa3f0e8ba21e099d1765bcebcb72aa8816 semver@1.0.28
 cargo dtolnay/syn 3295f9e9841785ac88a5e558c884854d5fb7d67f syn@2.0.119
-cargo dtolnay/syn 97ec37dda8a893a460066da694fd1eb7cb30538a syn@3.0.10
+cargo dtolnay/syn bf9c6c3923f583e5d27662eb4878d9047e5ef1b3 syn@3.0.12
 cargo dtolnay/thiserror 41938bd3a03a70d34ed8e53d99c89c770c7c9c41 thiserror-impl@1.0.69 thiserror@1.0.69
 cargo dtolnay/unicode-ident c1ac3afb721f3cea6527bc2255340a04d0de3ca0 unicode-ident@1.0.27
 cargo dtolnay/zmij 7b7cc48b58028e8af7be87e94c0c1c8936f1a57c zmij@1.0.23

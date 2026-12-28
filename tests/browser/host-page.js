@@ -1,0 +1,245 @@
+// A stand-in for the TV client: it plays real media in a real browser and does what the client does
+// around it. It opens videos by command, marks and unmarks ads on the player, reports the video's
+// data and starts a recommendation of its own when a video ends. It runs before the page's content
+// and after the bundle, and reads its scenario from `window.scenario`.
+(() => {
+  const RATE = 3000;
+  const PLAYER_ID = 'ytlr-player__player-container-player';
+  const scenario = window.scenario;
+  const lengths = { requested00: 40, ...scenario.lengths };
+  const log = { opened: [], hostEnds: 0, resumed: [] };
+  let current = 'requested00';
+  let video;
+  let player;
+  let ad = null;
+  let afterAd = null;
+
+  /** Silence, with its length in the last sample so that equal lengths still differ in address. */
+  function silence(seconds) {
+    const samples = Math.round(seconds * RATE);
+    const buffer = new ArrayBuffer(44 + samples);
+    const view = new DataView(buffer);
+    const text = (offset, value) => [...value].forEach((char, i) => view.setUint8(offset + i, char.charCodeAt(0)));
+    text(0, 'RIFF');
+    view.setUint32(4, 36 + samples, true);
+    text(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, RATE, true);
+    view.setUint32(28, RATE, true);
+    view.setUint16(32, 1, true);
+    view.setUint16(34, 8, true);
+    text(36, 'data');
+    view.setUint32(40, samples, true);
+    new Uint8Array(buffer, 44).fill(128);
+    return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+  }
+
+  const lengthOf = (id) => lengths[id] ?? 40;
+  const authorOf = (id) => scenario.suggested?.find(([known]) => known === id)?.[1] ?? scenario.author ?? '';
+  const mark = (on) => player.classList.toggle('ad-showing', on);
+
+  function play(seconds, at = 0) {
+    video.src = silence(seconds);
+    if (at > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = at; }, { once: true });
+    void video.play().catch(() => undefined);
+  }
+
+  function playVideo(id, at = 0) {
+    ad = null;
+    if (lengthOf(id) === 0) return; // An unavailable video: the error page, with no media at all.
+    play(lengthOf(id) + (scenario.joined?.seconds ?? 0), at);
+    if (scenario.staleMark) return;
+    mark(false);
+  }
+
+  /** An ad with its own source, before the video or in the middle of it. */
+  function playAd({ seconds, unmarkOn = 'ended' }, then) {
+    ad = { unmarkOn };
+    afterAd = then;
+    mark(true);
+    play(seconds);
+  }
+
+  function open(id, from = 'command') {
+    log.opened.push(from === 'command' ? id : `${from}:${id}`);
+    // The route changes first; the player goes on with the earlier media for a moment.
+    location.hash = `#/watch?v=${id}`;
+    setTimeout(() => {
+      current = id;
+      const preroll = scenario.preroll?.[id];
+      if (preroll) playAd(preroll, () => playVideo(id));
+      else playVideo(id);
+    }, scenario.openDelay ?? 120);
+  }
+
+  function onEnded() {
+    if (ad) {
+      const next = afterAd;
+      if (!scenario.staleMark) mark(false);
+      ad = null;
+      next();
+      return;
+    }
+    log.hostEnds += 1;
+    if (!scenario.autoplayOff) open('recommend00', 'host');
+  }
+
+  /** Suggestions under the video: each one an ID and the channel its card names. */
+  function suggest() {
+    document.querySelector('ytlr-watch-default')?.remove();
+    const page = document.createElement('ytlr-watch-default');
+    const row = document.createElement('ytlr-horizontal-list-renderer');
+    row.__instance = { props: { data: { items: scenario.suggested.map(([id, author]) => {
+      const data = tile(id).__instance.props.data;
+      data.metadata.tileMetadataRenderer.lines = [{ lineRenderer: { items: [{ lineItemRenderer: { text: { runs: [{ text: author }] } } }] } }];
+      return { tileRenderer: data };
+    }) } } };
+    if (scenario.renderedTiles) {
+      // The client's data can be out of reach: then only its cards, as they are on screen.
+      delete row.__instance;
+      row.innerHTML = scenario.renderedTiles.join('');
+    }
+    // The player's next button, which starts a recommendation.
+    const next = document.createElement('button');
+    next.id = 'next';
+    next.__instance = { props: { data: { icon: { iconType: 'SKIP_NEXT' } } } };
+    next.addEventListener('keydown', (event) => { if (event.key === 'Enter') open('recommend00', 'host'); });
+    page.append(row, next);
+    document.body.append(page);
+  }
+
+  const tile = (id) => {
+    const element = document.createElement('ytlr-tile-renderer');
+    element.textContent = '3:20';
+    element.tabIndex = 0;
+    element.__instance = { props: { data: {
+      header: { tileHeaderRenderer: { thumbnailOverlays: [
+        { thumbnailOverlayTimeStatusRenderer: { text: { simpleText: '3:20' }, style: 'DEFAULT' } }] } },
+      metadata: { tileMetadataRenderer: { title: { simpleText: id } } },
+      onSelectCommand: { watchEndpoint: { videoId: id } },
+    } } };
+    return element;
+  };
+
+  function build() {
+    player = document.createElement('div');
+    player.id = PLAYER_ID;
+    player.className = 'html5-video-player';
+    video = document.createElement('video');
+    player.append(video);
+    document.body.append(player);
+    if (scenario.channel) {
+      const page = document.createElement('ytlr-browse-renderer');
+      const row = document.createElement('ytlr-horizontal-list-renderer');
+      const tiles = scenario.channel.map(tile);
+      row.__instance = { props: { data: { items: tiles.map((t) => ({ tileRenderer: t.__instance.props.data })) } } };
+      row.append(...tiles);
+      page.append(row);
+      document.body.append(page);
+    }
+    player.getVideoData = () => ({ video_id: current });
+    player.seekTo = (seconds) => { video.currentTime = seconds; };
+    player.getPlayerResponse = () => ({
+      videoDetails: { videoId: current, lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
+      playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
+    });
+    // The player can drop the mark before, with or after the end of the ad's source.
+    for (const event of ['timeupdate', 'seeked', 'pause']) {
+      video.addEventListener(event, () => {
+        if (ad?.unmarkOn === event && video.duration - video.currentTime < 0.5) mark(false);
+      });
+    }
+    if (scenario.joined) {
+      // An ad inside the video's own source, which the player reports while it plays.
+      const { at, seconds } = scenario.joined;
+      const inside = () => video.currentTime >= at && video.currentTime < at + seconds - 0.05;
+      video.addEventListener('timeupdate', () => mark(inside()));
+      player.getStatsForNerds = () => ({ debug_info: inside() ? 'SSAP, AD' : '' });
+      player.getProgressState = () => (inside() ? { current: video.currentTime - at, duration: seconds } : {});
+    }
+    video.addEventListener('ended', onEnded);
+    window._yttv = { main: { instance: { resolveCommand(command) {
+      const id = command?.watchEndpoint?.videoId;
+      if (id) {
+        if (scenario.refuse) throw new Error('refused');
+        open(id);
+      }
+      return true;
+    } } } };
+    if (scenario.suggested) suggest();
+    if (!scenario.channel) open('requested00', 'viewer');
+  }
+
+  const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+  async function until(check, limit = 6000) {
+    for (let waited = 0; waited < limit; waited += 20) {
+      if (check()) return true;
+      await wait(20);
+    }
+    return false;
+  }
+
+  window.host = {
+    log,
+    wait,
+    until,
+    open: (id) => open(id, 'viewer'),
+    video: () => video,
+    adShowing: () => player.classList.contains('ad-showing'),
+    /** Until the video itself plays: its own length, no ad and time going on. */
+    playing: (id) => until(() => current === id && !ad && !video.paused && video.currentTime > 0.05 &&
+      Math.abs(video.duration - lengthOf(id)) < 0.5),
+    send: (action, parameters = {}) =>
+      window._yttv.main.instance.resolveCommand({ signalAction: { customAction: { action, parameters } } }),
+    async queue(...ids) {
+      for (const videoId of ids) {
+        this.send('flux.queue.enqueue', { videoId });
+        await wait(0);
+      }
+    },
+    /** Where the viewer moves the player to, counted from the end. */
+    async seekFromEnd(seconds) {
+      video.currentTime = video.duration - seconds;
+      await wait(60);
+    },
+    /** The player takes the same video from another source, as after a change of quality. */
+    reload() {
+      const at = video.currentTime;
+      playVideo(current, at);
+    },
+    /** Presses a row of the VireoPlayTV panel, through the pages that lead to it. */
+    async press(...path) {
+      this.send('flux.ui.toggleSettings');
+      let row = null;
+      for (const step of path) {
+        await wait(80);
+        row = document.querySelector(`[data-id="${step}"], [data-id="page.${step}"], [role="tab"][data-page="${step}"], [data-value="${step}"]`);
+        row?.click();
+      }
+      await wait(80);
+      this.send('flux.ui.toggleSettings');
+      return row !== null;
+    },
+    midroll(options) {
+      const at = video.currentTime;
+      playAd(options, () => playVideo(current, at));
+    },
+    key(key) {
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    },
+    choose(id) {
+      const card = [...document.querySelectorAll('ytlr-tile-renderer')]
+        .find((element) => element.__instance.props.data.onSelectCommand.watchEndpoint.videoId === id);
+      card.focus();
+      this.key('Enter');
+      open(id, 'viewer');
+    },
+    /** The videos opened after the first one. */
+    opened: () => log.opened.slice(1),
+  };
+
+  document.addEventListener('DOMContentLoaded', build, { once: true });
+})();

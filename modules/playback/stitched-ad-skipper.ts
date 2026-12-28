@@ -98,7 +98,11 @@ export class StitchedAdSkipper {
   private countedVideo: HTMLVideoElement | null = null;
   private jumps = 0;
   private stitched: { start: number; length: number; seenAt: number } | null = null;
+  // A visible break can span bindings, but its timeline belongs to one session.
   private adOnScreen = false;
+  private adDuration: number | null = null;
+  /** Length of the source that already showed the video itself in this session. */
+  private videoDuration: number | null = null;
   /** The ad on screen is part of the video's own source. */
   private joined = false;
   private breaks = 0;
@@ -109,9 +113,10 @@ export class StitchedAdSkipper {
 
   /** Recheck the live container on binding or preference changes, including a reused video. */
   public syncVideo(video: HTMLVideoElement | null): void {
+    if (video !== this.countedVideo) this.forgetSession();
     const root = findAdStateElement(video);
     if (video && this.deps.isEnabled()) this.attach(video, root);
-    else this.detach();
+    else this.stopWatching();
     this.countedRoot = root;
     this.countedVideo = video;
   }
@@ -122,7 +127,7 @@ export class StitchedAdSkipper {
       this.sync();
       return;
     }
-    this.detach();
+    this.stopWatching();
     if (!root) return;
     this.media = media;
     this.root = root;
@@ -145,19 +150,41 @@ export class StitchedAdSkipper {
   }
 
   public detach(): void {
+    this.stopWatching();
+    this.countedRoot = null;
+    this.countedVideo = null;
+    this.forgetSession();
+  }
+
+  private forgetSession(): void {
+    this.videoDuration = null;
+    this.resetBreak();
+  }
+
+  private resetBreak(): void {
+    this.adDuration = null;
+    this.jumps = 0;
+    this.stitched = null;
+    this.joined = false;
+  }
+
+  private stopWatching(): void {
     if (this.saved) this.stop();
     this.observer?.disconnect();
     this.observer = null;
     this.awaitingContentTime = false;
     this.media = null;
     this.root = null;
-    this.countedRoot = null;
-    this.countedVideo = null;
   }
 
-  // Restoring playback speed can emit a rate change with the ad's last position.
+  /**
+   * Whether the element may still hold an ad's time and length, not the video's: from the mark until
+   * the first time update of the video. Restoring the speed, or a `playing` event right after the
+   * mark goes, still reports the ad's last position.
+   */
   public deferContentActions(): boolean {
-    return this.isActive() || this.awaitingContentTime || this.jumps > 0;
+    return this.isActive() || this.awaitingContentTime || this.jumps > 0 || this.adDuration !== null ||
+      (this.countedRoot?.classList?.contains('ad-showing') ?? false);
   }
 
   /**
@@ -168,27 +195,40 @@ export class StitchedAdSkipper {
   public endsAd(video: HTMLVideoElement): boolean {
     const root = findAdStateElement(video);
     const showing = root?.classList?.contains('ad-showing') ?? false;
-    if (!showing && !(this.adOnScreen && video === this.countedVideo)) return false;
-    return !this.joined && this.joinedAd(video, this.deps.contentLength?.() ?? 0) === undefined;
+    if (!showing && (video !== this.countedVideo || this.adDuration !== video.duration)) return false;
+    // The mark can stay, or an undeclared ad can be the last part, on the source that showed the video.
+    if (video === this.countedVideo && video.duration === this.videoDuration) return false;
+    // A mark that never went away hides the video's own time; its length still tells it from an ad.
+    const length = this.deps.contentLength?.() ?? 0;
+    if (length > MAX_AD_SEC && video.duration >= length - AD_LENGTH_MARGIN_SEC) return false;
+    return !this.joined && this.joinedAd(video, length) === undefined;
   }
 
   public onTimeUpdate(): void {
-    if (!this.isActive()) this.awaitingContentTime = false;
-    // One read per time update; a break of several ads keeps the class and counts once.
+    const video = this.countedVideo;
     const showing = this.countedRoot?.classList?.contains('ad-showing') ?? false;
+    // The last timeupdate can follow removal of the mark but precede seeked and ended.
+    // Keep the break through that update only on the same separate ad timeline.
+    if (!showing && video && !this.joined && this.adDuration === video.duration &&
+        (video.ended || (this.jumps > 0 && video.currentTime >= video.duration))) return;
     const began = showing && !this.adOnScreen;
     this.adOnScreen = showing;
-    if (!showing) {
-      this.jumps = 0;
-      this.stitched = null;
-      this.joined = false;
+    if (!this.isActive()) this.awaitingContentTime = false;
+    if (!showing || !video) {
+      if (this.adDuration !== null) this.resetBreak();
+      if (video && video.duration !== this.videoDuration) {
+        const length = this.deps.contentLength?.() ?? 0;
+        this.videoDuration = length > 0 && video.duration >= length - AD_LENGTH_MARGIN_SEC ? video.duration : null;
+      }
+      return;
     }
-    if (!showing || !(this.deps.isCounting?.() ?? false)) return;
+    this.adDuration = video.duration;
+    if (!this.deps.isCounting?.()) return;
     if (began) {
       this.breaks += 1;
       this.deps.onAdBreak?.();
     }
-    if (this.countedVideo) this.endAd(this.countedVideo);
+    this.endAd(video);
   }
 
   /**
