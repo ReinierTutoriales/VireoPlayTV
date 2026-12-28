@@ -52,6 +52,7 @@ Dos pruebas más recorren las direcciones con cada tipo de solicitud que disting
 | `adtrafficquality.google`, `2mdn.net`, `adservice.google.*`, `google.*/pagead/`, `fcmatch`, `csi.gstatic.com` | Bloqueado desde la generación 1798122434. |
 | `client_204`, `csi_204`, `gen_204`, `youtube.com/error_204`, `play.google.com/log`, `google-analytics.com`, `googletagmanager.com` | Bloqueado desde la generación 1798254701. `generate_204` comprueba la conexión y sigue permitido. Desde la generación 1798299516 también se cortan sin parámetros en la dirección, por ejemplo al enviarlos por POST. |
 | `log_event` y `player/ad_break` en `youtubei.googleapis.com` | Bloqueado desde la generación 1798299516. Es la misma API en su dominio propio, que está exento del resto de reglas. |
+| Respuestas y peticiones de `youtubei/v1` en `youtube.googleapis.com` | Se podan y se marcan igual que en los otros dos dominios de la API. Necesita un APK nuevo (parche 0001). Preventivo: no se ha visto al cliente de TV usar ese dominio. |
 | `player/ad_break` en `youtube.googleapis.com` | Bloqueado desde la generación 1798387456. Preventivo: no se ha visto al cliente de TV usar ese dominio para esta ruta. |
 | `youtube.com/pcs/activeview` | Bloqueado desde la generación 1798477613. Mide si un anuncio fue visible. Preventivo: el cliente de TV no lo nombra en los guiones revisados. |
 | Identificador publicitario de Android | La página recibe un identificador a cero y el seguimiento limitado ([parche 0026](../engine/cobalt/patches/0026-no-engine-telemetry.patch)). Quitar el permiso solo bastaba desde Android 13: en versiones anteriores se entregaba el real. Requiere APK. |
@@ -119,8 +120,8 @@ No se salta en contenido protegido, en directos ni cuando se desconoce la duraci
 |---|---|
 | Ningún anuncio en pantalla | Nada cambia y no se crea ningún temporizador. |
 | Primera pausa publicitaria (`ad-showing`) con FluxShield activo | [stream-start-guard.ts](../modules/content/stream-start-guard.ts) envía la opción `ads.block-stream-start`. La regla `!vf-stream-start block if ads.block-stream-start` bloquea `initplayback` con `source=youtube` y `c=TVHTML5` en `googlevideo.com`. Vale desde el vídeo siguiente. |
-| El vídeo pedido falla antes de tener metadatos, o no los tiene en 15 segundos, con la app visible y con conexión | Se retira hasta reiniciar la app. No cuentan el fallo de otro elemento, por ejemplo una vista previa, un corte de red ni un error a mitad de un vídeo que ya había empezado: antes cualquiera de ellos reabría la vía de anuncios. |
-| Tres pausas publicitarias más con la vía cerrada | Se retira: los anuncios llegan por otro sitio y el viaje extra no aporta nada. |
+| El vídeo pedido falla antes de tener metadatos, o no los tiene en 15 segundos, con la app visible y con conexión | Se retira hasta reiniciar la app. No cuentan el fallo de otro elemento, por ejemplo una vista previa, un corte de red ni un error a mitad de un vídeo que ya había empezado: antes cualquiera de ellos reabría la vía de anuncios. Tampoco cuenta un vídeo que el propio servicio declara no disponible (`playabilityStatus` distinto de `OK`). |
+| Más pausas publicitarias con la vía cerrada | Sigue cerrada. Antes se retiraba a la tercera y, en una sesión larga, volvía a abrir esta vía además de la otra. |
 
 No es un ajuste y no se guarda en los del usuario. El registro local anota `ads.streamStart` con el estado y el motivo. El vídeo que revela el fallo puede tardar esos 15 segundos; los siguientes ya usan el camino normal. La regla llega por el canal firmado, pero solo actúa con un APK que la entienda.
 

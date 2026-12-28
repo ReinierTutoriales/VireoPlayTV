@@ -85,6 +85,11 @@ int main() {
   assert(IsPlayerResponse(endpoint) && IsPlayerResponse(endpoint + "?prettyPrint=false"));
   assert(!IsPlayerResponse(endpoint + "/ad_break") && !IsPlayerResponse(endpoint + "s"));
   assert(!IsPlayerResponse("https://other.invalid/youtubei/v1/player"));
+  for (auto host : {"www.youtube.com", "youtubei.googleapis.com", "youtube.googleapis.com"}) {
+    const std::string api = "https://" + std::string(host) + "/youtubei/v1/";
+    assert(IsTvApiUrl(api + "next") && IsPlayerResponse(api + "player?key=1"));
+    assert(!IsTvApiUrl("https://" + std::string(host) + ".invalid/youtubei/v1/next"));
+  }
   ContentEngineService service;
   for (auto pref : {"avc", "auto", "vp9", "av1", "unknown"}) {
     service.SetVideoCodecPreference(pref);

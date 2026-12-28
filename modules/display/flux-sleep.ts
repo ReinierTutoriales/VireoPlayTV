@@ -65,10 +65,10 @@ export class FluxSleep {
   }
 
   private reachedEnd({ phase, currentTimeSec, durationSec, playbackRate }: PlaybackSessionSnapshot): boolean {
-    if (phase !== 'ended') {
-      if (phase !== 'playing' || !durationSec) return false;
-      if (durationSec - currentTimeSec > END_LEAD_SEC * Math.max(1, playbackRate)) return false;
-    }
+    // The end of an ad never reaches this phase.
+    if (phase === 'ended') return true;
+    if (phase !== 'playing' || !durationSec) return false;
+    if (durationSec - currentTimeSec > END_LEAD_SEC * Math.max(1, playbackRate)) return false;
     return !this.options.isAdShowing();
   }
 

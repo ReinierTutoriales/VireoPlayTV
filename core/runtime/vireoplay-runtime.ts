@@ -18,7 +18,6 @@ import { FluxDim } from '../../modules/display/flux-dim.js';
 import { FluxSleep, SLEEP_CHOICES, type FluxSleepChoice } from '../../modules/display/flux-sleep.js';
 import { FluxResume } from '../../modules/playback/flux-resume.js';
 import { FluxSkipBar } from '../../modules/playback/flux-skip-bar.js';
-import { findAdStateElement } from '../../modules/playback/stitched-ad-skipper.js';
 import { FluxShareOverlay, RELEASE_URL, REPOSITORY_URL, SUPPORT_URL, type ShareDetails } from '../../modules/interface/flux-share.js';
 import { ModuleRegistry } from '../lifecycle/module-registry.js';
 import { PlaybackStateMachine, type PlaybackSessionSnapshot } from '../lifecycle/playback-state-machine.js';
@@ -249,7 +248,7 @@ export class VireoPlayRuntime {
     });
     this.commands = new FluxCommandDispatcher();
     this.playback = new PlaybackStateMachine();
-    this.queue = new FluxPlaybackQueue(this.playback, this.openVideo);
+    this.queue = new FluxPlaybackQueue(this.playback, this.openVideo, () => this.isRepeating());
     this.registry = new ModuleRegistry({
       onModuleError: (moduleId, op, err) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -350,7 +349,7 @@ export class VireoPlayRuntime {
     this.resume = new FluxResume({
       storage,
       isEnabled: () => this.config.get().ui.resumePosition,
-      isHeld: () => this.smartSpeed.isPlayerManaged || this.stitchedAds.isActive() || isAdShowing(),
+      isHeld: () => this.smartSpeed.isPlayerManaged || isAdShowing(),
       getContentLength: options?.getContentLength ?? (() => undefined),
       seek: options?.onSeekTo ?? ((time, sessionId) => this.player.seek(time, sessionId)),
       onResume: (seconds) => this.ui.showActionToast(this.ui.text('resume.at', { time: formatPosition(seconds) })),
@@ -1059,7 +1058,7 @@ export class VireoPlayRuntime {
   }
 
   private isAdShowing(): boolean {
-    return findAdStateElement(this.player.getActiveVideo())?.classList?.contains('ad-showing') ?? false;
+    return this.stitchedAds.deferContentActions();
   }
 
   /** Names the next video over the end of this one, and until that one plays. */
@@ -1181,7 +1180,7 @@ export class VireoPlayRuntime {
     }
 
     this.hudSub = this.playback.on('stateChanged', ({ previous, current }) => {
-      this.discovery.observe(previous, current);
+      if (!this.isAdShowing()) this.discovery.observe(previous, current);
       this.resume.observe(previous, current);
       if (current.videoId && current.videoId !== this.repeatedVideo) this.repeatedVideo = null;
       this.skipBar.onPlayback(current);

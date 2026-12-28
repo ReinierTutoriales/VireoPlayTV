@@ -69,11 +69,12 @@ export class FluxResume {
       void this.load();
       return;
     }
-    if (this.options.isHeld()) return;
+    // The end of an ad never reaches this phase.
     if (phase === 'ended') {
       if (this.decided === videoId && this.positions.delete(videoId)) this.save();
       return;
     }
+    if (this.options.isHeld()) return;
     if (this.decided !== videoId) {
       if (phase === 'playing' && currentTimeSec >= SETTLED_SEC) this.decide(videoId, sessionId, currentTimeSec);
       return;

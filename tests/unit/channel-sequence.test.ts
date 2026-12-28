@@ -127,6 +127,18 @@ describe('ChannelSequence', () => {
     expect(opened).toEqual(['a3']);
   });
 
+  it('forgets a queued video that did not open', () => {
+    sequence.capture(CHANNEL, page([[card('a1'), card('a2'), card('a3')]], 0, 0));
+    sequence.follow(watch('a1'), id('a1'));
+    sequence.noteQueued(id('a2'))();
+    expect(sequence.upcoming(5).map((video) => video.videoId)).toEqual([id('a2'), id('a3')]);
+    sequence.noteQueued(id('queued'));
+    sequence.follow(watch('queued'), id('queued'));
+    sequence.noteQueued(id('a2'))();
+    expect(end('queued')).toBe(true);
+    expect(opened).toEqual(['a2']);
+  });
+
   it('goes back within the channel and leaves it for a chosen or unexplained video', () => {
     const start = (): void => {
       sequence.capture(CHANNEL, page([[card('a1'), card('a2'), card('a3')]], 0, 0));

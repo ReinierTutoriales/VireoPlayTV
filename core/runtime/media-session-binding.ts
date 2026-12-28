@@ -60,7 +60,10 @@ export class MediaSessionBinding {
     // The end of an ad with its own source is not the end of the video: the queue would open its
     // next entry and skip what the viewer asked for. The session waits for the video.
     const settle = (phase: PlaybackPhase): void => {
-      if (phase !== 'ended' || !this.adSkipper?.endsAd(video)) update(phase);
+      // The client's own listener runs first and can already have loaded the next source here: that
+      // end was an ad's. The end of a video is taken earlier, before the client sees it.
+      if (phase === 'ended' && (!video.ended || this.adSkipper?.endsAd(video))) return;
+      update(phase);
     };
     for (const [event, phase] of Object.entries(phases)) {
       video.addEventListener(event, () => settle(phase), { signal });

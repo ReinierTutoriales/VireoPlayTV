@@ -1921,7 +1921,11 @@ mod tests {
     #[test]
     fn the_api_host_is_filtered_like_the_site() {
         let handle = default_handle();
-        for host in ["www.youtube.com", "youtubei.googleapis.com"] {
+        for host in [
+            "www.youtube.com",
+            "youtubei.googleapis.com",
+            "youtube.googleapis.com",
+        ] {
             let url = format!("https://{host}/youtubei/v1/player?key=1");
             let (_, out) = prune(handle, &url, "", br#"{"adPlacements":[{}],"v":1}"#);
             assert_eq!(out, br#"{"v":1}"#, "{host}");
@@ -1931,7 +1935,11 @@ mod tests {
                 vireoplay_content_filter_request_applies(handle, c_url.as_ptr(), ptr::null())
             });
         }
-        for host in ["youtubei.googleapis.com.evil.com", "other.googleapis.com"] {
+        for host in [
+            "youtubei.googleapis.com.evil.com",
+            "youtube.googleapis.com.evil.com",
+            "other.googleapis.com",
+        ] {
             let url = format!("https://{host}/youtubei/v1/player");
             let (status, _) = prune(handle, &url, "", br#"{"adPlacements":[{}],"v":1}"#);
             assert_eq!(status, VireoplayResponseStatus::Unchanged, "{host}");

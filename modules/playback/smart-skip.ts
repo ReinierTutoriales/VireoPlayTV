@@ -120,6 +120,8 @@ export class SmartSkipModule implements FeatureModule {
 
   private readonly cache = new Map<string, CacheEntry>();
   private readonly skippedUuidsInSession = new Set<string>();
+  /** The undone skips of one video: a source loaded again starts a session, not another visit. */
+  private readonly undone = { videoId: '', uuids: new Set<string>() };
   private readonly cleanups: DisposeFn[] = [];
 
   private activeSegments: readonly SponsorSegment[] = [];
@@ -269,6 +271,7 @@ export class SmartSkipModule implements FeatureModule {
     this.lastSkipRecord = null;
     // Keep segment UUID in skippedUuidsInSession so immediate auto-skip does not trap user in a loop.
     this.skippedUuidsInSession.add(record.segmentUuid);
+    this.undone.uuids.add(record.segmentUuid);
     this.onSeekTo(record.fromSec, snap.sessionId);
     return true;
   }
@@ -295,6 +298,11 @@ export class SmartSkipModule implements FeatureModule {
   ): Promise<void> {
     this.resetSessionWork();
     this.activeSessionId = snapshot.sessionId;
+    if (snapshot.videoId !== this.undone.videoId) {
+      this.undone.videoId = snapshot.videoId ?? '';
+      this.undone.uuids.clear();
+    }
+    for (const uuid of this.undone.uuids) this.skippedUuidsInSession.add(uuid);
 
     if (!snapshot.videoId || !this.isEffectiveEnabled(snapshot)) {
       return;
@@ -315,7 +323,9 @@ export class SmartSkipModule implements FeatureModule {
         return;
       }
       const { categoryPolicies: policies, highlight, showOnBar } = this.config.get().smartSkip;
-      this.activeSegments = normalizeSegmentsByPolicy(marks.segments, policies, current.durationSec);
+      // During an ad the element has the ad's length, which would drop the segments past it.
+      this.activeSegments = normalizeSegmentsByPolicy(marks.segments, policies,
+        this.deferForAd?.() ? null : current.durationSec);
       this.highlight = highlight ? marks.highlight : null;
       const labelled = marks.wholeVideo && WHOLE_VIDEO_POLICY.get(marks.wholeVideo);
       this.wholeVideo = labelled && policies[labelled] !== 'off' ? marks.wholeVideo : null;

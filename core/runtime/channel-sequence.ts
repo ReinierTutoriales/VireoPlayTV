@@ -294,9 +294,20 @@ export class ChannelSequence {
     this.list = null;
   }
 
-  /** FluxQueue plays this video first; the channel goes on after it. */
-  public noteQueued(videoId: string): void {
-    if (this.active) this.setAside(videoId);
+  /**
+   * FluxQueue plays this video first; the channel goes on after it. Told before the video opens,
+   * because the route can change inside that call; the returned function takes it back.
+   */
+  public noteQueued(videoId: string): () => void {
+    if (!this.active) return () => undefined;
+    const earlier = this.aside;
+    const wasPlayed = earlier === null || this.played.has(earlier);
+    this.setAside(videoId);
+    return () => {
+      if (this.aside !== videoId) return;
+      this.aside = earlier;
+      if (earlier !== null && !wasPlayed) this.played.delete(earlier);
+    };
   }
 
   /** Another video plays out of order. The one before it has played: the channel must not repeat it. */

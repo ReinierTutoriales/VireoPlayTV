@@ -177,9 +177,14 @@ export class StitchedAdSkipper {
     this.root = null;
   }
 
-  // Restoring playback speed can emit a rate change with the ad's last position.
+  /**
+   * Whether the element may still hold an ad's time and length, not the video's: from the mark until
+   * the first time update of the video. Restoring the speed, or a `playing` event right after the
+   * mark goes, still reports the ad's last position.
+   */
   public deferContentActions(): boolean {
-    return this.isActive() || this.awaitingContentTime || this.jumps > 0;
+    return this.isActive() || this.awaitingContentTime || this.jumps > 0 || this.adDuration !== null ||
+      (this.countedRoot?.classList?.contains('ad-showing') ?? false);
   }
 
   /**
@@ -193,7 +198,10 @@ export class StitchedAdSkipper {
     if (!showing && (video !== this.countedVideo || this.adDuration !== video.duration)) return false;
     // The mark can stay, or an undeclared ad can be the last part, on the source that showed the video.
     if (video === this.countedVideo && video.duration === this.videoDuration) return false;
-    return !this.joined && this.joinedAd(video, this.deps.contentLength?.() ?? 0) === undefined;
+    // A mark that never went away hides the video's own time; its length still tells it from an ad.
+    const length = this.deps.contentLength?.() ?? 0;
+    if (length > MAX_AD_SEC && video.duration >= length - AD_LENGTH_MARGIN_SEC) return false;
+    return !this.joined && this.joinedAd(video, length) === undefined;
   }
 
   public onTimeUpdate(): void {

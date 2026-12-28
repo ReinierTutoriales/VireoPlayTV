@@ -639,8 +639,10 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     getStitchedAd: (video) => readPlayer(video, 'getProgressState', (player) =>
       readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.())) ?? undefined,
     onOpenQueuedVideo: (item) => {
-      channel.noteQueued(item.videoId);
-      return openVideo(item);
+      const takeBack = channel.noteQueued(item.videoId);
+      const opened = openVideo(item);
+      if (!opened) takeBack();
+      return opened;
     },
     continuation: {
       upcoming: (count) => channel.upcoming(count),
@@ -773,6 +775,10 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       void syncResponseOptions();
     },
     hasStarted: () => currentTitle === null || (runtime.player.getBoundVideo(currentTitle)?.readyState ?? 0) > 0,
+    isUnavailable: () => {
+      const status = currentTitle && readPlayerMetadata(doc, currentTitle)?.response['playabilityStatus'];
+      return isRecord(status) && typeof status['status'] === 'string' && status['status'] !== 'OK';
+    },
     canStart: canLoad,
   });
   const stall = new StallWatch({
@@ -1190,6 +1196,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     if (!id || protectedTitle === id) return;
     const response = readPlayerMetadata(doc, id)?.response;
     if (!response) return;
+    contentLength(); // An ad's own response can replace this one before the first time update.
     if (protectedStreams(response['streamingData'])) {
       sync();
       return;
@@ -1259,6 +1266,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       adaptiveCeiling = undefined;
     }
     watchPlayerData();
+    contentLength();
     runtime.setPlayerHudRoute(id !== null);
     if (id) {
       followChannel(tvRoute(current), id);
@@ -1633,9 +1641,10 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
         const target = event.target as HTMLVideoElement | null;
         if (target && typeof target.readyState === 'number' && 'error' in target) {
           sync();
-          // Only a title that fails before its metadata says how it starts: not a preview, a lost
+          // Only a title that fails before its metadata says how it starts: not a preview, an ad, a lost
           // connection or a fault in the middle of a video.
           if (target.error && target.readyState === 0 && canLoad() &&
+              !findAdStateElement(target)?.classList?.contains('ad-showing') &&
               playsTitle(target) === true) streamStart.noteError();
         }
       },

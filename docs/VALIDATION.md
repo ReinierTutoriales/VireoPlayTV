@@ -2648,4 +2648,34 @@ Any jump that lands on the end does this, by hand or by FluxSkip over a last seg
 
 **Unused code.** Searched unused exports, private members, texts, settings, native entry points and scripts. The only leftover was one field of the session event, removed. `ads.fast-forward` stays for older clients.
 
-**Open.** An ad joined to the video that the player does not declare still plays. Media under `/pagead/` stays allowed. Responses from `youtube.googleapis.com` are not cleaned: the client has not been seen using that host, and it needs a change in patch 0001. Not compiled into an APK and not seen on a TV.
+**Open.** An ad joined to the video that the player does not declare still plays. Media under `/pagead/` stays allowed. Responses from `youtube.googleapis.com` were not cleaned here; see the next section. Not compiled into an APK and not seen on a TV.
+
+## Whole sessions simulated in a browser (2026-12-28)
+
+Second review, asked because faults kept appearing in areas already tested. The cause was the method: the tests fed events to doubles in the order their author expected, one module at a time. The faults were in the order the browser really uses and in the meeting of two features. `npm run test:sessions` now plays 35 whole sessions with the shipped bundle in Chrome, with real media, and CI runs it on every change to the bundle. [host-page.js](../tests/browser/host-page.js) stands in for the TV client; nothing reaches the network.
+
+| Bundle | Sessions passed |
+|---|---|
+| 0.1.27, `90d9d6c` | 13 of 35 |
+| `89551f1`, after the previous section | 21 of 35 |
+| Now | 35 of 35 |
+
+Several sessions share one cause, so these are not 22 separate faults.
+
+**Reproduced and corrected.**
+
+- **An ad's end used up the queue.** The client's own `ended` listener runs before ours. When it loads the video at once, the element no longer looks like an ad's and that end counted as the video's: the queue opened its next entry over the video just asked for. An end now needs an element that is still at its end; the end of a video is taken earlier, before the client sees it. The previous section and the one before it had missed this order.
+- **A mark that never went away** after an ad left the queue still. For videos over three minutes the length of the source now tells the video from an ad.
+- **Repeat with the queue.** Reaching the end while paused opened the next entry although Repeat was on.
+- **FluxResume** read the ad's last position as the video's own start and did not go back to the saved one.
+- **FluxSkip** dropped the parts later than the length of the ad that came first, and skipped again a part the viewer had restored once the player loaded the source again.
+- **A queued video the client refused** was still noted as played out of order in the channel.
+
+Until the video's first time update after an ad, the element's time and length are now treated as the ad's by every feature, not only by FluxSkip.
+
+**Ads.**
+
+- Answers and requests on `youtube.googleapis.com` are pruned and marked like the other two API hosts (patch 0001 and `response.rs`). Preventive: that host has not been seen in use by the TV client.
+- The combined start stays refused however many ads arrive another way, and a video the service itself declares unavailable no longer reopens it.
+
+**Open.** An ad joined to the video that the player does not declare still plays: nothing tells where it ends, and a guess would skip the video. Media under `/pagead/` stays allowed. The stand-in follows what is known of the client, not its code: the order of its listeners and how it drops the mark can differ on a TV. Patch 0001 was checked with the host probes, not compiled into an APK. Not seen on a TV.
