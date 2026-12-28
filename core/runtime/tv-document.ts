@@ -1,5 +1,5 @@
 import { VIDEO_LEVELS, outputLevel } from '../configuration/video-quality.js';
-import { ChannelSequence, type SequenceVideo } from './channel-sequence.js';
+import { ChannelSequence, isNextButton, suggestedFrom, type SequenceVideo } from './channel-sequence.js';
 import { findAdStateElement, readStitchedAd, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
 import { CHANNEL_ID, isRecord, VIDEO_ID } from '../validation/media-input.js';
 import { CosmeticShield } from '../../modules/content/cosmetic-shield.js';
@@ -130,6 +130,8 @@ const SUPPORTED_ABIS: readonly SupportedAbi[] = ['arm64-v8a', 'armeabi-v7a', 'x8
 const HARDWARE_CODECS: readonly VideoCodecPreference[] = ['av1', 'vp9', 'avc'];
 /** A video opened from the queue or the channel that has no metadata after this long is skipped. */
 const ADVANCE_TIMEOUT_MS = 20_000;
+/** How long the suggestions read under a video are used before they are read again. */
+const SIBLINGS_MS = 3000;
 /** Videos skipped in a row before playback is left as it is: the connection is the likely cause. */
 const MAX_SKIPPED_VIDEOS = 3;
 /** How often, and for how long, the start page waits for the client's own home. */
@@ -471,7 +473,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
   });
 
   let tvAdapter: TvCommandAdapter | null = null;
-  const channel = new ChannelSequence();
+  const channel = new ChannelSequence(() => sameChannel());
   const autoplays = (): boolean => {
     try {
       return clientAutoplays(view.localStorage);
@@ -645,9 +647,15 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       return opened;
     },
     continuation: {
-      upcoming: (count) => channel.upcoming(count),
-      next: () => channel.next(currentTitle ?? '', openVideo),
-      clear: () => channel.clear(),
+      upcoming: (count) => {
+        const videos = channel.upcoming(count);
+        return videos.length ? videos : sameChannel().slice(0, count);
+      },
+      next: () => channel.next(currentTitle ?? '', openVideo) || openSameChannel(),
+      clear: () => {
+        channel.clear();
+        clearedTitle = currentTitle;
+      },
       automatic: autoplays,
     },
     onManualSkipPrompt: (prompt) => {
@@ -1245,6 +1253,33 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     return true;
   };
   signal.addEventListener('abort', () => clearTimeout(advanceTimer), { once: true });
+
+  /** What the client suggests of the channel on screen; read again after a while, rows load late. */
+  let siblings: { readonly title: string; readonly at: number; readonly videos: readonly SequenceVideo[] } | undefined;
+  /** The viewer emptied what was to play after this video. */
+  let clearedTitle: string | null = null;
+  /** Other videos of the open video's channel, not played lately. None inside a list or a mix. */
+  function sameChannel(): readonly SequenceVideo[] {
+    const title = currentTitle;
+    if (title === null || title === clearedTitle || routeList() !== null) return [];
+    if (siblings?.title === title && Date.now() - siblings.at < SIBLINGS_MS) return siblings.videos;
+    const metadata = readPlayerMetadata(doc, title);
+    const details = metadata?.response['videoDetails'];
+    if (!isRecord(details)) return [];
+    const name = typeof details['author'] === 'string' && details['author'].trim() ? details['author'].trim() : null;
+    const found = suggestedFrom(doc, { id: metadata?.channelId ?? null, name });
+    const videos = found.filter(({ videoId }) => videoId !== title && !runtime.hasPlayed(videoId));
+    siblings = { title, at: Date.now(), videos };
+    return videos;
+  }
+  function openSameChannel(): boolean {
+    const [video] = sameChannel();
+    return video !== undefined && openVideo(video);
+  }
+  function routeList(): string | null {
+    const { searchParams } = tvRoute(new URL(view.location.href));
+    return searchParams.get('list') ?? searchParams.get('playlistId');
+  }
   const followChannel = (route: URL, id: string | null): void => {
     if (!channel.follow(route, id) || !id) return;
     // The client is still inside its own navigation: a second one now would be mixed with it.
@@ -1688,6 +1723,12 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       const route = tvRoute(url);
       if (route.origin !== url.origin) return;
       const focused = target?.closest && target !== doc.body ? target : doc.activeElement;
+      // The player's next button would start a recommendation even with a video waiting.
+      if (watchId(url) !== null && isNextButton(focused) && runtime.hasNext() && runtime.playNext()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       channel.capture(route, focused);
     };
     doc.addEventListener('keydown', (event) => {
@@ -1734,11 +1775,9 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       // The viewer turned autoplay off: the client stops here, as it does without VireoPlayTV. The
       // channel keeps its place for the next-track key.
       if (!autoplays()) return;
-      if (!channel.finish(videoId, openVideo)) {
+      if (!channel.finish(videoId, openVideo) && !openSameChannel()) {
         // The host continues on its own. A list, a generated mix included, already has its order.
-        const route = tvRoute(url);
-        const list = route.searchParams.get('list') ?? route.searchParams.get('playlistId');
-        if (list === null) runtime.noteAutoplayEnd(videoId);
+        if (routeList() === null) runtime.noteAutoplayEnd(videoId);
         return;
       }
       // The host's ended listener would start an unrelated recommendation. Deliver the

@@ -37,6 +37,7 @@
   }
 
   const lengthOf = (id) => lengths[id] ?? 40;
+  const authorOf = (id) => scenario.suggested?.find(([known]) => known === id)?.[1] ?? scenario.author ?? '';
   const mark = (on) => player.classList.toggle('ad-showing', on);
 
   function play(seconds, at = 0) {
@@ -85,6 +86,30 @@
     if (!scenario.autoplayOff) open('recommend00', 'host');
   }
 
+  /** Suggestions under the video: each one an ID and the channel its card names. */
+  function suggest() {
+    document.querySelector('ytlr-watch-default')?.remove();
+    const page = document.createElement('ytlr-watch-default');
+    const row = document.createElement('ytlr-horizontal-list-renderer');
+    row.__instance = { props: { data: { items: scenario.suggested.map(([id, author]) => {
+      const data = tile(id).__instance.props.data;
+      data.metadata.tileMetadataRenderer.lines = [{ lineRenderer: { items: [{ lineItemRenderer: { text: { runs: [{ text: author }] } } }] } }];
+      return { tileRenderer: data };
+    }) } } };
+    if (scenario.renderedTiles) {
+      // The client's data can be out of reach: then only its cards, as they are on screen.
+      delete row.__instance;
+      row.innerHTML = scenario.renderedTiles.join('');
+    }
+    // The player's next button, which starts a recommendation.
+    const next = document.createElement('button');
+    next.id = 'next';
+    next.__instance = { props: { data: { icon: { iconType: 'SKIP_NEXT' } } } };
+    next.addEventListener('keydown', (event) => { if (event.key === 'Enter') open('recommend00', 'host'); });
+    page.append(row, next);
+    document.body.append(page);
+  }
+
   const tile = (id) => {
     const element = document.createElement('ytlr-tile-renderer');
     element.textContent = '3:20';
@@ -117,7 +142,7 @@
     player.getVideoData = () => ({ video_id: current });
     player.seekTo = (seconds) => { video.currentTime = seconds; };
     player.getPlayerResponse = () => ({
-      videoDetails: { videoId: current, lengthSeconds: String(lengthOf(current)) },
+      videoDetails: { videoId: current, lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
       playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
     });
     // The player can drop the mark before, with or after the end of the ad's source.
@@ -143,6 +168,7 @@
       }
       return true;
     } } } };
+    if (scenario.suggested) suggest();
     if (!scenario.channel) open('requested00', 'viewer');
   }
 
@@ -189,7 +215,7 @@
       let row = null;
       for (const step of path) {
         await wait(80);
-        row = document.querySelector(`[data-id="${step}"], [data-id="page.${step}"], [role="tab"][data-page="${step}"]`);
+        row = document.querySelector(`[data-id="${step}"], [data-id="page.${step}"], [role="tab"][data-page="${step}"], [data-value="${step}"]`);
         row?.click();
       }
       await wait(80);

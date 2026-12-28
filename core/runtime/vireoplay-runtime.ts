@@ -1100,6 +1100,11 @@ export class VireoPlayRuntime {
     this.autoplayEnd = { videoId, at: Date.now(), suggested: suggested.map((video) => video.videoId) };
   }
 
+  /** Whether the video already played since the app opened, or lately on this TV. */
+  public hasPlayed(videoId: string): boolean {
+    return this.discovery.isRepeat(videoId);
+  }
+
   /** Remote input: a session that follows is the user's choice, never replaced. */
   public noteDiscoveryInput(): void {
     this.autoplayEnd = null;

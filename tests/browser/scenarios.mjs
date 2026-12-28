@@ -1,6 +1,12 @@
+import { readFileSync } from 'node:fs';
+
 // Whole playback sessions, each one the case of a fault that isolated tests did not show or could
 // not show. `run` is evaluated in the page, with `host` from host-page.js; it returns what
 // happened, and `expect` is what must have happened.
+
+/** A card under a video, as the TV client rendered it. */
+const TILE = readFileSync(new URL('../fixtures/tv-client/tile-watch-next.html', import.meta.url), 'utf8');
+const renderedTile = (id, author) => TILE.replace('ANxg71I37yQ', id).replace('SampleWatchNextChannel', author);
 
 const AD = { seconds: 12 };
 const SEGMENT = (start, end) => ({ category: 'sponsor', actionType: 'skip', segment: [start, end], UUID: `s${start}`, locked: 0, votes: 1, videoDuration: 0 });
@@ -14,6 +20,14 @@ const queueAfter = (action) => `
   await host.playing('requested00');
   await host.queue('queued00001', 'queued00002');
   ${action}
+  await host.until(() => host.opened().length > 0);
+  await host.wait(${AFTER});
+  return { opened: host.opened(), hostEnds: host.log.hostEnds };`;
+
+const queueless = `
+  await host.playing('requested00');
+  await host.wait(150);
+  await host.seekFromEnd(0);
   await host.until(() => host.opened().length > 0);
   await host.wait(${AFTER});
   return { opened: host.opened(), hostEnds: host.log.hostEnds };`;
@@ -370,5 +384,85 @@ export const scenarios = [
       await host.wait(${AFTER});
       return { landed, opened: host.opened(), hostEnds: host.log.hostEnds };`,
     expect: { landed: 25, opened: ['queued00001'], hostEnds: 0 },
+  },
+  {
+    name: 'channel: from Home, playback stays with the channel that is on',
+    page: { author: 'Mine', suggested: [['other000001', 'Other'], ['mine0000001', 'Mine'], ['other000002', 'Other'], ['mine0000002', 'Mine']] },
+    run: `
+      for (const id of ['requested00', 'mine0000001', 'mine0000002']) {
+        await host.playing(id);
+        await host.wait(150);
+        await host.seekFromEnd(0);
+        await host.wait(500);
+      }
+      return host.opened();`,
+    expect: ['mine0000001', 'mine0000002', 'host:recommend00'],
+  },
+  {
+    name: 'channel: once its page has played, other videos of the channel, and then it stops',
+    page: { author: 'Mine', channel: ['channel0001', 'channel0002'], suggested: [['other000001', 'Other'], ['channel0001', 'Mine'], ['mine0000001', 'Mine']] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      for (const id of ['channel0001', 'channel0002', 'mine0000001']) {
+        await host.playing(id);
+        await host.wait(150);
+        await host.seekFromEnd(0);
+        await host.wait(500);
+      }
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'channel0002', 'mine0000001'],
+  },
+  {
+    name: 'channel: after the queue it goes on where it was, with an ad in between',
+    page: { channel: ['channel0001', 'channel0002', 'channel0003'], preroll: { queued00001: { ...AD }, channel0002: { ...AD, unmarkOn: 'pause' } } },
+    route: '/tv#/channel?c=UC' + 'a'.repeat(22),
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.queue('queued00001');
+      for (const id of ['channel0001', 'queued00001', 'channel0002']) {
+        await host.playing(id);
+        await host.seekFromEnd(0);
+        await host.wait(300);
+      }
+      await host.playing('channel0003');
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'queued00001', 'channel0002', 'channel0003'],
+  },
+  {
+    name: "channel: the player's next button follows it",
+    page: { channel: ['channel0001', 'channel0002'], suggested: [['other000001', 'Other']] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      document.getElementById('next').focus();
+      host.key('Enter');
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'channel0002'],
+  },
+  {
+    name: 'queue: emptied by the viewer, the client decides',
+    page: { author: 'Mine', suggested: [['mine0000001', 'Mine']] },
+    run: `
+      await host.playing('requested00');
+      await host.queue('queued00001');
+      await host.press('Playback', 'PlaybackMore', 'playback.clearQueue', 'confirm');
+      await host.seekFromEnd(0);
+      await host.wait(${AFTER});
+      return host.opened();`,
+    expect: ['host:recommend00'],
+  },
+  {
+    name: 'channel: from Home, read from the cards the client rendered',
+    page: { author: 'Mine', suggested: [], renderedTiles: [renderedTile('other000001', 'Other'), renderedTile('mine0000001', 'Mine')] },
+    run: queueless,
+    expect: { opened: ['mine0000001'], hostEnds: 0 },
   },
 ];

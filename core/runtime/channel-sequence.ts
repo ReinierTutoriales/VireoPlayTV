@@ -25,7 +25,7 @@ function pageOrder(route: URL): PageOrder | null {
   if (handle) return { kind: 'channel', id: handle };
   if (path === '/playlist') return { kind: 'list', id: `VL${params.get('list') ?? ''}` };
   const id = /^\/(?:channel|browse)\/([^/]+)/.exec(path)?.[1] ??
-    (path === '/channel' ? params.get('id') : path === '/browse' ? params.get('c') ?? params.get('browseId') : null);
+    (path === '/channel' || path === '/browse' ? params.get('c') ?? params.get('browseId') ?? params.get('id') : null);
   if (!id || HOME.has(id)) return null;
   if (CHANNEL_ID.test(id)) return { kind: 'channel', id };
   return path.startsWith('/browse') ? { kind: id.startsWith('VL') ? 'list' : 'row', id } : null;
@@ -82,27 +82,34 @@ function plainText(value: unknown): string | undefined {
   return typeof text === 'string' && text.trim() ? text.trim().slice(0, 200) : undefined;
 }
 
+/** What a card says about its length: its duration, or its state such as live or not yet out. */
+function timeStatus(renderer: unknown): (Record<string, unknown> | undefined)[] {
+  const overlays = record(renderer, 'header', 'tileHeaderRenderer')?.['thumbnailOverlays'];
+  return (Array.isArray(overlays) ? overlays : [])
+    .map((overlay) => record(overlay, 'thumbnailOverlayTimeStatusRenderer'));
+}
+
+function hasDuration(renderer: unknown): boolean {
+  return timeStatus(renderer).some((overlay) => DURATION.test(plainText(overlay?.['text']) ?? ''));
+}
+
 /** The video a card's renderer opens; null for Shorts, collections, premieres not yet out and the rest. */
 function cardVideo(renderer: unknown): SequenceVideo | null {
   const watch = record(renderer, 'onSelectCommand', 'watchEndpoint') ??
     record(renderer, 'rendererContext', 'commandContext', 'onTap', 'innertubeCommand', 'watchEndpoint');
   const videoId = watch?.['videoId'];
   if (typeof videoId !== 'string' || !VIDEO_ID.test(videoId)) return null;
-  const overlays = record(renderer, 'header', 'tileHeaderRenderer')?.['thumbnailOverlays'];
-  const status = (Array.isArray(overlays) ? overlays : [])
-    .map((overlay) => record(overlay, 'thumbnailOverlayTimeStatusRenderer'));
-  if (status.some((overlay) => overlay?.['style'] === 'UPCOMING')) return null;
+  if (timeStatus(renderer).some((overlay) => overlay?.['style'] === 'UPCOMING')) return null;
   const title = plainText(record(renderer, 'metadata', 'tileMetadataRenderer', 'title')) ??
     plainText(record(renderer, 'metadata', 'lockupMetadataViewModel', 'title'));
   const playlistId = watch?.['playlistId'];
   // A song's card can name the list around it too, but it offers that song.
-  const song = status.some((overlay) => DURATION.test(plainText(overlay?.['text']) ?? ''));
-  const list = typeof playlistId === 'string' && playlistId && !song && !isMix(playlistId) ? playlistId : null;
+  const list = typeof playlistId === 'string' && playlistId && !hasDuration(renderer) && !isMix(playlistId) ? playlistId : null;
   return { videoId, ...(title ? { title } : {}), ...(list ? { playlistId: list } : {}) };
 }
 
-/** Every video card inside `data`, in the page's order. */
-function pageVideos(data: unknown): SequenceVideo[] {
+/** Every video card inside `data` that `accepts` takes, in the page's order. */
+function pageVideos(data: unknown, accepts: (renderer: unknown) => boolean = () => true): SequenceVideo[] {
   const found = new Map<string, SequenceVideo>();
   const stack: unknown[] = [data];
   for (let nodes = 0; stack.length > 0 && nodes < MAX_NODES && found.size < LIMIT; nodes += 1) {
@@ -110,7 +117,7 @@ function pageVideos(data: unknown): SequenceVideo[] {
     if (typeof value !== 'object' || value === null) continue;
     const video = cardVideo(value);
     if (video) {
-      if (!found.has(video.videoId)) found.set(video.videoId, video);
+      if (!found.has(video.videoId) && accepts(value)) found.set(video.videoId, video);
       continue;
     }
     const children: unknown[] = Array.isArray(value) ? value : Object.values(value);
@@ -207,10 +214,69 @@ export function suggestedVideos(doc: Document): SequenceVideo[] {
   return [];
 }
 
+/** The channel of a video, by its ID and by the name its cards show. */
+export interface VideoChannel {
+  readonly id: string | null;
+  readonly name: string | null;
+}
+
+/** Values read of one card to find its channel; a card holds a few dozen. */
+const MAX_CARD_NODES = 2000;
+
+/** Whether the card's own data names the channel: a link to it, or its name on a line under the title. */
+function isFrom(renderer: unknown, { id, name }: VideoChannel): boolean {
+  const lines = record(renderer, 'metadata', 'tileMetadataRenderer')?.['lines'];
+  const stack: { readonly value: unknown; readonly line: boolean }[] = [
+    { value: renderer, line: false }, { value: lines, line: true }];
+  for (let nodes = 0; stack.length > 0 && nodes < MAX_CARD_NODES; nodes += 1) {
+    const { value, line } = stack.pop() as (typeof stack)[number];
+    if (!isRecord(value) && !Array.isArray(value)) continue;
+    if (isRecord(value) && ((id !== null && value['browseId'] === id) ||
+        (line && name !== null && plainText(value) === name))) return true;
+    for (const child of Object.values(value)) stack.push({ value: child, line });
+  }
+  return false;
+}
+
+/**
+ * The videos of `channel` the client suggests under the one on screen, in its order and from any row
+ * of its watch page. Only plain videos: a live stream or a mix has no end to go on from.
+ */
+export function suggestedFrom(doc: Document, channel: VideoChannel): SequenceVideo[] {
+  const found: SequenceVideo[] = [];
+  for (const page of doc.querySelectorAll(WATCH_PAGE)) {
+    for (const section of page.querySelectorAll(SECTION)) {
+      const data = clientData(section);
+      if (record(data)) {
+        found.push(...pageVideos(data, (renderer) => hasDuration(renderer) && isFrom(renderer, channel)));
+        continue;
+      }
+      for (const tile of section.querySelectorAll(TILE)) {
+        const named = [...tile.querySelectorAll('ytlr-line')].some((line) => line.textContent?.trim() === channel.name);
+        const video = named && DURATION.test(tile.textContent ?? '') ? renderedVideo(tile) : null;
+        if (video) found.push(video);
+      }
+    }
+  }
+  return unique(found);
+}
+
+/** Whether `target` is the player's own next button, by the icon in the client's data for it. */
+export function isNextButton(target: Element | null): boolean {
+  let node = target;
+  for (let level = 0; node && level < 4; level += 1, node = node.parentElement) {
+    const data = clientData(node);
+    const icon = record(data, 'icon') ?? record(data, 'buttonRenderer', 'icon');
+    if (icon) return icon['iconType'] === 'SKIP_NEXT';
+  }
+  return false;
+}
+
 /**
  * Keeps playback where a video was chosen: the selected row from that card on and, in a channel,
  * the rest of its page. It holds only what the client had already loaded, asks the network for
- * nothing, and ends when the viewer picks something else or everything has played.
+ * nothing, and ends when the viewer picks something else or everything has played. Once a channel's
+ * page has played, `more` gives other videos of that channel the client offers.
  */
 export class ChannelSequence {
   private active = false;
@@ -237,6 +303,8 @@ export class ChannelSequence {
   private controlAt = 0;
   /** The channel a list page was opened from, to go on with once the list ends. */
   private origin: { readonly id: string; readonly videos: readonly SequenceVideo[]; readonly sources: readonly unknown[] } | null = null;
+
+  public constructor(private readonly more: () => readonly SequenceVideo[] = () => []) {}
 
   public clear(): void {
     this.active = false;
@@ -278,7 +346,7 @@ export class ChannelSequence {
     this.whole = page.kind === 'channel' || origin !== null;
     this.chosen = row.chosen;
     // A song's card can carry a hidden mix; only a card without a duration is the mix itself.
-    this.mix = !DURATION.test(tile.textContent ?? '');
+    this.mix = !DURATION.test(tile.textContent ?? '') && !hasDuration(clientData(tile));
     this.pendingUntil = Date.now() + PENDING_MS;
   }
 
@@ -439,11 +507,13 @@ export class ChannelSequence {
     return this.next(videoId, open) || whole;
   }
 
-  /** Adds the rest of the page once; false when nothing new was there. */
+  /** Adds the rest of the page once, then what the client offers of the channel; false when nothing is new. */
   private readPage(): boolean {
     const before = this.videos.length;
-    if (!this.sources.length || before >= LIMIT) return false;
-    const rest = this.sources.flatMap(pageVideos);
+    if (before >= LIMIT) return false;
+    // Under a video from outside the channel the client offers something else.
+    const rest = this.sources.length ? this.sources.flatMap((source) => pageVideos(source))
+      : this.whole && this.aside === null ? this.more() : [];
     this.sources = [];
     this.videos = unique([...this.videos, ...rest]);
     return this.videos.length > before;

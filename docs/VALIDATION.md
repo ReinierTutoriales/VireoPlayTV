@@ -2652,7 +2652,7 @@ Any jump that lands on the end does this, by hand or by FluxSkip over a last seg
 
 ## Whole sessions simulated in a browser (2026-12-28)
 
-Second review, asked because faults kept appearing in areas already tested. The cause was the method: the tests fed events to doubles in the order their author expected, one module at a time. The faults were in the order the browser really uses and in the meeting of two features. `npm run test:sessions` now plays 35 whole sessions with the shipped bundle in Chrome, with real media, and CI runs it on every change to the bundle. [host-page.js](../tests/browser/host-page.js) stands in for the TV client; nothing reaches the network.
+Second review, asked because faults kept appearing in areas already tested. The cause was the method: the tests fed events to doubles in the order their author expected, one module at a time. The faults were in the order the browser really uses and in the meeting of two features. `npm run test:sessions` plays whole sessions with the shipped bundle in Chrome, with real media, and CI runs it on every change to the bundle. The table counts the 35 of this review. [host-page.js](../tests/browser/host-page.js) stands in for the TV client; nothing reaches the network.
 
 | Bundle | Sessions passed |
 |---|---|
@@ -2679,3 +2679,20 @@ Until the video's first time update after an ad, the element's time and length a
 - The combined start stays refused however many ads arrive another way, and a video the service itself declares unavailable no longer reopens it.
 
 **Open.** An ad joined to the video that the player does not declare still plays: nothing tells where it ends, and a guess would skip the video. Media under `/pagead/` stays allowed. The stand-in follows what is known of the client, not its code: the order of its listeners and how it drops the mark can differ on a TV. Patch 0001 was checked with the host probes, not compiled into an APK. Not seen on a TV.
+
+## Staying with the channel (2026-12-28)
+
+Owner report: playback leaves the channel being watched, and what follows is a disorder. Played in Chrome with [the session test](#whole-sessions-simulated-in-a-browser-2026-12-28).
+
+| Case | Before | Now |
+|---|---|---|
+| A video of a channel opened from Home or search ends | The client's recommendation, of any channel | The next suggested video of the same channel that has not played lately |
+| The loaded page of a channel has played | Stops, although the client offers more of that channel | Goes on with those, each once, and then stops |
+| The player's own next button, inside a channel | A recommendation, and the channel only after it | The channel's next video |
+| Channel, queued video with an ad, back to the channel | The ad's end broke the order | `channel0001`, `queued00001`, `channel0002`, `channel0003` |
+| A channel page addressed as `/channel?c=` | Not taken for a channel | Followed |
+| A song whose text shows no duration but whose data does | Taken for a mix | Followed as a song |
+
+- **How the channel is told.** By the channel link in the suggested card's data or by the name on the line under its title, against the author of the open video. One case uses the [card captured from the TV client](../tests/fixtures/tv-client/tile-watch-next.html), without its data. Cards of other pages are never used. Live streams, mixes and lists are left out. No network request.
+- **Changed on purpose.** Home and search went to the client's related video before. This rule only acts when the client's autoplay is on, and "Clear queue" turns it off for the current video.
+- **Not verified.** That the TV client has built the suggestions when the video ends, and that its next button carries the `SKIP_NEXT` icon in its data. Without them the previous behavior stays. Not compiled into an APK, not seen on a TV.

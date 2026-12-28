@@ -182,7 +182,11 @@ try {
   }));
 } finally {
   await connection.close();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch {
+    // A browser process still closing holds its files; they are in the temporary folder.
+  }
 }
 console.log(`${chosen.length - failures} of ${chosen.length} sessions passed.`);
 process.exitCode = failures || !chosen.length ? 1 : 0;
