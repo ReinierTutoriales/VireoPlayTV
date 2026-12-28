@@ -465,6 +465,40 @@ export const scenarios = [
     run: queueless,
     expect: { opened: ['mine0000001'], hostEnds: 0 },
   },
+  {
+    name: 'picture: a video opened at its middle keeps the chosen quality, and a later wait gives it up',
+    settings: { smartSpeed: { preferredQuality: '1080p' } },
+    page: { startAt: 300, lengths: { requested00: 600 }, levels: ['hd1080', 'hd720'] },
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      const started = [...new Set(host.log.ranges)];
+      host.video().dispatchEvent(new Event('waiting'));
+      await host.wait(100);
+      return { at: Math.floor(host.video().currentTime / 100), started, later: host.log.ranges.at(-1) };`,
+    expect: { at: 3, started: ['hd1080..hd1080'], later: 'tiny..hd1080' },
+  },
+  ...[
+    ['a video with marked parts and no controls on screen', { segments: { requested00: [SEGMENT(300, 320)] } }, {}],
+    ['a live stream', {}, { live: true }],
+  ].map(([what, more, page]) => ({
+    name: `smoothness: ${what} plays without extra work`,
+    settings: { smartSkip: { enabled: true, showOnBar: true } },
+    ...more,
+    page: { lengths: { requested00: 600 }, ...page },
+    run: `
+      await host.playing('requested00');
+      await host.wait(1500);
+      let frames = 0;
+      let updates = 0;
+      const ask = window.requestAnimationFrame;
+      window.requestAnimationFrame = (step) => { frames += 1; return ask.call(window, step); };
+      host.video().addEventListener('timeupdate', () => { updates += 1; });
+      const read = host.log.answersRead;
+      await host.wait(2000);
+      return { played: updates > 4, frames, answersRead: host.log.answersRead - read };`,
+    expect: { played: true, frames: 0, answersRead: 0 },
+  })),
   ...['es', 'en'].flatMap((locale) => ['normal', 'larger'].map((menuSize) => ({
     name: `menu: every page and row answers the remote (${locale}, ${menuSize})`,
     slow: true,

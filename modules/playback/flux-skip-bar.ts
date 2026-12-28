@@ -106,8 +106,15 @@ export class FluxSkipBar {
     this.durationSec = state.durationSec;
     if (this.marks.length === 0) return;
     if (changed) this.removeLayer();
-    const missing = !this.bar?.track.isConnected;
-    if (changed || missing || this.options.isAdShowing() !== this.adShowing) this.schedule();
+    if (changed || this.options.isAdShowing() !== this.adShowing) {
+      this.schedule();
+      return;
+    }
+    if (this.bar?.track.isConnected) return;
+    // The controls are away for most of a video. Only a bar that is there is worth a frame; asking
+    // for one on every time update kept the page drawing behind the picture.
+    const doc = this.options.document;
+    if (!this.observer || this.bar || (doc && this.findBar(doc))) this.schedule();
   }
 
   public dispose(): void {

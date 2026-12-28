@@ -7,7 +7,7 @@
   const PLAYER_ID = 'ytlr-player__player-container-player';
   const scenario = window.scenario;
   const lengths = { requested00: 40, ...scenario.lengths };
-  const log = { opened: [], hostEnds: 0, resumed: [] };
+  const log = { opened: [], hostEnds: 0, resumed: [], ranges: [], answersRead: 0 };
   let current = 'requested00';
   let video;
   let player;
@@ -42,6 +42,8 @@
 
   function play(seconds, at = 0) {
     video.src = silence(seconds);
+    // The client can ask for a position before anything has loaded.
+    if (scenario.startAt && !ad) video.currentTime = scenario.startAt;
     if (at > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = at; }, { once: true });
     void video.play().catch(() => undefined);
   }
@@ -141,8 +143,12 @@
     }
     player.getVideoData = () => ({ video_id: current });
     player.seekTo = (seconds) => { video.currentTime = seconds; };
-    player.getPlayerResponse = () => ({
-      videoDetails: { videoId: current, ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
+    if (scenario.levels) {
+      player.getAvailableQualityLevels = () => scenario.levels;
+      player.setPlaybackQualityRange = (min, max) => { log.ranges.push(`${min}..${max}`); };
+    }
+    player.getPlayerResponse = () => (log.answersRead += 1, {
+      videoDetails: { videoId: current, ...(scenario.live ? { isLive: true } : {}), ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
       playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
     });
     // The player can drop the mark before, with or after the end of the ad's source.

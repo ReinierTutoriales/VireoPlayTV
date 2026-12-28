@@ -2717,3 +2717,23 @@ What answered as it should: every switch, selector and list stores its value, an
 - **Kept in the repository.** `npm run test:sessions` now walks the whole menu in Spanish and English, at the normal and the largest size. It fails if a row does not change, does not change back, cuts its text, has no icon, stays out of view with focus, is off without saying why, or if Back loses its place or changes a setting. A fifth session queues videos behind an open page.
 - **Checks.** 46 browser sessions, 510 tests, types and lint. All pages rendered at 720p and 1080p, and at the largest size with high contrast, without clipped text.
 - **Not verified.** Not compiled into an APK, not seen on a TV. The native answers were stand-ins, so picture-in-picture, refresh rate, audio format and the update dialog were checked only as far as the call. The player's own settings menu was not reviewed.
+
+## The player while a video plays (2026-12-28)
+
+Owner request: check the video player and its smoothness. Base `9373c96`. Read again: the binding to the media element, quality range, speed, stall watch, frame-rate matching, saved position, FluxSkip and its bar. Then the bundle ran in Chromium with the stand-in for the TV client, and the work it adds during steady playback was counted.
+
+| Case | Page work per minute, before | Now | What it did |
+|---|---|---|---|
+| No app | 38 ms | – | – |
+| Factory settings | 44 ms | 47 ms | No timer, no frame, no page query |
+| Every function on | 48 ms | 51 ms | The same |
+| FluxSkip marks, player controls away | 105 ms | 63 ms | Asked for a display frame on every time update, about four a second |
+| Live stream | 60 ms | 48 ms | Read the player's whole answer on every time update, looking for a length it does not have |
+
+- **Fixed.** The mark layer asks for a frame only when the client's bar is on screen and is a new one. A live stream is asked for its length once.
+- **How to read the figures.** One run of 10 to 12 seconds each on a desktop processor, scaled to a minute; differences of a few milliseconds are noise. The counts are exact: 45 frames in 45 time updates before, none now. A TV processor is several times slower.
+- **Kept in the repository.** `npm run test:sessions` has three more cases: no frame and no reading of the answer in the two situations above, which the previous bundle fails, and a video opened at its middle that keeps the chosen quality, which it already passed.
+- **Reviewed without change.** A wait with a fixed quality gives way to automatic up to that level; a stall seeks after 12 seconds and reloads once per title; jumps are not taken for stalls.
+- **Upstream.** Cobalt main at `761e8206` has [#14434](https://github.com/youtube/cobalt/pull/14434), which absorbs slow frames in lists and animations. It is experimental, off by default and not in a 27.lts tag, so it was not taken.
+- **Checks.** 49 browser sessions, 510 tests, types and lint.
+- **Not verified.** The stand-in plays sound without a picture, so dropped frames, decoding and frame-rate changes were not measured. The engine patches were not reviewed again. Not compiled into an APK, not seen on a TV.
