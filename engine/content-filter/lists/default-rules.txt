@@ -23,6 +23,7 @@
 ||youtube.com/api/stats/ads^
 ||youtube.com/pagead/$script,xmlhttprequest,image,subdocument,ping,other
 ||youtube.com/ptracking^
+||youtube.com/pcs/activeview^
 
 ! Adapted from uBlock Origin uAssets (GPL-3.0, https://github.com/uBlockOrigin/uAssets), checked 2026-12-05:
 ! TV client ad-stream initialization (filters/filters.txt). `important` overrides the googlevideo playback exception below.
@@ -74,6 +75,7 @@ www.youtube.com##ytlr-ad-slot-renderer
 www.youtube.com##ytlr-tv-masthead-renderer
 
 ! FluxShield response pruning (read by the native pruner; the network matcher ignores comments).
+! `get_watch` carries the `player` and `next` responses together, so it follows the rules of both.
 ! Syntax: !vf-prune <endpoints> member <key> [if <option>]
 !         !vf-prune <endpoints> element <path>[=<token>|=@|>=<number>|>=@] [if <option>]
 !         `unless <option>` instead of `if` applies a rule only while the option is off.
@@ -93,13 +95,13 @@ www.youtube.com##ytlr-tv-masthead-renderer
 !vf-prune navigation/resolve_url member playerAds unless ads.fast-forward
 !vf-prune next,browse,search,guide,get_watch,reel/* element adSlotRenderer
 ! The same tile inside a one-item wrapper, which goes with it. A section with more content keeps it.
-!vf-prune next,browse,search element richItemRenderer.content.adSlotRenderer
-!vf-prune next,browse,search element richSectionRenderer.content.adSlotRenderer
-!vf-prune next,browse,search element shelfRenderer.content.adSlotRenderer
+!vf-prune next,browse,search,get_watch element richItemRenderer.content.adSlotRenderer
+!vf-prune next,browse,search,get_watch element richSectionRenderer.content.adSlotRenderer
+!vf-prune next,browse,search,get_watch element shelfRenderer.content.adSlotRenderer
 ! The same slot in any other container. A list item that the rules above name still goes whole.
 ! Engines that would leave it empty read this line as a comment.
 !         !vf-prune-loose <endpoints> member <key> [if <option>]
-!vf-prune-loose next,browse,search member adSlotRenderer
+!vf-prune-loose next,browse,search,get_watch member adSlotRenderer
 ! Video stream start that can carry the player response inside the stream, out of reach of the
 ! prune rules. The option is on only after an ad reached the screen, and until a video fails to
 ! start: docs/FLUXSHIELD.md.
@@ -122,51 +124,51 @@ www.youtube.com##ytlr-tv-masthead-renderer
 ! Home masthead: an ad shelf listed beside adSlotRenderer and carrying its own ad badge.
 !vf-prune browse element tvMastheadRenderer
 ! Ad tiles that carry no ad slot: the tile names itself a video ad, or its shelf is a promotion.
-!vf-prune browse,search,next element tileRenderer.contentType="TILE_CONTENT_TYPE_VIDEO_AD"
-!vf-prune browse,search,next element promoShelfRenderer
+!vf-prune browse,search,next,get_watch element tileRenderer.contentType="TILE_CONTENT_TYPE_VIDEO_AD"
+!vf-prune browse,search,next,get_watch element promoShelfRenderer
 ! Ad entries in the Shorts sequence.
 !vf-prune reel/* element command.reelWatchEndpoint.adClientParams.isAd=true
 !vf-prune reel/* element command.reelWatchEndpoint.videoType="REEL_VIDEO_TYPE_AD"
 ! Shopping cards and the league watermark over the video. Other timely actions (up next, skip
 ! intro, music) are kept.
-!vf-prune next element timelyActionRenderer.type="TIMELY_ACTION_TYPE_SHOPPING"
-!vf-prune next element timelyActionRenderer.type="TIMELY_ACTION_TYPE_NFL_WATERMARK"
+!vf-prune next,get_watch element timelyActionRenderer.type="TIMELY_ACTION_TYPE_SHOPPING"
+!vf-prune next,get_watch element timelyActionRenderer.type="TIMELY_ACTION_TYPE_NFL_WATERMARK"
 ! Promotion bar over the video, delivered in player messages and in the watch overlay.
-!vf-prune player,next member mealbarPromoRenderer
+!vf-prune player,next,get_watch member mealbarPromoRenderer
 ! FluxClarity options.
-!vf-prune player,next member paidContentOverlay if clarity.paid-overlay
-!vf-prune player,next member endscreen if clarity.end-screen
-!vf-prune next element alertWithActionsRenderer if clarity.signin-reminder
+!vf-prune player,next,get_watch member paidContentOverlay if clarity.paid-overlay
+!vf-prune player,next,get_watch member endscreen if clarity.end-screen
+!vf-prune next,get_watch element alertWithActionsRenderer if clarity.signin-reminder
 ! The signed-out Home nudge; with no history it is the only Home content besides search.
 !vf-prune browse element feedNudgeRenderer if clarity.signin-reminder
 ! Thanks, shopping and question buttons in the player controls.
-!vf-prune next element type="TRANSPORT_CONTROLS_BUTTON_TYPE_SUPER_THANKS" if clarity.player-extras
-!vf-prune next element type="TRANSPORT_CONTROLS_BUTTON_TYPE_SHOPPING" if clarity.player-extras
-!vf-prune next element type="TRANSPORT_CONTROLS_BUTTON_TYPE_YOUCHAT_BUTTON" if clarity.player-extras
+!vf-prune next,get_watch element type="TRANSPORT_CONTROLS_BUTTON_TYPE_SUPER_THANKS" if clarity.player-extras
+!vf-prune next,get_watch element type="TRANSPORT_CONTROLS_BUTTON_TYPE_SHOPPING" if clarity.player-extras
+!vf-prune next,get_watch element type="TRANSPORT_CONTROLS_BUTTON_TYPE_YOUCHAT_BUTTON" if clarity.player-extras
 ! FluxPresence option: the idle prompt during playback.
-!vf-prune player,next element youThereRenderer if presence.still-watching
+!vf-prune player,next,get_watch element youThereRenderer if presence.still-watching
 ! FluxFeed options: Shorts shelves and tiles, and watched videos at or above a percentage.
-!vf-prune browse,search,next element shelfRenderer.tvhtml5ShelfRendererType="TVHTML5_SHELF_RENDERER_TYPE_SHORTS" if feed.shorts
-!vf-prune browse,search,next element tileRenderer.tvhtml5ShelfRendererType="TVHTML5_TILE_RENDERER_TYPE_SHORTS" if feed.shorts
-!vf-prune browse,search,next element tileRenderer.onSelectCommand.reelWatchEndpoint if feed.shorts
-!vf-prune browse,search,next element lockupViewModel.contentType="LOCKUP_CONTENT_TYPE_SHORT" if feed.shorts
-!vf-prune browse,search,next element tileRenderer.style="TILE_STYLE_YTLR_SHORTS" if feed.shorts
-!vf-prune browse,search,next element tileRenderer.contentType="TILE_CONTENT_TYPE_SHORTS" if feed.shorts
+!vf-prune browse,search,next,get_watch element shelfRenderer.tvhtml5ShelfRendererType="TVHTML5_SHELF_RENDERER_TYPE_SHORTS" if feed.shorts
+!vf-prune browse,search,next,get_watch element tileRenderer.tvhtml5ShelfRendererType="TVHTML5_TILE_RENDERER_TYPE_SHORTS" if feed.shorts
+!vf-prune browse,search,next,get_watch element tileRenderer.onSelectCommand.reelWatchEndpoint if feed.shorts
+!vf-prune browse,search,next,get_watch element lockupViewModel.contentType="LOCKUP_CONTENT_TYPE_SHORT" if feed.shorts
+!vf-prune browse,search,next,get_watch element tileRenderer.style="TILE_STYLE_YTLR_SHORTS" if feed.shorts
+!vf-prune browse,search,next,get_watch element tileRenderer.contentType="TILE_CONTENT_TYPE_SHORTS" if feed.shorts
 ! Live streams, by the tile's own type and by the badge over its thumbnail.
-!vf-prune browse,search,next element tileRenderer.contentType="TILE_CONTENT_TYPE_LIVE" if feed.live
-!vf-prune browse,search,next element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayTimeStatusRenderer.style="LIVE" if feed.live
-!vf-prune browse,search,next element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayTimeStatusRenderer.style="THUMBNAIL_OVERLAY_TIME_STATUS_RENDERER_STYLE_LIVE" if feed.live
-!vf-prune browse,search,next element lockupViewModel.contentImage.thumbnailViewModel.overlays[].thumbnailBottomOverlayViewModel.badges[].thumbnailBadgeViewModel.badgeStyle="THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" if feed.live
-!vf-prune browse,search,next element lockupViewModel.contentImage.thumbnailViewModel.overlays[].thumbnailOverlayBadgeViewModel.thumbnailBadges[].thumbnailBadgeViewModel.badgeStyle="THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" if feed.live
+!vf-prune browse,search,next,get_watch element tileRenderer.contentType="TILE_CONTENT_TYPE_LIVE" if feed.live
+!vf-prune browse,search,next,get_watch element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayTimeStatusRenderer.style="LIVE" if feed.live
+!vf-prune browse,search,next,get_watch element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayTimeStatusRenderer.style="THUMBNAIL_OVERLAY_TIME_STATUS_RENDERER_STYLE_LIVE" if feed.live
+!vf-prune browse,search,next,get_watch element lockupViewModel.contentImage.thumbnailViewModel.overlays[].thumbnailBottomOverlayViewModel.badges[].thumbnailBadgeViewModel.badgeStyle="THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" if feed.live
+!vf-prune browse,search,next,get_watch element lockupViewModel.contentImage.thumbnailViewModel.overlays[].thumbnailOverlayBadgeViewModel.thumbnailBadges[].thumbnailBadgeViewModel.badgeStyle="THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE" if feed.live
 ! Premieres and streams that have not started.
-!vf-prune browse,search,next element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayTimeStatusRenderer.style="UPCOMING" if feed.upcoming
-!vf-prune browse,search,next element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayResumePlaybackRenderer.percentDurationWatched>=@ if feed.watched
-!vf-prune browse,search,next element lockupViewModel.contentImage.thumbnailViewModel.overlays[].thumbnailBottomOverlayViewModel.progressBar.thumbnailOverlayProgressBarViewModel.startPercent>=@ if feed.watched
+!vf-prune browse,search,next,get_watch element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayTimeStatusRenderer.style="UPCOMING" if feed.upcoming
+!vf-prune browse,search,next,get_watch element tileRenderer.header.tileHeaderRenderer.thumbnailOverlays[].thumbnailOverlayResumePlaybackRenderer.percentDurationWatched>=@ if feed.watched
+!vf-prune browse,search,next,get_watch element lockupViewModel.contentImage.thumbnailViewModel.overlays[].thumbnailBottomOverlayViewModel.progressBar.thumbnailOverlayProgressBarViewModel.startPercent>=@ if feed.watched
 ! FluxFeed hidden channels: tiles whose long-press menu opens a hidden channel (TV client browse
 ! response observed 2026-12-07; every video tile carried its channel id at this path).
-!vf-prune browse,search,next element tileRenderer.onLongPressCommand.showMenuCommand.menu.menuRenderer.items[].menuNavigationItemRenderer.navigationEndpoint.browseEndpoint.browseId=@ if channel.hidden
+!vf-prune browse,search,next,get_watch element tileRenderer.onLongPressCommand.showMenuCommand.menu.menuRenderer.items[].menuNavigationItemRenderer.navigationEndpoint.browseEndpoint.browseId=@ if channel.hidden
 ! The same menu on lockup cards, which carried every search result in a live response on 2026-12-22.
-!vf-prune browse,search,next element lockupViewModel.rendererContext.commandContext.onLongPress.innertubeCommand.showMenuCommand.menu.menuRenderer.items[].menuNavigationItemRenderer.navigationEndpoint.browseEndpoint.browseId=@ if channel.hidden
+!vf-prune browse,search,next,get_watch element lockupViewModel.rendererContext.commandContext.onLongPress.innertubeCommand.showMenuCommand.menu.menuRenderer.items[].menuNavigationItemRenderer.navigationEndpoint.browseEndpoint.browseId=@ if channel.hidden
 ! FluxGuide options: side menu entries, matched by the destination each entry opens.
 ! The Shorts entry opens the Shorts player instead of a browse page, so it follows the Shorts option.
 !vf-prune guide element guideEntryRenderer.navigationEndpoint.reelWatchEndpoint if feed.shorts

@@ -472,8 +472,9 @@
     },
     "||youtube.com/pcs/activeview?": {
       "source": "easyprivacy/easyprivacy_specific.txt",
-      "decision": "rejected",
-      "note": "not requested by the current TV client (no reference in its scripts)"
+      "decision": "adopted",
+      "as": "||youtube.com/pcs/activeview^",
+      "note": "ad viewability beacon; adopted without a TV capture (ADR 0006)"
     },
     "||youtube.com/post/$doc,removeparam=si": {
       "source": "ubo/privacy.txt",

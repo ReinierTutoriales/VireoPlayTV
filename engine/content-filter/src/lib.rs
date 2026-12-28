@@ -1736,7 +1736,7 @@ mod tests {
         const AD: &str = r#"{"adSlotRenderer":{"slotId":1}}"#;
         let handle = default_handle();
         for wrapper in ["richItemRenderer", "richSectionRenderer", "shelfRenderer"] {
-            for endpoint in ["browse", "search", "next"] {
+            for endpoint in ["browse", "search", "next", "get_watch"] {
                 let url = format!("https://www.youtube.com/youtubei/v1/{endpoint}");
                 let body = format!(
                     r#"{{"contents":[{{"{wrapper}":{{"content":{AD},"trackingParams":"a"}}}},{{"{wrapper}":{{"content":{{"tileRenderer":{{}}}}}}}}]}}"#
@@ -1787,7 +1787,7 @@ mod tests {
             )
         };
         let tile = |member: &str| format!(r#"{{"tileRenderer":{{{member}}}}}"#);
-        let lists: &[&str] = &["browse", "search", "next"];
+        let lists: &[&str] = &["browse", "search", "next", "get_watch"];
         let cases: Vec<(&[&str], &str, String)> = vec![
             (
                 lists,
@@ -1837,17 +1837,17 @@ mod tests {
             ),
             (lists, "feed.upcoming", time("UPCOMING")),
             (
-                &["next"],
+                &["next", "get_watch"],
                 "clarity.player-extras",
                 r#"{"type":"TRANSPORT_CONTROLS_BUTTON_TYPE_SUPER_THANKS","button":{}}"#.into(),
             ),
             (
-                &["next"],
+                &["next", "get_watch"],
                 "clarity.player-extras",
                 r#"{"type":"TRANSPORT_CONTROLS_BUTTON_TYPE_SHOPPING","button":{}}"#.into(),
             ),
             (
-                &["next"],
+                &["next", "get_watch"],
                 "clarity.player-extras",
                 r#"{"type":"TRANSPORT_CONTROLS_BUTTON_TYPE_YOUCHAT_BUTTON","button":{}}"#.into(),
             ),
@@ -1906,7 +1906,7 @@ mod tests {
                 r#"{"contents":[{"tileRenderer":1}]}"#,
             ),
         ];
-        for endpoint in ["browse", "search", "next"] {
+        for endpoint in ["browse", "search", "next", "get_watch"] {
             let url = format!("https://www.youtube.com/youtubei/v1/{endpoint}");
             for (body, kept) in &cases {
                 let (status, out) = prune(handle, &url, "", body.as_bytes());
@@ -2438,6 +2438,29 @@ mod tests {
             }
         }
         unsafe { vireoplay_content_filter_destroy(handle) };
+    }
+
+    #[test]
+    fn combined_watch_follows_every_rule_of_the_responses_it_carries() {
+        // Its answer holds a player and a watch-next response, so no rule may name one of those
+        // and leave it out. Ad schedules have lines of their own, with the residual-ad exception.
+        let rules = include_str!("../lists/default-rules.txt");
+        let covers = |endpoints: &str, name: &str| endpoints.split(',').any(|item| item == name);
+        for line in rules.lines().filter(|line| line.starts_with("!vf-prune")) {
+            let mut words = line.split(' ').skip(1);
+            let (endpoints, action, key) = (
+                words.next().unwrap(),
+                words.next().unwrap(),
+                words.next().unwrap(),
+            );
+            let schedule = action == "member"
+                && matches!(key, "adPlacements" | "adSlots" | "playerAds")
+                && !covers(endpoints, "player");
+            if schedule || !(covers(endpoints, "player") || covers(endpoints, "next")) {
+                continue;
+            }
+            assert!(covers(endpoints, "get_watch"), "{line}");
+        }
     }
 
     #[test]

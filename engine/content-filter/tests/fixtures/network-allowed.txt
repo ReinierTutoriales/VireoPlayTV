@@ -44,3 +44,4 @@ https://www.youtube.com/api/stats/ads_extra
 https://www.youtube.com/api/stats/qoe_extra
 https://www.youtube.com/error_204_extra
 https://www.youtube.com/client_204_extra
+https://www.youtube.com/pcs/activeview_extra
