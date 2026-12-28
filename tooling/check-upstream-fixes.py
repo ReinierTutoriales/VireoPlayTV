@@ -25,6 +25,7 @@ MAX_ROWS = 60
 # Upstream code the APK runs for playback on Android TV, watched beyond the patched files.
 PLAYBACK_PATHS = (
     "starboard/android/shared",
+    "starboard/shared/starboard/player/filter",
     "cobalt/android/apk/app/src/main/java/dev/cobalt/media",
     "media/starboard",
 )

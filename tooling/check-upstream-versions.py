@@ -160,9 +160,9 @@ def open_proposals(repo):
 
 # Last reviewed service revisions. These are API references, never runtime dependencies.
 PROVIDERS = {
-    "ajayyy/SponsorBlock": ("c3005f7d2e25e834d48b627a680a47de16002d19", "FluxSkip"),
+    "ajayyy/SponsorBlock": ("2bdc2b8f6c7d4b39eefab8b3f99bb6e4b6a61105", "FluxSkip"),
     "ajayyy/SponsorBlockServer": ("ecea80933fe0e43e6b12a78e15b90c868fc784d4", "FluxSkip / FluxClarity"),
-    "ajayyy/DeArrow": ("f91a7d5989922bd25d200b4b4e5eee65035878cb", "FluxClarity"),
+    "ajayyy/DeArrow": ("c7510c336e7f0148f4e2cdb0ade872772841359f", "FluxClarity"),
     "ajayyy/DeArrowThumbnailCache": ("bff85db180aa4c59d7168fe8171b0e9fc15edc4f", "FluxClarity thumbnails"),
 }
 
@@ -170,7 +170,12 @@ PROVIDERS = {
 def provider_branches(repo):
     """Expose side branches independently of open PRs. Compare against the service default."""
     try:
-        branches = json.loads(fetch(f"https://api.github.com/repos/{repo}/branches?per_page=100"))
+        branches = []
+        for page in range(1, 6):
+            batch = json.loads(fetch(f"https://api.github.com/repos/{repo}/branches?per_page=100&page={page}"))
+            branches.extend(batch)
+            if len(batch) < 100:
+                break
         links = []
         for item in branches:
             name, sha = item["name"], item["commit"]["sha"]
@@ -180,7 +185,7 @@ def provider_branches(repo):
                 raise ValueError("Invalid branch head")
             label = sha[:10] if "/" in name else re.sub(r"[^a-zA-Z0-9_.-]", "_", name)[:60]
             links.append(f"[{label}](https://github.com/{repo}/compare/master...{sha})")
-        if len(branches) == 100:
+        if len(branches) == 500:
             links.append(f"[Possibly partial, all branches](https://github.com/{repo}/branches/all)")
         return " ".join(links) or "None"
     except Exception as error:
@@ -302,7 +307,6 @@ def development_report(lock, npm, cargo):
         ("youtube/cobalt", lts, lock["commit"], "Engine"),
         ("youtube/cobalt", "main", lock["commit"], "Engine"),
         ("brave/adblock-rust", "master", matcher, "FluxShield"),
-        ("brave/adblock-rust", "0.14.x", matcher, "FluxShield"),
         *((repo, "master", sha, scope) for repo, (sha, scope) in PROVIDERS.items()),
         ("microsoft/TypeScript", "main", "v" + tools["typescript"], "Types"),
         ("evanw/esbuild", "main", "v" + tools["esbuild"], "Bundle"),
@@ -318,10 +322,10 @@ def development_report(lock, npm, cargo):
              "", "| Consumer | Upstream | Head | Review |", "|---|---|---|---|"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         lines.extend(pool.map(compare_source, branches + sources))
-        lines.extend(["", "Service branch comparisons against master (excluding automation and CI prefixes)", ""])
-        for repo, links in zip(PROVIDERS, pool.map(provider_branches, PROVIDERS)):
-            lines.append(f"- {repo}: {links}")
         repos = ["brave/adblock-rust", *PROVIDERS]
+        lines.extend(["", "Matcher and service branch comparisons against master (excluding automation and CI prefixes)", ""])
+        for repo, links in zip(repos, pool.map(provider_branches, repos)):
+            lines.append(f"- {repo}: {links}")
         lines.extend(["", "Open proposals excluding bots", ""])
         for repo, links in zip(repos, pool.map(open_proposals, repos)):
             lines.append(f"- {repo}: {links}")

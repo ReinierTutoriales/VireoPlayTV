@@ -39,3 +39,5 @@ For TV ad initialization rules test all query parameter orders, unrelated keys, 
 Exercise combined player and watch-next responses, a reused TV-only player during an ad break, and protected ad rate ownership before changing ad handling.
 
 For residual ads, verify identical native options with the toggle on and off, legacy Android restore with unrelated entries, protected mute-only playback, HUD and prompt suppression, and restoration on exit or element reuse. Check the first content time update after rate restoration: eligible prompts must appear exactly once and expired segments must stay silent. Separate guest observations from candidate device validation.
+
+For queue changes, replay removal of the ad marker both before and after the final time update. Check seek completion and natural end, rebind the same element and assert that the requested video ends exactly once. A visible break can outlive a session, but its seek state cannot.

@@ -40,6 +40,10 @@ versions.fetch = lambda _: json.dumps([{"name": n, "commit": {"sha": head}}
                                        for n in ("master", "dependabot/test", "thumbnail-cache")])
 assert versions.provider_branches("ajayyy/DeArrow") == (
     f"[thumbnail-cache](https://github.com/ajayyy/DeArrow/compare/master...{head})")
+versions.fetch = lambda url: json.dumps([{"name": "ci/test", "commit": {"sha": head}}] * 100
+                                        if url.endswith("&page=1") else [{"name": "next", "commit": {"sha": head}}])
+assert versions.provider_branches("brave/adblock-rust") == (
+    f"[next](https://github.com/brave/adblock-rust/compare/master...{head})")
 entry = ("ajayyy/DeArrow", "master", "a" * 40, "FluxClarity")
 versions.fetch = lambda url: json.dumps({"sha": head} if "/commits/" in url else {
     "ahead_by": 8, "behind_by": 1,
@@ -91,6 +95,8 @@ def fake_pages(endpoint, **params):
                      commit("l2", "2026-11-04", "Cherry pick PR #13156: android: Support 10-bit SDR video")])
     # Recorded on 2026-12-18: playback commits on main; #14601 is carried by patch 0010, #13156 is
     # in the LTS branch and m1 already appears under the patched files.
+    if params.get("path") == "starboard/shared/starboard/player/filter":
+        return iter([commit("p3", "2026-12-26", "Fallback preroll timeout (#14821)")])
     if params.get("path") == "starboard/android/shared":
         return iter([commit("p1", "2026-12-18", "android: Init video color_metadata_ in ctor (#14152)"),
                      commit("p2", "2026-12-15", "android: Skip non-advancing frames in frame rates (#14601)"),
@@ -140,8 +146,9 @@ assert "## Series against 27.lts" in text  # the LTS head moved past the pin
 # Every LTS commit after the pin is listed, newest first.
 lts_section = text.split("## 27.lts commits after the pin (2)")[1]
 assert lts_section.index("27.lts.31") < lts_section.index("unprovisioned DRM sessions")
-# Playback commits on main: only the one not in the LTS branch, a patch or the patched-files table.
-playback = text.split("## Main commits on Android TV playback code, not in 27.lts or a patch (1)")[1]
+# Playback commits on main: only those not in the LTS branch, a patch or the patched-files table.
+playback = text.split("## Main commits on Android TV playback code, not in 27.lts or a patch (2)")[1]
+assert "[#14821](https://github.com/youtube/cobalt/pull/14821)" in playback
 assert "[#14152](https://github.com/youtube/cobalt/pull/14152)" in playback
 assert "#14601" not in playback and "#13156" not in playback and "#14372" not in playback
 print("Upstream fix watch: host checks passed")

@@ -1894,13 +1894,15 @@ describe('the end of an ad', () => {
   }
 
   it.each([
-    ['ended', true], ['seeked', true], ['ended', false], ['seeked', false],
-  ])('leaves the queue alone on %s, with the mark still there: %s', async (event, marked) => {
+    ['ended', true, false], ['seeked', true, false], ['ended', false, false], ['seeked', false, false],
+    ['ended', false, true], ['seeked', false, true],
+  ])('leaves the queue alone on %s, with the mark still there: %s, final timeupdate: %s', async (event, marked, finalUpdate) => {
     const { classes, opened, runtime, send, video } = await withAd({ duration: 30 });
     try {
       send('timeupdate');
       expect(video.currentTime).toBe(30);
       if (!marked) classes.clear();
+      if (finalUpdate) send('timeupdate', { ended: event === 'ended' });
       send(event, { ended: true });
       expect(opened).toEqual([]);
       expect(runtime.playback.getSnapshot()).toMatchObject({ videoId: 'requested00' });
@@ -1909,6 +1911,32 @@ describe('the end of an ad', () => {
       send('playing', { ended: false, currentTime: 1, duration: 600 });
       send('timeupdate', { currentTime: 599 });
       send('ended', { ended: true });
+      expect(opened).toEqual(['queued00001']);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('forgets a separate ad when the next session reuses the element', async () => {
+    const { classes, opened, runtime, send, video } = await withAd({ duration: 30 });
+    try {
+      send('timeupdate');
+      classes.clear();
+      runtime.player.bind(video, { videoId: 'another0000' });
+      send('ended', { ended: true });
+      expect(opened).toEqual(['queued00001']);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('accepts the final time update of a different source in the same session', async () => {
+    const { classes, opened, runtime, send } = await withAd({ duration: 30 });
+    try {
+      send('timeupdate');
+      classes.clear();
+      send('timeupdate', { duration: 600, currentTime: 600, ended: true });
+      send('ended');
       expect(opened).toEqual(['queued00001']);
     } finally {
       await runtime.dispose();

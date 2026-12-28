@@ -98,7 +98,9 @@ export class StitchedAdSkipper {
   private countedVideo: HTMLVideoElement | null = null;
   private jumps = 0;
   private stitched: { start: number; length: number; seenAt: number } | null = null;
+  // A visible break can span bindings, but its timeline belongs to one session.
   private adOnScreen = false;
+  private adDuration: number | null = null;
   /** The ad on screen is part of the video's own source. */
   private joined = false;
   private breaks = 0;
@@ -109,9 +111,10 @@ export class StitchedAdSkipper {
 
   /** Recheck the live container on binding or preference changes, including a reused video. */
   public syncVideo(video: HTMLVideoElement | null): void {
+    if (video !== this.countedVideo) this.resetBreak();
     const root = findAdStateElement(video);
     if (video && this.deps.isEnabled()) this.attach(video, root);
-    else this.detach();
+    else this.stopWatching();
     this.countedRoot = root;
     this.countedVideo = video;
   }
@@ -122,7 +125,7 @@ export class StitchedAdSkipper {
       this.sync();
       return;
     }
-    this.detach();
+    this.stopWatching();
     if (!root) return;
     this.media = media;
     this.root = root;
@@ -145,14 +148,26 @@ export class StitchedAdSkipper {
   }
 
   public detach(): void {
+    this.stopWatching();
+    this.countedRoot = null;
+    this.countedVideo = null;
+    this.resetBreak();
+  }
+
+  private resetBreak(): void {
+    this.adDuration = null;
+    this.jumps = 0;
+    this.stitched = null;
+    this.joined = false;
+  }
+
+  private stopWatching(): void {
     if (this.saved) this.stop();
     this.observer?.disconnect();
     this.observer = null;
     this.awaitingContentTime = false;
     this.media = null;
     this.root = null;
-    this.countedRoot = null;
-    this.countedVideo = null;
   }
 
   // Restoring playback speed can emit a rate change with the ad's last position.
@@ -168,27 +183,31 @@ export class StitchedAdSkipper {
   public endsAd(video: HTMLVideoElement): boolean {
     const root = findAdStateElement(video);
     const showing = root?.classList?.contains('ad-showing') ?? false;
-    if (!showing && !(this.adOnScreen && video === this.countedVideo)) return false;
+    if (!showing && (video !== this.countedVideo || this.adDuration !== video.duration)) return false;
     return !this.joined && this.joinedAd(video, this.deps.contentLength?.() ?? 0) === undefined;
   }
 
   public onTimeUpdate(): void {
-    if (!this.isActive()) this.awaitingContentTime = false;
-    // One read per time update; a break of several ads keeps the class and counts once.
+    const video = this.countedVideo;
     const showing = this.countedRoot?.classList?.contains('ad-showing') ?? false;
+    // The last timeupdate can follow removal of the mark but precede seeked and ended.
+    // Keep the break through that update only on the same separate ad timeline.
+    if (!showing && video && !this.joined && this.adDuration === video.duration &&
+        (video.ended || (this.jumps > 0 && video.currentTime >= video.duration))) return;
     const began = showing && !this.adOnScreen;
     this.adOnScreen = showing;
-    if (!showing) {
-      this.jumps = 0;
-      this.stitched = null;
-      this.joined = false;
+    if (!this.isActive()) this.awaitingContentTime = false;
+    if (!showing || !video) {
+      if (this.adDuration !== null) this.resetBreak();
+      return;
     }
-    if (!showing || !(this.deps.isCounting?.() ?? false)) return;
+    this.adDuration = video.duration;
+    if (!this.deps.isCounting?.()) return;
     if (began) {
       this.breaks += 1;
       this.deps.onAdBreak?.();
     }
-    if (this.countedVideo) this.endAd(this.countedVideo);
+    this.endAd(video);
   }
 
   /**
