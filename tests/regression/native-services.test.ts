@@ -594,7 +594,7 @@ describe('audio channel preference', () => {
     expect(playingAudioFormat(dubbed, stats)).toBeNull();
     expect(playingAudioFormat(dubbed, stats, 'en.4')).toBe('Opus 2.0');
     expect(playingAudioFormat(dubbed, stats, 'es-419.3')).toBe('Opus 5.1');
-    // An unknown track id leaves every candidate; differing layouts still name nothing.
+    // An unknown track id cannot identify a playing format.
     expect(playingAudioFormat(dubbed, stats, 'fr.2')).toBeNull();
   });
 
@@ -704,4 +704,24 @@ it('separates offered levels, active streams, decoder transfer and AudioTrack ou
     .toMatchObject({ speed: '48.2 Mb/s', buffer: '12 s', dropped: '4/3000' });
   expect(playbackReport({ ...playing, currentTime: 20 }, streams, stats, null, undefined, null, 'https://x/1'))
     .toMatchObject({ speed: '—', buffer: '0 s' });
+});
+
+it('separates portrait quality from actual dimensions and deduplicates rotated levels', () => {
+  const video = { videoWidth: 1080, videoHeight: 1920 };
+  const format = { itag: 400, mimeType: 'video/mp4; codecs="av01"', width: 1080, height: 1920 };
+  const adaptiveFormats = [format, { ...format, itag: 401, width: 1920, height: 1080 },
+    { ...format, itag: 402, width: 2160, height: 3840 }];
+  expect(playbackReport(video, { adaptiveFormats }, 'av01 (400)', null, 2160))
+    .toMatchObject({ video: '1080×1920 av01', offered: '2160p, 1080p' });
+});
+
+it('never assigns another track’s bitrate during a language change', () => {
+  const video = { videoWidth: 0, videoHeight: 0 };
+  const format = { itag: 251, mimeType: 'audio/webm; codecs="opus"', audioChannels: 2,
+    audioTrack: { id: 'en.1' }, bitrate: 160000 };
+  const streams = { adaptiveFormats: [format] };
+  const stats = 'vp9 (313) / opus (251)';
+  expect(playbackReport(video, streams, stats, null, undefined, 'es.2').audio).toBe('—');
+  expect(playingAudioFormat(streams, stats, 'es.2')).toBeNull();
+  expect(playbackReport(video, streams, stats, null, undefined, 'en.1').audio).toBe('Opus 2.0 · 160 kb/s');
 });

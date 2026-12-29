@@ -2746,3 +2746,11 @@ Owner request: check the video player and its smoothness. Base `9373c96`. Read a
 - **Upstream.** Cobalt main at `761e8206` has [#14434](https://github.com/youtube/cobalt/pull/14434), which absorbs slow frames in lists and animations. It is experimental, off by default and not in a 27.lts tag, so it was not taken.
 - **Checks.** 49 browser sessions, 510 tests, types and lint.
 - **Not verified.** The stand-in plays sound without a picture, so dropped frames, decoding and frame-rate changes were not measured. The engine patches were not reviewed again. Not compiled into an APK, not seen on a TV.
+
+## Format diagnostics and speed checks after 0.1.28
+
+- Three regression cases failed at `7e06bea`. A portrait 1080×1920 stream appeared as 1920p, a stale audio track reported 160 kb/s for another language, and four variants repeating two decode profiles made seven capability queries.
+- The report uses the shorter dimension for offered levels when both dimensions are known. It retains the actual frame dimensions and requires matching decoder dimensions for transfer information. Active audio needs a matching track when IDs are available. Ambiguous rates stay hidden. The report shares the audio matches and reads video levels and the active video together.
+- [MediaSource.isTypeSupported](https://developer.mozilla.org/en-US/docs/Web/API/MediaSource/isTypeSupported) answers are reused only for identical queries within one speed decision. The duplicate fixture now makes four calls and still chooses 1440p at double speed. This measures calls, not TV latency.
+- Keep native per-title codec fallback, separate audio roles and stable-volume variants, and player control for protected playback. No external extraction service, additional network requests or new runtime packages. Device checks remain for portrait playback, language transitions, high-speed 4K and protected titles.
+- Checks on the 0.1.28 base passed with 513 tests and 49 Chromium sessions using the built bundle and simulated native bridge.

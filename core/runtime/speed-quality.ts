@@ -32,19 +32,28 @@ export function speedCeiling(
 ): string | undefined {
   if (!(rate > 1)) return undefined;
   const cap = VIDEO_LEVELS.find(([, , level]) => level === ceiling)?.[0] ?? Infinity;
+  // Variants can share a probe. Never reuse a result across display or session changes.
+  const checked = new Map<string, boolean>();
+  const decodes = (type: string): boolean => {
+    const known = checked.get(type);
+    if (known !== undefined) return known;
+    const supported = supports(type);
+    checked.set(type, supported);
+    return supported;
+  };
   let exceeded = false;
   for (const [height, , level] of VIDEO_LEVELS) {
     if (height > cap) continue;
     const playable = formats.filter((format): format is Record<string, unknown> => {
       if (!isRecord(format) || format['quality'] !== level) return false;
       const type = typeAt(format, 1);
-      return type !== null && type.startsWith('video/') && supports(type);
+      return type !== null && type.startsWith('video/') && decodes(type);
     });
     if (playable.length === 0) continue;
     // The player takes AVC only where the TV has nothing newer for the level.
     const newer = playable.filter((format) => !/codecs="avc1/.test(String(format['mimeType'])));
     const candidates = newer.length > 0 ? newer : playable;
-    if (candidates.every((format) => supports(typeAt(format, rate) ?? ''))) return exceeded ? level : undefined;
+    if (candidates.every((format) => decodes(typeAt(format, rate) ?? ''))) return exceeded ? level : undefined;
     exceeded = true;
   }
   return undefined;
