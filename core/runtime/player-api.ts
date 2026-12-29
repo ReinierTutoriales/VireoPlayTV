@@ -76,6 +76,32 @@ export function alternateAudioRole(format: Record<string, unknown>): 'AD' | 'VB'
   return undefined;
 }
 
+type AudioContent = 'original' | 'dubbed' | 'dubbed-auto' | 'descriptive' | 'secondary';
+
+/**
+ * What the service declares a track to be: the `acont` entry of the format's `xtags`, a base64url
+ * list of length-prefixed key and value pairs. Undefined when it is absent or malformed.
+ */
+function audioContent(format: Record<string, unknown>): AudioContent | undefined {
+  const { xtags } = format;
+  if (typeof xtags !== 'string' || xtags.length > 512) return undefined;
+  try {
+    const bytes = atob(decodeURIComponent(xtags).replace(/-/g, '+').replace(/_/g, '/'));
+    for (let at = 0; at < bytes.length;) {
+      const end = at + 2 + bytes.charCodeAt(at + 1);
+      if (bytes[at] !== '\n' || !(end <= bytes.length)) return undefined;
+      const pair = bytes.slice(at + 2, end);
+      if (pair.startsWith('\n\x05acont\x12')) {
+        const name = pair.slice(9);
+        return pair.charCodeAt(8) === name.length && /^(original|dubbed|dubbed-auto|descriptive|secondary)$/.test(name)
+          ? name as AudioContent : undefined;
+      }
+      at = end;
+    }
+  } catch { /* Not base64: nothing is declared. */ }
+  return undefined;
+}
+
 /** The id of the audio track the player has selected, or null when it reports none. */
 export function currentAudioTrackId(api: Partial<TvPlayerApi> | null): string | null {
   try {
@@ -107,6 +133,8 @@ export function uniqueAudioLanguages(api: Partial<TvPlayerApi> | null): string[]
 export type OriginalAudioResult =
   /** The player confirmed the requested track. */
   | 'switched'
+  /** The player confirmed the only track that is not a dub, which nothing declares to be the original. */
+  | 'alternative'
   /** The player accepted a request but has not confirmed the selected track. */
   | 'requested'
   /** Keep the current track for this session. */
@@ -116,7 +144,10 @@ export type OriginalAudioResult =
   /** The player offers no usable API or no original track; nothing can be done. */
   | 'unavailable';
 
-/** Select a unique language first, otherwise optionally undo automatic dubbing. */
+/**
+ * Select a unique language first, otherwise optionally undo automatic dubbing: the track declared
+ * original, then the default one, then the only one left. Any doubt keeps the current track.
+ */
 export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language = 'auto', preferOriginal = true,
   formats: readonly unknown[] = []): OriginalAudioResult {
   if (
@@ -137,23 +168,40 @@ export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language =
     // A descriptive or enhanced role can share its language with the main track.
     // Do not auto-switch into or out of an explicitly marked role.
     const special = new Set<string>();
+    const contents = new Map<string, Set<AudioContent | undefined>>();
     for (const format of formats) {
       if (!isRecord(format) || !isRecord(format['audioTrack'])) continue;
       const id = format['audioTrack']['id'];
-      if (typeof id === 'string' && alternateAudioRole(format)) special.add(id);
+      if (typeof id !== 'string') continue;
+      const content = audioContent(format);
+      if (alternateAudioRole(format) || content === 'descriptive' || content === 'secondary') special.add(id);
+      contents.set(id, (contents.get(id) ?? new Set()).add(content));
     }
     if (special.has(current.getId())) return 'original';
     const tracks = available.filter((track): track is PlayerAudioTrack =>
       isPlayerAudioTrack(track) && !special.has(track.getId()));
+    const declared = (track: PlayerAudioTrack, content: AudioContent): boolean =>
+      contents.get(track.getId())?.has(content) === true;
+    const dubbedByService = (track: PlayerAudioTrack): boolean =>
+      track.getIsAutoDubbed() === true || declared(track, 'dubbed-auto');
     let target: PlayerAudioTrack | undefined;
+    let known = true;
     if (language !== 'auto') {
       const matches = tracks.filter((track) => trackLanguage(track) === language);
       if (matches.length > 1) return 'unavailable';
       target = matches[0];
     }
     if (!target) {
-      if (!preferOriginal || current.getIsAutoDubbed() !== true) return 'original';
-      const originals = tracks.filter((track) => track.getIsDefault() === true && track.getIsAutoDubbed() !== true);
+      if (!preferOriginal || !dubbedByService(current)) return 'original';
+      const candidates = tracks.filter((track) => !dubbedByService(track) && !declared(track, 'dubbed'));
+      let originals = candidates.filter((track) => declared(track, 'original'));
+      if (originals.length === 0) originals = candidates.filter((track) => track.getIsDefault() === true);
+      if (originals.length === 0) {
+        // Without its formats a track's role is unknown. Another person's dub also counts as a doubt.
+        originals = candidates.filter((track) => contents.has(track.getId()));
+        if (candidates.length !== 1) return 'unavailable';
+        known = false;
+      }
       if (originals.length !== 1) return 'unavailable';
       target = originals[0];
     }
@@ -163,7 +211,7 @@ export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language =
     if (api.setAudioTrack(target) === false) return 'unavailable';
     const selected: unknown = api.getAudioTrack();
     return isPlayerAudioTrack(selected) && selected.getId() === target.getId()
-      ? 'switched'
+      ? known ? 'switched' : 'alternative'
       : 'requested';
   } catch {
     return 'unavailable';

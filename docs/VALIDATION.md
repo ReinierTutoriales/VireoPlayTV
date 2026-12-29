@@ -2754,3 +2754,16 @@ Owner request: check the video player and its smoothness. Base `9373c96`. Read a
 - [MediaSource.isTypeSupported](https://developer.mozilla.org/en-US/docs/Web/API/MediaSource/isTypeSupported) answers are reused only for identical queries within one speed decision. The duplicate fixture now makes four calls and still chooses 1440p at double speed. This measures calls, not TV latency.
 - Keep native per-title codec fallback, separate audio roles and stable-volume variants, and player control for protected playback. No external extraction service, additional network requests or new runtime packages. Device checks remain for portrait playback, language transitions, high-speed 4K and protected titles.
 - Checks on the 0.1.28 base passed with 513 tests and 49 Chromium sessions using the built bundle and simulated native bridge.
+
+## Declared quality and original audio after 0.1.28
+
+Owner request, with the owner's conditions. Base `66fc344`. Host-verified only.
+
+- **Quality of cropped pictures.** A 3840×1600 video was listed as `1600p, 1068p, 800p`. "Playing" now names the level the service declares (`qualityLabel`, then `quality`) beside the real dimensions, as in `2160p · 3840×1600`, and "In this video" lists the declared levels. Nothing is rounded up: an undeclared format keeps its dimensions, unless its shorter side is a standard level.
+- **Original audio.** With no default track, automatic dubbing stayed on. The order is now: the language chosen in the menu; the track declared original; the single default track that is not a dub; the only track left, if its formats are known. Any doubt keeps the current track.
+  - The declaration is `acont` inside a format's `xtags`: `original`, `dubbed`, `dubbed-auto`, `descriptive` or `secondary`. A track declared as a human dub, a description or a commentary is never taken for the original.
+  - The last step cannot prove that the track is the original, so its notice reads "Audio without automatic dubbing".
+  - As before, only automatic dubbing is undone. A human dub that is already playing is kept, because it can be the viewer's own choice.
+- **Source.** Both cases were found by reading how a web downloader names qualities and picks tracks: [youtube.js](https://github.com/imputnet/cobalt/blob/main/api/src/processing/services/youtube.js). The `acont` values come from [YouTube.js](https://github.com/LuanRT/YouTube.js/blob/main/src/parser/classes/misc/Format.ts). No code was copied.
+- **Unchanged.** FluxShield, protected titles, the native engine and the dependencies.
+- **Not verified.** Nothing was seen on a TV. No TV response with `xtags` was captured: if the TV client omits it, the order starts at the default track.

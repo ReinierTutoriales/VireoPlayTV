@@ -154,7 +154,7 @@ Ideas reviewed against the current TV client and player script (`tv-player-es6`,
 
 1. **Prefer original audio.** Implemented 2026-12-07, host-verified only.
    - `core/runtime/player-api.ts` calls the player's own `getAudioTrack`, `getAvailableAudioTracks` and `setAudioTrack` after validating each function and track object.
-   - When the current track reports `getIsAutoDubbed()`, it selects the single track that reports `getIsDefault()` and is not dubbed. It acts once per playback session, so a track the user then picks is kept.
+   - When the current track reports `getIsAutoDubbed()`, it selects the track the formats declare original, then the single default track that is not a dub, then the only track left (after 0.1.28; [order and limits](VALIDATION.md#declared-quality-and-original-audio-after-0128)). It acts once per playback session, so a track the user then picks is kept.
    - FluxSpeed row "Original audio", default on.
    - Device gate: confirm that the player element exposes these methods on TV and that the switch is audible without a playback restart.
 2. **Playback info.** Implemented 2026-12-07, host-verified only.

@@ -1011,7 +1011,9 @@ export class VireoPlayRuntime {
     if (sessionId === 0 || sessionId === this.originalAudioSessionId) return null;
     const result = selectOriginalAudio(findPlayerApi(this.player.getActiveVideo()), audioLanguage, preferOriginalAudio, formats);
     if (result !== 'pending') this.originalAudioSessionId = sessionId;
-    if (result === 'switched' && audioLanguage === 'auto') this.ui.showActionToast(this.ui.text('toast.originalAudio'));
+    if (audioLanguage === 'auto' && (result === 'switched' || result === 'alternative')) {
+      this.ui.showActionToast(this.ui.text(result === 'switched' ? 'toast.originalAudio' : 'toast.undubbedAudio'));
+    }
     return result;
   }
 
