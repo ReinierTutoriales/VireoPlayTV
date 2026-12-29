@@ -2767,3 +2767,9 @@ Owner request, with the owner's conditions. Base `66fc344`. Host-verified only.
 - **Source.** Both cases were found by reading how a web downloader names qualities and picks tracks: [youtube.js](https://github.com/imputnet/cobalt/blob/main/api/src/processing/services/youtube.js). The `acont` values come from [YouTube.js](https://github.com/LuanRT/YouTube.js/blob/main/src/parser/classes/misc/Format.ts). No code was copied.
 - **Unchanged.** FluxShield, protected titles, the native engine and the dependencies.
 - **Not verified.** Nothing was seen on a TV. No TV response with `xtags` was captured: if the TV client omits it, the order starts at the default track.
+
+## Late and invalid audio metadata after 35c5365
+
+- With an automatic dub, no default and an empty format list, the session used to consume its only selection attempt. Keep it pending until the existing player sync supplies formats. If the selected track ID changes during the wait, leave that selection alone. No new timer or listener.
+- A valid role followed by a truncated pair used to authorize a switch. Validate all short pairs before using the role. Malformed metadata and contradictory roles now keep the current track. Missing tags on a known format still allow the single alternative.
+- Regression coverage in tests/regression/player-api.test.ts includes empty and late lists, a manual change, repeated sync, invalid tails and conflicting roles. Pending on Android TV with an actual multi-audio title. No change to native playback or filtering.

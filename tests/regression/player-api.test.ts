@@ -92,6 +92,31 @@ describe('original audio in the runtime', () => {
     }) as unknown as HTMLVideoElement;
   }
 
+  it('waits for late formats without replacing a manual selection or repeating a switch', async () => {
+    const runtime = new VireoPlayRuntime();
+    await runtime.start();
+    try {
+      const formats = [{ audioTrack: { id: 'fr.2' }, xtags: btoa('\n\x11\n\x05acont\x12\x08original') }];
+      const api = playerApi(DUBBED, [DUBBED, OTHER_LANGUAGE]);
+      runtime.player.bind(boundVideo(api), { videoId: 'first' });
+      expect(runtime.applyOriginalAudio([])).toBe('pending');
+      expect(runtime.applyOriginalAudio([])).toBe('pending');
+      expect(api.setAudioTrack).not.toHaveBeenCalled();
+      expect(runtime.applyOriginalAudio(formats)).toBe('switched');
+      expect(runtime.applyOriginalAudio(formats)).toBeNull();
+      expect(api.setAudioTrack).toHaveBeenCalledExactlyOnceWith(OTHER_LANGUAGE);
+
+      const next = playerApi(DUBBED, [DUBBED, OTHER_LANGUAGE]);
+      runtime.player.bind(boundVideo(next), { videoId: 'second' });
+      expect(runtime.applyOriginalAudio([])).toBe('pending');
+      next.getAudioTrack.mockReturnValue(track('de.7', false, true));
+      expect(runtime.applyOriginalAudio(formats)).toBeNull();
+      expect(next.setAudioTrack).not.toHaveBeenCalled();
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('keeps the current track and applies a saved language once on the next title', async () => {
     const runtime = new VireoPlayRuntime();
     await runtime.start();
@@ -214,7 +239,10 @@ describe('original audio by what the service declares', () => {
   });
 
   it('keeps the current track when two could be the original, or the only one is unknown', () => {
-    for (const formats of [[], [format(plain)], [format(plain), format(human)],
+    const waiting = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(waiting, 'auto', true, [])).toBe('pending');
+    expect(waiting.setAudioTrack).not.toHaveBeenCalled();
+    for (const formats of [[format(plain)], [format(plain), format(human)],
       [format(plain, 'original'), format(human, 'original')]]) {
       const api = playerApi(DUBBED, [DUBBED, plain, human]);
       expect(selectOriginalAudio(api, 'auto', true, formats)).toBe('unavailable');
@@ -223,11 +251,22 @@ describe('original audio by what the service declares', () => {
     expect(selectOriginalAudio(playerApi(DUBBED, [DUBBED, plain]))).toBe('unavailable');
   });
 
-  it('ignores malformed declarations', () => {
-    for (const bad of ['%', '***', btoa('\n\x7f\n\x05acont'), btoa('\n\x0f\n\x05acont\x12\x02dubbed'), 7]) {
+  it('keeps playback unchanged on truncated, malformed or conflicting declarations', () => {
+    const conflict = playerApi(DUBBED, [DUBBED, plain]);
+    expect(selectOriginalAudio(conflict, 'auto', true, [format(plain, 'original'), format(plain, 'dubbed')]))
+      .toBe('unavailable');
+    expect(conflict.setAudioTrack).not.toHaveBeenCalled();
+    const original = entry('acont', 'original');
+    for (const bad of ['%', '***', btoa('\n\x7f\n\x05acont'), btoa('\n\x0f\n\x05acont\x12\x02dubbed'), 7,
+      btoa(original + '!'), btoa(original + entry('acont', 'dubbed')), btoa(original + '\n\x01!')]) {
       const api = playerApi(DUBBED, [DUBBED, plain]);
-      expect(selectOriginalAudio(api, 'auto', true, [{ ...format(plain), xtags: bad }])).toBe('alternative');
+      expect(selectOriginalAudio(api, 'auto', true, [{ ...format(plain), xtags: bad }])).toBe('unavailable');
+      expect(api.setAudioTrack).not.toHaveBeenCalled();
     }
+    const api = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(api, 'auto', true, [{ ...format(plain), xtags: btoa(original + '!') },
+      format(human)])).toBe('unavailable');
+    expect(api.setAudioTrack).not.toHaveBeenCalled();
   });
 
   it('says that the only track left is not a dub, without calling it the original', async () => {

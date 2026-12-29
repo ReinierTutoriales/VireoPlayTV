@@ -41,3 +41,5 @@ Exercise combined player and watch-next responses, a reused TV-only player durin
 For residual ads, verify identical native options with the toggle on and off, legacy Android restore with unrelated entries, protected mute-only playback, HUD and prompt suppression, and restoration on exit or element reuse. Check the first content time update after rate restoration: eligible prompts must appear exactly once and expired segments must stay silent. Separate guest observations from candidate device validation.
 
 For queue changes, replay removal of the ad marker both before and after the final time update. Check seek completion and natural end, rebind the same element and assert that the requested video ends exactly once. A visible break can outlive a session, but its seek state cannot.
+
+For track selection, replay missing formats followed by complete metadata in the same session, including an intervening manual selection. Test a valid role followed by corrupt data as well as corrupt prefixes.

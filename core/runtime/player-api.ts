@@ -78,28 +78,34 @@ export function alternateAudioRole(format: Record<string, unknown>): 'AD' | 'VB'
 
 type AudioContent = 'original' | 'dubbed' | 'dubbed-auto' | 'descriptive' | 'secondary';
 
-/**
- * What the service declares a track to be: the `acont` entry of the format's `xtags`, a base64url
- * list of length-prefixed key and value pairs. Undefined when it is absent or malformed.
- */
-function audioContent(format: Record<string, unknown>): AudioContent | undefined {
+/** Missing role is undefined. Invalid or ambiguous metadata is null and cannot authorize a switch. */
+function audioContent(format: Record<string, unknown>): AudioContent | null | undefined {
   const { xtags } = format;
-  if (typeof xtags !== 'string' || xtags.length > 512) return undefined;
+  if (xtags === undefined) return undefined;
+  if (typeof xtags !== 'string' || !xtags.length || xtags.length > 512) return null;
   try {
     const bytes = atob(decodeURIComponent(xtags).replace(/-/g, '+').replace(/_/g, '/'));
+    let role: AudioContent | undefined;
+    // Accept only short length-delimited pairs. Validate the entire list, including after acont.
     for (let at = 0; at < bytes.length;) {
-      const end = at + 2 + bytes.charCodeAt(at + 1);
-      if (bytes[at] !== '\n' || !(end <= bytes.length)) return undefined;
+      const length = bytes.charCodeAt(at + 1);
+      const end = at + 2 + length;
+      if (bytes[at] !== '\n' || !(length >= 5 && length < 128 && end <= bytes.length)) return null;
       const pair = bytes.slice(at + 2, end);
-      if (pair.startsWith('\n\x05acont\x12')) {
-        const name = pair.slice(9);
-        return pair.charCodeAt(8) === name.length && /^(original|dubbed|dubbed-auto|descriptive|secondary)$/.test(name)
-          ? name as AudioContent : undefined;
+      const keyEnd = 2 + pair.charCodeAt(1);
+      if (pair[0] !== '\n' || keyEnd <= 2 || pair[keyEnd] !== '\x12' ||
+          keyEnd + 2 + pair.charCodeAt(keyEnd + 1) !== length) return null;
+      if (pair.slice(2, keyEnd) === 'acont') {
+        const name = pair.slice(keyEnd + 2);
+        if (role !== undefined || !/^(original|dubbed|dubbed-auto|descriptive|secondary)$/.test(name)) return null;
+        role = name as AudioContent;
       }
       at = end;
     }
-  } catch { /* Not base64: nothing is declared. */ }
-  return undefined;
+    return role;
+  } catch {
+    return null;
+  }
 }
 
 /** The id of the audio track the player has selected, or null when it reports none. */
@@ -149,7 +155,7 @@ export type OriginalAudioResult =
  * original, then the default one, then the only one left. Any doubt keeps the current track.
  */
 export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language = 'auto', preferOriginal = true,
-  formats: readonly unknown[] = []): OriginalAudioResult {
+  formats?: readonly unknown[]): OriginalAudioResult {
   if (
     !api ||
     typeof api.getAudioTrack !== 'function' ||
@@ -168,20 +174,22 @@ export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language =
     // A descriptive or enhanced role can share its language with the main track.
     // Do not auto-switch into or out of an explicitly marked role.
     const special = new Set<string>();
-    const contents = new Map<string, Set<AudioContent | undefined>>();
-    for (const format of formats) {
+    const contents = new Map<string, AudioContent | undefined>();
+    for (const format of formats ?? []) {
       if (!isRecord(format) || !isRecord(format['audioTrack'])) continue;
       const id = format['audioTrack']['id'];
       if (typeof id !== 'string') continue;
       const content = audioContent(format);
+      const prior = contents.get(id);
+      if (content === null || (prior && content && prior !== content)) return 'unavailable';
       if (alternateAudioRole(format) || content === 'descriptive' || content === 'secondary') special.add(id);
-      contents.set(id, (contents.get(id) ?? new Set()).add(content));
+      contents.set(id, content ?? prior);
     }
     if (special.has(current.getId())) return 'original';
     const tracks = available.filter((track): track is PlayerAudioTrack =>
       isPlayerAudioTrack(track) && !special.has(track.getId()));
     const declared = (track: PlayerAudioTrack, content: AudioContent): boolean =>
-      contents.get(track.getId())?.has(content) === true;
+      contents.get(track.getId()) === content;
     const dubbedByService = (track: PlayerAudioTrack): boolean =>
       track.getIsAutoDubbed() === true || declared(track, 'dubbed-auto');
     let target: PlayerAudioTrack | undefined;
@@ -197,6 +205,7 @@ export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language =
       let originals = candidates.filter((track) => declared(track, 'original'));
       if (originals.length === 0) originals = candidates.filter((track) => track.getIsDefault() === true);
       if (originals.length === 0) {
+        if (formats?.length === 0 && candidates.length > 0) return 'pending';
         // Without its formats a track's role is unknown. Another person's dub also counts as a doubt.
         originals = candidates.filter((track) => contents.has(track.getId()));
         if (candidates.length !== 1) return 'unavailable';
