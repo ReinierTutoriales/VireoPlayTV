@@ -164,7 +164,7 @@ export class StitchedAdSkipper {
    */
   private lastPlain: { time: number; next: number; duration: number } | null = null;
   /** Where the ad on screen starts on the timeline, never later than it does; null while unknown. */
-  private joinedFrom: { start: number | null; duration: number; atStart: boolean } | null = null;
+  private joinedFrom: { start: number | null; duration: number; atStart: boolean; floor?: number } | null = null;
   private joinedPassed = 0;
   /** Seconds of ads passed in this break, and whether the server marked the last ones as all of it. */
   private joinedSeconds = 0;
@@ -367,9 +367,9 @@ export class StitchedAdSkipper {
   private locateBreak(video: HTMLVideoElement): void {
     const { currentTime: time, duration } = video;
     const known = this.joinedFrom;
-    // A jump can land a hair before the point it was sent to.
+    // A jump can land before the point it was sent to, on an earlier frame the decoder can start from.
     if (known && duration >= known.duration &&
-        (known.start === null || time >= known.start - STITCHED_DRIFT_SEC)) return;
+        (known.start === null || time >= (known.floor ?? known.start - STITCHED_DRIFT_SEC))) return;
     const last = this.lastPlain;
     const ran = last !== null && time >= last.next && time - last.next <= MAX_STEP_SEC && duration >= last.duration;
     const atStart = time < MAX_STEP_SEC;
@@ -429,7 +429,7 @@ export class StitchedAdSkipper {
     this.joinedSeconds += ad.length;
     this.markedPassed = ad.marked ?? false;
     // The next ad of the break starts where this one ends.
-    if (this.joinedFrom) this.joinedFrom.start = end;
+    if (this.joinedFrom) Object.assign(this.joinedFrom, { start: end, floor: currentTime });
     video.currentTime = end;
   }
 

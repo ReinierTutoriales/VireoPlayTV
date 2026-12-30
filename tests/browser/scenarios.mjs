@@ -569,6 +569,22 @@ export const scenarios = [
     expect: { onlyAd: true, adLeft: true, watchedAd: true },
   },
   {
+    name: 'embedded ads: streams are not read on a protected title, and are again after it',
+    native: true,
+    stream: [['requested00', 40]],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { protected: ['requested00'] },
+    run: `
+      const reads = () => (window.nativeOptions ?? '').includes('ads.read-stream');
+      await host.until(() => host.video().currentTime > 0.5);
+      const during = reads();
+      await host.queue('queued00001');
+      await host.seekFromEnd(0);
+      await host.until(() => host.opened().length > 0);
+      return { during, after: await host.until(reads) };`,
+    expect: { during: false, after: true },
+  },
+  {
     name: 'embedded ad with a stream that does not add up: it plays, and the video stays whole',
     native: true,
     stream: [['requested00', 40], ['adAAAAAAAAA', 9]],

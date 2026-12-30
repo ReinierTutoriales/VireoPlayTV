@@ -2939,3 +2939,22 @@ Own reading of the change, looking for a jump that could skip video. Four points
 - **`announced` in the log.** Once a title was announced it said true for all later ones. It now refers to the title on screen.
 
 **Checks.** 118 Rust tests, Clippy, 553 TypeScript tests, types, lint, docs, 63 whole Chromium sessions, and the seven embedded-ad sessions with the x86-64 and the emulated ARMv7 module. **Not verified:** the same as above.
+
+### External audit of `35341b0`: findings A, B and C · 2026-12-30
+
+Each one was checked against `918fe73`, which already covered part of them.
+
+| Finding | Check | Done |
+|---|---|---|
+| A1. An old mark of the title before was taken over the new one | True in `35341b0`, closed in `918fe73` | Kept by the fix of A2 |
+| A2. That old mark alone, both breaks opening their videos | True, still open | Every video and mark keeps a key of its stream (`id` of the address), and media headers tell which stream brings each title. Only that stream counts. |
+| A3. A short video before this one taken for its ad | True, still open | Same fix. Without a key, videos the viewer opened are left out too. |
+| B1. Streams read during protected titles and long after an announcement | True | The option is off on a protected title. The announcement holds until a title answers without it. The 30 days after an undeclared ad stay: without announcement there is no other sign. |
+| B2. An empty first turn in the loader | True, and it also counted each such stream as "too large" in Activity | A stream that is only read starts at once. The loader test fails with the patch before and passes now. |
+| B3. Cost of 4K60 on ARMv7 | Not measurable here | Needs a TV. |
+| C1. A break cut short by the server | True, half closed in `918fe73` | The place of the stop on the timeline now serves when it does not tell how long the break ran. |
+| C2. A jump that lands over half a second early | True; the second ad played | The start of the next ad is kept from where the jump left. |
+
+The audit proposed to drop what is older than the title's own entry. It was not enough: a preloaded title is described while marks of the one before still arrive.
+
+**Checks.** 119 Rust tests, Clippy, 557 TypeScript tests, types, lint, docs, loader, service and codec host tests, the 34 patches in order over the pinned Cobalt, 64 whole Chromium sessions, and eight embedded-ad sessions with the x86-64 and the emulated ARMv7 module. **Not verified:** no Cobalt build, no TV, no address or stream of the TV client.

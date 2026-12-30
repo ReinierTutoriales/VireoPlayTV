@@ -3301,7 +3301,7 @@ new file mode 100644
 index 0000000..0348ca8
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc
-@@ -0,0 +1,885 @@
+@@ -0,0 +1,893 @@
 +#include "cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h"
 +
 +#include <algorithm>
@@ -3551,6 +3551,14 @@ index 0000000..0348ca8
 +                                weak_factory_.GetWeakPtr())) != MOJO_RESULT_OK) {
 +      Fail(net::ERR_FAILED);
 +      return;
++    }
++    // A stream that is only read starts at once, with no turn to hold it.
++    if (buffer_limit_ == 0) {
++      if (!StartDownstreamBody()) {
++        Fail(net::ERR_INSUFFICIENT_RESOURCES);
++        return;
++      }
++      body_mode_ = BodyMode::kStreaming;
 +    }
 +    body_watcher_.ArmOrNotify();
 +  }

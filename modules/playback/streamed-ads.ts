@@ -29,8 +29,15 @@ export interface StreamedVideo {
 export interface MarkedBreak {
   readonly start: number;
   readonly length: number;
-  /** It came before this title was opened, so it can belong to the one before. */
-  readonly early: boolean;
+}
+
+/** The title on screen, to tell its stream from those of the titles before and after it. */
+export interface OpenTitle {
+  readonly id: string;
+  /** Milliseconds since it was opened. */
+  readonly openMs: number;
+  /** Videos the viewer opened lately: none is an ad. */
+  readonly recent: readonly string[];
 }
 
 export interface StreamedMedia {
@@ -50,26 +57,37 @@ export function announcesJoinedAds(response: Readonly<Record<string, unknown>>):
   return isRecord(joined) && joined['enableServerStitchedDai'] === true && joined['daiType'] !== 'DAI_TYPE_SS_DISABLED';
 }
 
+/** A stream can start this long before its title is on screen. */
+const STREAM_LEAD_MS = 5000;
+
 /**
- * What the streams brought since the title was opened, `openMs` ago, and in the `leadMs` before it,
- * because a stream can start first. In their order.
+ * What the stream of this title carried, in its order. Streams of two titles can overlap, and a
+ * mark does not name its video, so only the stream that brought this title counts, whatever its
+ * age. When its address does not tell it apart, what came since the title was opened is used,
+ * without the videos the viewer opened. Nothing is, until the title itself was seen in a stream.
  */
-export function readStreamedMedia(countersJson: string | undefined, openMs: number, leadMs: number): StreamedMedia {
+export function readStreamedMedia(countersJson: string | undefined, title: OpenTitle): StreamedMedia {
+  const videos: StreamedVideo[] = [];
+  const breaks: MarkedBreak[] = [];
   let counters: unknown;
   try {
     counters = JSON.parse(countersJson || '{}');
   } catch {
-    return { videos: [], breaks: [] };
+    return { videos, breaks };
   }
   const list = isRecord(counters) ? counters['streamVideos'] : undefined;
-  const videos: StreamedVideo[] = [];
-  const breaks: MarkedBreak[] = [];
   if (typeof list !== 'string') return { videos, breaks };
-  for (const [, mark, name, ms, age] of list.matchAll(/(?:^|,)(?:\+(\d{1,8})|([\w-]{1,64})):(\d{1,8}):(\d{1,15})(?=,|$)/g)) {
-    if (Number(age) > openMs + leadMs) continue;
-    const length = Number(ms) / 1000;
-    if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length, early: Number(age) > openMs });
-    else if (name !== undefined) videos.push({ id: name, length });
+  const entries = [...list.matchAll(/(?:^|,)(?:\+(\d{1,8})|([\w-]{1,64})):(\d{1,8}):(\d{1,15}):([\da-f]{1,8})(?=,|$)/g)]
+    .map(([, mark, id, ms, age, stream]) => ({ mark, id, length: Number(ms) / 1000, age: Number(age), stream }));
+  const [own] = entries.filter(({ id, age }) => id === title.id && age <= title.openMs + STREAM_LEAD_MS)
+    .sort((a, b) => a.age - b.age);
+  if (!own) return { videos, breaks };
+  for (const { mark, id, length, age, stream } of entries) {
+    // A length of 0 is a video of which only media was seen.
+    if (stream !== own.stream || length === 0) continue;
+    if (stream === '0' && id !== title.id && (age > title.openMs || (id !== undefined && title.recent.includes(id)))) continue;
+    if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length });
+    else if (id !== undefined) videos.push({ id, length });
   }
   return { videos, breaks };
 }
@@ -79,8 +97,8 @@ export function readStreamedMedia(countersJson: string | undefined, openMs: numb
  *
  * - The server marked a break around this moment: all its ads, from where it starts. It holds too for
  *   a break entered by a seek and for one of several. A mark away from where the break was seen to
- *   begin is on another timeline or from another title, and is not used. One that came before the
- *   title was opened needs that check. Of two around this moment, the one that ends first counts.
+ *   begin is on another timeline, and is not used. Of two around this moment, the one that ends first
+ *   counts.
  * - The player names the video on screen, and it is not the requested one: that is the ad.
  * - It does not, but the other videos of the stream add up to exactly what the timeline has beyond
  *   the video: those are its ads, all of them. One alone is the ad on screen. Several play in stream
@@ -92,11 +110,11 @@ export function findStreamedAd(
   playing: string | null,
   { extra, passed, atStart, start: seen, time }: JoinedBreak,
 ): StreamedAd | undefined {
-  const [marked] = breaks.filter(({ start, length, early }) =>
+  const [marked] = breaks.filter(({ start, length }) =>
     time >= start && time < start + length && length <= Math.min(MAX_AD_SEC, extra + TOTAL_MARGIN_SEC) &&
-    (seen === null || passed > 0 ? !early : Math.abs(start - seen) <= MARK_MARGIN_SEC))
+    (seen === null || passed > 0 || Math.abs(start - seen) <= MARK_MARGIN_SEC))
     .sort((a, b) => a.start + a.length - b.start - b.length);
-  if (marked) return { start: marked.start, length: marked.length };
+  if (marked) return marked;
   const ads = videos.filter(({ id, length }) => id !== title && length <= MAX_AD_SEC);
   if (playing !== null && playing !== title) {
     const lengths = ads.filter(({ id }) => id === playing).map(({ length }) => length);

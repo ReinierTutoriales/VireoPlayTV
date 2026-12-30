@@ -738,9 +738,9 @@ pub unsafe extern "C" fn vireoplay_stream_reader_destroy(reader: *mut StreamRead
     }
 }
 
-/// Writes the videos read lately as `id:length:age` in milliseconds, comma-separated and oldest
-/// first, then the marked ad breaks as `+start:length:age`. Returns the length written, without a terminator, or 0 when there are none, `filter` is
-/// null or `out_buf` is too small.
+/// Writes the videos read lately as `id:length:age:stream`, comma-separated and oldest first, then the
+/// marked ad breaks as `+start:length:age:stream`. Times are milliseconds. Returns the length written,
+/// without a terminator, or 0 when there are none, `filter` is null or `out_buf` is too small.
 ///
 /// # Safety
 /// A non-null `filter` must be a live handle, and `out_buf` writable for `out_cap` bytes.

@@ -11,13 +11,41 @@ const streamedAdLength = (videos: StreamedVideo[], title: string, playing: strin
   findStreamedAd({ videos, breaks: [] }, title, playing, at)?.length;
 
 describe('the videos a stream declares', () => {
-  it('reads the list of the native filter, without the old ones', () => {
-    const json = JSON.stringify({ requestsBlocked: 3, streamVideos: 'requested00:600000:20,old-_AAAAAA:9000:99999,adAAAAAAAAA:15040:0,+100000:30000:7,+300000:6000:1001,+200000:6000:99999' });
-    expect(readStreamedMedia(json, 1000, 4000)).toEqual({ videos: [video, one], breaks: [{ start: 100, length: 30, early: false }, { start: 300, length: 6, early: true }] });
-    for (const other of [undefined, '', '{', '[]', '{}', '{"streamVideos":7}', '{"streamVideos":"a:b:c,x,+:1:1,+a:2:3,+1:2"}']) {
-      expect(readStreamedMedia(other, 1000, 4000)).toEqual({ videos: [], breaks: [] });
+  const open = (openMs: number, recent: string[] = []) => ({ id: 'requested00', openMs, recent: [...recent, 'requested00'] });
+  const read = (streamVideos: string, openMs = 1000, recent: string[] = []) =>
+    readStreamedMedia(JSON.stringify({ requestsBlocked: 3, streamVideos }), open(openMs, recent));
+  const nothing = { videos: [], breaks: [] };
+
+  it('reads what the stream of the title brought, whatever its age, and nothing of others', () => {
+    expect(read('requested00:600000:20:a1,adAAAAAAAAA:15040:99999:a1,+100000:30000:7:a1,other-_AAAA:9000:3:b2,+0:9000:3:b2,media000000:0:3:a1'))
+      .toEqual({ videos: [video, one], breaks: [{ start: 100, length: 30 }] });
+    for (const other of [undefined, '', '{', '[]', '{}', '{"streamVideos":7}', '{"streamVideos":"a:b:c,x,+:1:1:1,+a:2:3:1,+1:2,requested00:1:2"}']) {
+      expect(readStreamedMedia(other, open(1000))).toEqual(nothing);
     }
   });
+
+  it('uses nothing until the title was seen in a stream, by its media or its description', () => {
+    expect(read('adAAAAAAAAA:15040:0:a1,+0:15000:0:a1')).toEqual(nothing);
+    expect(read('requested00:600000:9000:a1,+0:15000:0:a1')).toEqual(nothing);
+    expect(read('requested00:0:0:a1,+0:15000:0:a1')).toEqual({ videos: [], breaks: [{ start: 0, length: 15 }] });
+  });
+
+  it('takes the last stream of a title played twice', () => {
+    expect(read('requested00:600000:3000:a1,+0:30000:3000:a1,requested00:600000:200:b2,+0:15000:200:b2').breaks)
+      .toEqual([{ start: 0, length: 15 }]);
+  });
+
+  it.each([['with the streams told apart', 'a1', 'b2'], ['without', '0', '0']])(
+    'takes nothing of the video before, %s', (_, before, now) => {
+      const at = { extra: 30, passed: 0, atStart: true, start: 0, time: 1 };
+      const find = (list: string) => findStreamedAd(read(list, 3000, ['videoA00001', 'shortA00001']), video.id, null, at);
+      const old = `videoA00001:600000:3200:${before}`;
+      const title = `requested00:600000:200:${now}`;
+      // An old mark beside the new one, an old mark alone, and a short video before this one.
+      expect(find(`${old},${title},+0:30000:3200:${before},+0:15000:200:${now}`)).toEqual({ start: 0, length: 15 });
+      expect(find(`${old},${title},+0:30000:3200:${before}`)).toBeUndefined();
+      expect(find(`shortA00001:30000:200:${before},${title}`)).toBeUndefined();
+    });
 
   it('takes the ad the player names', () => {
     expect(streamedAdLength([video, one, two], video.id, two.id, { extra: 21, ...middle })).toBe(6);
@@ -48,7 +76,7 @@ describe('the videos a stream declares', () => {
   });
 
   describe('the breaks the server marks', () => {
-    const breaks: MarkedBreak[] = [{ start: 100, length: 30, early: false }, { start: 200, length: 15, early: false }];
+    const breaks: MarkedBreak[] = [{ start: 100, length: 30 }, { start: 200, length: 15 }];
     const [first, second] = [{ start: 100, length: 30 }, { start: 200, length: 15 }];
     const at = (time: number, seen: number | null = null, passed = 0, extra = 45, marks = breaks) =>
       findStreamedAd({ videos: [video], breaks: marks }, video.id, null, { extra, passed, atStart: false, start: seen, time });
@@ -64,13 +92,8 @@ describe('the videos a stream declares', () => {
       expect(at(110, null, 0, 15)).toBeUndefined();
     });
 
-    it('uses one from before the title was opened only where the break was seen to begin', () => {
-      const early = [{ start: 100, length: 30, early: true }];
-      expect([at(110, null, 0, 45, early), at(101, 99, 0, 45, early)]).toEqual([undefined, first]);
-    });
-
     it('takes the one that ends first when two are around this moment', () => {
-      const both = [{ start: 95, length: 40, early: false }, ...breaks];
+      const both = [{ start: 95, length: 40 }, ...breaks];
       expect(at(110, null, 0, 45, both)).toEqual(first);
     });
 

@@ -413,6 +413,15 @@ describe('ads that only the stream declares', () => {
     expect(h.jumps).toEqual([[106, 135]]);
   });
 
+  it('passes over the next ad when the jump lands well before its target', () => {
+    const h = session(0, [15, 6]);
+    h.play(2);
+    expect(h.jumps[0]?.[1]).toBe(15);
+    h.video.currentTime = 13;
+    h.play(12);
+    expect(h.jumps.map(([, to]) => to)).toEqual([15, 21]);
+  });
+
   it('jumps nothing of the video when the player keeps its mark after the ads', () => {
     for (const marked of [true, false]) {
       const h = session(100, [15], { marked, keepsMark: 10 });

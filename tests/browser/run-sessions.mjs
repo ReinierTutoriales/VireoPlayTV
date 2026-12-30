@@ -74,7 +74,7 @@ function streamBytes(entries) {
   };
   const describe = ([id, seconds]) => [
     part(42, Buffer.from([10, id.length, ...Buffer.from(id), 24, ...varint(seconds * 1000)])),
-    part(20, Buffer.from([8, 0])),
+    part(20, Buffer.from([8, 0, 18, id.length, ...Buffer.from(id)])),
     // Media that looks like descriptions must not be read as one.
     part(21, Buffer.alloc(300_000, part(42, Buffer.from([10, 1, 65, 24, 1])))),
     part(22, Buffer.from([0])),
@@ -85,8 +85,8 @@ function streamBytes(entries) {
 function streamVideos(entries) {
   if (!entries) return undefined;
   if (!values['stream-reader']) {
-    return entries.map((entry) => (Array.isArray(entry) ? `${entry[0]}:${entry[1] * 1000}:0`
-      : `+${entry.at * 1000}:${entry.seconds * 1000}:0`)).join(',');
+    return entries.map((entry) => (Array.isArray(entry) ? `${entry[0]}:${entry[1] * 1000}:0:1`
+      : `+${entry.at * 1000}:${entry.seconds * 1000}:0:1`)).join(',');
   }
   return execFileSync(values['stream-reader'], [path.join(ROOT, 'engine/content-filter/lists/default-rules.txt')],
     { input: streamBytes(entries), encoding: 'utf8' });

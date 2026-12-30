@@ -542,7 +542,8 @@ struct ContentEngineService {
     return {};
   }
   void RecordUnmarkedRequest(const GURL&, ContentEngineCounter) const {}
-  void RecordSkippedResponse(const GURL&, ContentEngineCounter) const {}
+  mutable int skipped = 0;
+  void RecordSkippedResponse(const GURL&, ContentEngineCounter) const { ++skipped; }
   bool caps = false, reads = false;
   bool ShouldRewriteStreamResponse(const GURL&) const { return caps; }
   VireoplayStreamReader* CreateStreamReader(const GURL&, bool held) const {
@@ -805,6 +806,7 @@ int main() {
             service->caps = caps;
             service->reads = reads;
             stream_read.clear();
+            service->skipped = 0;
             Test t(kFirst + "&sabr=1&rn=1");
             const mojo::Consumer sent = t.network.sent[0].Stream(bytes, sized);
             t.network.sent[0].Done();
@@ -815,6 +817,8 @@ int main() {
             CHECK(t.page.body.body->bytes == bytes && t.page.body.body->closed);
             CHECK(!sized || t.page.length == static_cast<int64_t>(size));
             CHECK(stream_read == (held || reads ? bytes : "") && stream_readers == 0);
+            // Only a body held for a change can turn out too large for it.
+            CHECK(service->skipped == (caps && !sized && size > 4096 ? 1 : 0));
           }
         }
       }

@@ -446,8 +446,6 @@ const STREAM_START_KEY = 'vireoplay.stream-start.v1';
 const READ_STREAM_KEY = 'vireoplay.read-stream.v1';
 /** How long the videos of the streams are kept before they are asked for again during an ad. */
 const STREAMED_VIDEOS_MS = 1000;
-/** A stream can be asked for a little before the route names its video. */
-const STREAMED_LEAD_MS = 5000;
 
 /** Route video ids kept to recognize an element that still holds an earlier video. */
 const MAX_RECENT_ROUTE_IDS = 8;
@@ -711,7 +709,7 @@ function startTvRuntime(
           ...streamedMedia().videos.map(({ id, length }) => `${id === currentTitle ? 'video' : 'other'}:${tenths(length)}`),
           ...streamedMedia().breaks.map(({ start, length }) => `break:${tenths(start)}+${tenths(length)}`),
         ].join(' '),
-        announced: announcedTitle !== null && announcedTitle === currentTitle,
+        announced: joinedAds.announced && joinedAds.title === currentTitle,
       });
     },
     getContentLength: () => contentLength(),
@@ -892,7 +890,7 @@ function startTvRuntime(
     if (now - streamed.at >= STREAMED_VIDEOS_MS || now < streamed.at) {
       let counters: string | undefined;
       try { counters = nativeBridge?.getContentEngineCounters?.(); } catch { /* The ad plays. */ }
-      streamed = { at: now, media: readStreamedMedia(counters, now - titleSince, STREAMED_LEAD_MS) };
+      streamed = { at: now, media: readStreamedMedia(counters, { id: currentTitle ?? '', openMs: now - titleSince, recent: recentRouteIds }) };
     }
     return streamed.media;
   };
@@ -907,14 +905,18 @@ function startTvRuntime(
     try { view.localStorage.setItem(READ_STREAM_KEY, String(readStreamsUntil)); } catch { /* As above. */ }
     void syncResponseOptions();
   };
-  /** The last title announced with joined ads. */
-  let announcedTitle: string | null = null;
-  /** Reads every stream until the app closes: a video came announced with ads joined to it. */
+  /** Whether the last title that answered was announced with joined ads. */
+  let joinedAds = { title: '', announced: false };
+  /**
+   * Reads every stream from a title announced with joined ads until one that is not. The next title
+   * keeps the reading until it answers, because its stream can start before that.
+   */
   const noteJoinedAds = (title: string, response: Readonly<Record<string, unknown>>): void => {
-    if (announcedTitle === title || !announcesJoinedAds(response)) return;
-    const first = announcedTitle === null;
-    announcedTitle = title;
-    if (first) void syncResponseOptions();
+    const announced = announcesJoinedAds(response);
+    if (joinedAds.title === title && (joinedAds.announced || !announced)) return;
+    const changed = joinedAds.announced !== announced;
+    joinedAds = { title, announced };
+    if (changed) void syncResponseOptions();
   };
   const stall = new StallWatch({
     canRecover: (video) => currentTitle !== null && protectedTitle === null && !video.mediaKeys && video.isConnected &&
@@ -1423,7 +1425,10 @@ function startTvRuntime(
     const current = new URL(view.location.href);
     const id = current.pathname === '/tv' || current.pathname.startsWith('/tv/')
       ? watchId(current) : null;
-    if (protectedTitle !== id) protectedTitle = null;
+    if (protectedTitle !== null && protectedTitle !== id) {
+      protectedTitle = null;
+      void syncResponseOptions();
+    }
     if (currentTitle !== id) {
       currentTitle = id;
       titleSince = Date.now();
@@ -1449,6 +1454,7 @@ function startTvRuntime(
     if (id && protectedTitle !== id && (video?.mediaKeys || (video && encryptedElements.get(video) === id) ||
         protectedStreams(streams))) {
       protectedTitle = id;
+      void syncResponseOptions();
       cancelRecovery();
       // Before its first media request, so the previous title's range never picks its format.
       const player = video && findPlayer(video, 'setPlaybackQualityRange');
@@ -1645,7 +1651,9 @@ function startTvRuntime(
     const noSync = (): Promise<void> => Promise.resolve();
     syncResponseOptions = nativeBridge
       ? latestValueSync(
-          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, announcedTitle !== null || readStreamsUntil > Date.now()),
+          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, 
+            // A protected title is never jumped, so its stream is not worth copying.
+            protectedTitle === null && (joinedAds.announced || readStreamsUntil > Date.now())),
           async (options) => {
             const result = await runtime.bridge.setResponseOptions(bridgeContext(), options);
             return result.ok && result.data === true;

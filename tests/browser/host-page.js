@@ -153,6 +153,7 @@
       videoDetails: { videoId: current, ...(scenario.live ? { isLive: true } : {}), ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
       playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
       ...(scenario.playerConfig ? { playerConfig: scenario.playerConfig } : {}),
+      ...(scenario.protected?.includes(current) ? { streamingData: { licenseInfos: [{}] } } : {}),
     });
     // The player can drop the mark before, with or after the end of the ad's source.
     for (const event of ['timeupdate', 'seeked', 'pause']) {
