@@ -122,8 +122,8 @@ VireoplayStreamReader* vireoplay_stream_reader_create(const VireoplayContentFilt
                                                       const char* options,
                                                       bool held);
 
-// Reads the next bytes of the response, in order, without changing them. Media is passed over, not
-// copied. NULL is valid and does nothing.
+// Reads the next bytes of the response, in order, without changing them. Timed segments use up to
+// 4096 prefix bytes each for EMSG, at most four per reader. NULL is valid and does nothing.
 void vireoplay_stream_reader_read(VireoplayStreamReader* reader,
                                   const uint8_t* bytes,
                                   size_t length);
@@ -132,7 +132,8 @@ void vireoplay_stream_reader_read(VireoplayStreamReader* reader,
 void vireoplay_stream_reader_destroy(VireoplayStreamReader* reader);
 
 // Writes the videos read lately as comma-separated `id:length:age:stream`, oldest first, then the ad
-// breaks the server marked on the timeline as `+start:length:age:stream`. Times are milliseconds, a
+// breaks the server marked on the timeline as `+start:length:age:stream`. Then EMSG ranges as
+// `!title:start:length:age:stream`. Times are milliseconds, a
 // length of 0 is not known yet, and the stream is a hexadecimal key of the playback, 0 when its
 // address does not tell it. Returns the bytes written: 0 when there are none or `out_cap` is too
 // small (4096 always fits).

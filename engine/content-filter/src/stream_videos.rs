@@ -16,11 +16,13 @@
 //! of the video on screen.
 //!
 //! The reader walks the part headers as the bytes go by. Media is skipped by its declared length and
-//! never copied, and nothing in the stream is changed. Any part it cannot read is left out; a broken
+//! only a bounded prefix of timed segments is inspected for EMSG. Bytes are never rewritten. Any part it cannot read is left out; a broken
 //! sequence ends the reading of that response.
 //!
 //! Enabled by one line, `!vf-stream-videos read if <option>`, which older engines read as a comment.
 //! The option asks for every response; without it only those the loader already holds are read.
+
+mod emsg;
 
 use crate::response::Options;
 use crate::stream_policy::{is_stream_url, read_varint};
@@ -32,7 +34,7 @@ use std::time::Instant;
 const RULE_PREFIX: &str = "!vf-stream-videos";
 /// Part that describes a video before its media (`FORMAT_INITIALIZATION_METADATA`).
 const VIDEO_PART: u64 = 42;
-/// Part before each piece of media (`MEDIA_HEADER`); only the video it names is read.
+/// Part before each piece of media (`MEDIA_HEADER`); names the video and segment clock.
 const MEDIA_PART: u64 = 20;
 /// Part that marks ad breaks on the timeline (`CUEPOINT_LIST`).
 const BREAKS_PART: u64 = 69;
@@ -85,6 +87,7 @@ struct Break {
 
 #[derive(Debug, Default)]
 struct Seen {
+    ranges: emsg::Ranges,
     videos: VecDeque<(Video, u32, Instant)>,
     breaks: VecDeque<(Break, u32, Instant)>,
 }
@@ -170,6 +173,7 @@ impl VideoLog {
                 found.start_ms, found.length_ms
             );
         }
+        seen.ranges.describe(&mut text);
         text.pop();
         text
     }
@@ -202,6 +206,7 @@ enum State {
     Read(u64, usize),
     /// Passing over a part: bytes still to come.
     Skip(u64),
+    Media(Option<u8>, u64),
     /// The sequence broke. Nothing more is read.
     Ended,
 }
@@ -213,6 +218,7 @@ pub struct StreamReader {
     stream: u32,
     /// The video its last media header named, so each is noted once.
     media: String,
+    pending: emsg::Pending,
     state: State,
     held: Vec<u8>,
 }
@@ -231,6 +237,7 @@ impl StreamReader {
             log: log.clone(),
             stream: stream_key(url),
             media: String::new(),
+            pending: emsg::Pending::default(),
             state: State::Header,
             held: Vec::new(),
         })
@@ -240,6 +247,17 @@ impl StreamReader {
         while !bytes.is_empty() {
             match self.state {
                 State::Ended => return,
+                State::Media(key, left) => {
+                    let step = usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len());
+                    let key_byte = key.unwrap_or(bytes[0]);
+                    self.pending
+                        .data(key_byte, &bytes[usize::from(key.is_none())..step]);
+                    bytes = &bytes[step..];
+                    self.state = match left - step as u64 {
+                        0 => State::Header,
+                        left => State::Media(Some(key_byte), left),
+                    };
+                }
                 State::Skip(left) => {
                     let step = usize::try_from(left).map_or(bytes.len(), |n| n.min(bytes.len()));
                     bytes = &bytes[step..];
@@ -270,8 +288,15 @@ impl StreamReader {
     fn read_part(&mut self, part: u64) {
         match part {
             BREAKS_PART => read_breaks(&self.held, &self.log, self.stream),
+            22 => {
+                self.pending.finish(self.held[0], self.stream, &self.log);
+            }
             MEDIA_PART => {
-                if let Some(id) = parse_media(&self.held).filter(|id| *id != self.media) {
+                if let Some(id) = self
+                    .pending
+                    .header(&self.held)
+                    .filter(|id| *id != self.media)
+                {
                     self.media.clone_from(&id);
                     let video = Video {
                         id,
@@ -305,7 +330,15 @@ impl StreamReader {
             return;
         };
         self.held.clear();
+        if (part == MEDIA_PART && (size == 0 || size > MAX_PART_BYTES as u64))
+            || (part == 22 && size != 1)
+            || (part == 21 && size == 0)
+        {
+            self.pending.clear();
+        }
         self.state = match usize::try_from(size) {
+            Ok(1) if part == 22 => State::Read(22, 1),
+            Ok(_) if part == 21 && self.pending.active() => State::Media(None, size),
             Ok(0) => State::Header,
             Ok(size)
                 if matches!(part, MEDIA_PART | VIDEO_PART | BREAKS_PART)
@@ -384,18 +417,6 @@ fn parse_video(message: &[u8]) -> Option<Video> {
         clip,
         length_ms: end_ms,
     })
-}
-
-/// The video a media header names.
-fn parse_media(message: &[u8]) -> Option<String> {
-    let mut id = None;
-    for_each_field(message, |field, value| {
-        if let (2, Value::Bytes(value)) = (field, value) {
-            id = Some(read_id(value)?);
-        }
-        Some(())
-    })?;
-    id
 }
 
 /// Notes each ad break of a list. One that cannot be read leaves the others.
@@ -699,6 +720,85 @@ pub(crate) mod tests {
         reader.read(&cue(1, 1, "one", 9_000_000, 30.0, 0.0));
         reader.read(&cue(1, 3, "one", 9_900_000, 30.0, 20.0));
         assert_eq!(breaks(&log), [(100_000, 10_000)]);
+    }
+
+    fn timed(key: u8, start: u64, fields: &str) -> Vec<Vec<u8>> {
+        let mut header = vec![8, key, 18, 5];
+        header.extend(b"title");
+        header.push(88);
+        header.extend(varint(start));
+        header.push(96);
+        header.extend(varint(5000));
+        let mut body = vec![0; 4];
+        body.extend(b"urn:test\0\0");
+        body.extend([0, 0, 3, 232]);
+        body.extend([0; 12]);
+        body.extend(fields.as_bytes());
+        body.extend(b"\r\n\r\n");
+        let mut bytes = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        bytes.extend(b"emsg");
+        bytes.extend(body);
+        bytes.extend(b"\0\0\0\x08moof");
+        header.push(112);
+        header.extend(varint(bytes.len() as u64));
+        vec![
+            part(20, &header),
+            part(21, &[&[key][..], &bytes[..10]].concat()),
+            part(21, &[&[key][..], &bytes[10..]].concat()),
+            part(22, &[key]),
+        ]
+    }
+
+    #[test]
+    fn emsg_tracks_interleaved_segments_without_bridging_gaps() {
+        let a = timed(1, 0, "Stitched-Video-Id: other");
+        let b = timed(2, 5000, "Stitched-Video-Id: other");
+        let c = timed(3, 11000, "Stitched-Video-Id: other");
+        let data: Vec<_> = a
+            .iter()
+            .zip(&b)
+            .flat_map(|(x, y)| [x, y])
+            .chain(&c)
+            .flatten()
+            .copied()
+            .collect();
+        for size in [1, 7, data.len()] {
+            let log = VideoLog::default();
+            let mut reader =
+                StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+            for chunk in data.chunks(size) {
+                reader.read(chunk);
+            }
+            let result = log.describe();
+            assert!(result.contains("!title:0:10000:"), "{result}");
+            assert!(result.contains("!title:11000:5000:"));
+            assert_eq!(result.matches('!').count(), 2);
+        }
+    }
+
+    #[test]
+    fn emsg_ignores_ambiguous_unfinished_and_unrelated_data() {
+        let log = VideoLog::default();
+        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+        for fields in [
+            "Stitched-Video-Id: title",
+            "Stitched-Video-Id: other\r\nIs-Ad-Break-Finished: true",
+            "Stitched-Video-Id: other\r\nStitched-Video-Id: conflict",
+            "Stitched-Video-Duration-Us: 5000000",
+            "Stitched-Video-Id: other\r\nStitched-Video-Duration-Us: 1000000",
+        ] {
+            reader.read(&timed(1, 0, fields).concat());
+        }
+        let parts = timed(1, 0, "Stitched-Video-Id: other");
+        reader.read(&parts[..3].concat());
+        reader.read(&part(22, &[2]));
+        assert!(!log.describe().contains('!'));
+        reader.read(&parts[0]);
+        reader.read(&parts[2..].concat());
+        let mut fake = parts.clone();
+        fake[1][11..15].copy_from_slice(b"mdat");
+        reader.read(&fake.concat());
+        assert!(!log.describe().contains('!'));
     }
 
     /// A media header that names its video.

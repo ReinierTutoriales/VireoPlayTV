@@ -507,6 +507,17 @@ export const scenarios = [
     expect: { landed: 25, opened: ['queued00001'], hostEnds: 0 },
   },
   {
+    name: 'embedded ad known only from three contiguous EMSG segments',
+    native: true,
+    // Without the native reader, simulate the merged interval returned by the bridge.
+    simulatedStream: 'requested00:0:0:1,!requested00:10000:15000:0:1',
+    stream: [10, 15, 20].map((at) => ({ title: 'requested00', ad: 'adAAAAAAAAA', at, seconds: 5 })),
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
     name: 'embedded ad the player does not declare: passed over by what its stream says',
     native: true,
     stream: [['requested00', 40], ['adAAAAAAAAA', 15]],

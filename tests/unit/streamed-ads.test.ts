@@ -30,6 +30,15 @@ describe('the videos a stream declares', () => {
     expect(read('requested00:0:0:a1,+0:15000:0:a1')).toEqual({ videos: [], breaks: [{ start: 0, length: 15 }] });
   });
 
+  it('binds EMSG to this title and stream without extending a shorter cue', () => {
+    const list = 'requested00:0:20:a,!requested00:100000:15000:0:a';
+    expect(read(list).breaks).toEqual([{ start: 100, length: 15, emsg: true }]);
+    expect(read(list + ',+100000:5000:0:a').breaks).toEqual([{ start: 100, length: 5 }]);
+    for (const other of [list.replace('!requested00', '!another'), list + 'b', list.replace(':15000:0:', ':15000:9000:'), list.replaceAll(':a', ':0')]) {
+      expect(read(other).breaks).toEqual([]);
+    }
+  });
+
   it('takes the last stream of a title played twice', () => {
     expect(read('requested00:600000:3000:a1,+0:30000:3000:a1,requested00:600000:200:b2,+0:15000:200:b2').breaks)
       .toEqual([{ start: 0, length: 15 }]);

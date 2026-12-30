@@ -123,7 +123,7 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 | Paso | Qué ocurre | Dónde |
 |---|---|---|
 | 1. Activar | Si la respuesta del reproductor anuncia anuncios cosidos por el servidor (`daiConfig.enableServerStitchedDai`), la opción `ads.read-stream` se activa en ese momento, antes del primero. Sin ese aviso, la activa el primer anuncio embebido que el reproductor no declara, si la duración es finita y sobran al menos 3 segundos. El plazo de 30 días se renueva con cada detección válida. En títulos protegidos se apaga: nunca se saltan. | [streamed-ads.ts](../modules/playback/streamed-ads.ts) |
-| 2. Leer | El motor recorre las cabeceras del flujo según pasa. Salta los datos de vídeo por su tamaño, sin analizarlos, y no cambia un solo byte. Guarda en memoria los últimos 32 vídeos descritos y las últimas 16 pausas marcadas, cada uno con una clave de su flujo. | [stream_videos.rs](../engine/content-filter/src/stream_videos.rs), regla `!vf-stream-videos` |
+| 2. Leer | El motor recorre las cabeceras del flujo según pasa. En segmentos con reloj, examina hasta 4 KiB iniciales para detectar eventos EMSG y salta el resto por tamaño. Conserva hasta cuatro prefijos por respuesta sin modificar el flujo. Guarda en memoria los últimos 32 vídeos descritos y las últimas 16 pausas marcadas, cada uno con una clave de su flujo. | [stream_videos.rs](../engine/content-filter/src/stream_videos.rs), regla `!vf-stream-videos` |
 | 3. Emparejar | Solo cuenta el flujo que trajo el vídeo en pantalla: nada de lo del vídeo anterior o el siguiente. Con el anuncio en pantalla se busca cuál es: la pausa que el servidor marcó en ese punto, entera; si no hay marca, el que nombra el reproductor o, si no lo nombra, aquel cuya duración explica por sí sola todo lo que la fuente dura de más. Sin clave de flujo se exige que el reproductor nombre el anuncio y se descartan las marcas anónimas. El orden de varios anuncios solo sirve al inicio, en un flujo identificado y sin un salto previo por nombre en esa pausa. | `findStreamedAd` |
 | 4. Saltar | Se avanza desde el inicio de la pausa la duración del anuncio. Con la marca del servidor vale también para una pausa en la que se entra con un salto y para varias en un mismo vídeo. Sin ella, ese inicio se toma algo antes, nunca después, para no perder vídeo: puede quedar hasta medio segundo de anuncio. | [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts) |
 
@@ -150,6 +150,7 @@ Con el APK que lleve este cambio, durante un anuncio dentro del vídeo:
 |---|---|---|
 | No sale `ads.inside` y sube «Pausas publicitarias en pantalla» | El anuncio traía su propia fuente | No es embebido. Mirar las capas de red y el salto de fuente propia |
 | `mark="SSAP, AD"` con `position` y `adLength` | El reproductor declara el anuncio | Debe saltarse. Si no, revisar `extra` frente a `adLength` |
+| `streamed` con `emsg:inicio+duración` | El segmento identifica otro vídeo en el mismo flujo. Se agrupan hasta 16 intervalos sin salvar huecos. | Comprobar los límites en la TV. Si coincide con una pausa de la parte 69, manda la pausa. |
 | `streamed` con `break:inicio+duración` | El servidor marca la pausa | Debe saltarse. Si no, el inicio no cuadra con la línea de tiempo: comparar con el momento del anuncio |
 | `named=other` y una duración `other:` en `streamed` | El reproductor nombra el anuncio y el flujo lo describe | Debe saltarse si la pausa se vio empezar |
 | `named=none` o `video`, y las duraciones `other:` suman `extra` | Se reconoce por la suma | Debe saltarse si es un solo anuncio o la pausa abre el vídeo |
@@ -163,7 +164,7 @@ La vigilancia diaria cubre las reglas, no el formato del flujo. Estas fuentes se
 
 | Fuente | Último commit leído | Qué mirar |
 |---|---|---|
-| [googlevideo](https://github.com/LuanRT/googlevideo) | Versión 5.2.0 | `protos/video_streaming`: `format_initialization_metadata`, `media_header`, el número de las partes 20, 42 y 69, y si aparece una definición de la 70 o la 71 |
+| [googlevideo](https://github.com/LuanRT/googlevideo) | Versión 5.2.0 | `protos/video_streaming`: `format_initialization_metadata`, `media_header`, `src/utils/EmsgSegmentMetadata.ts`, el número de las partes 20, 21, 22, 42 y 69, y si aparece una definición de la 70 o la 71 |
 | [yt-dlp, rama de desarrollo](https://github.com/coletdjnz/yt-dlp-dev) | `886098f` | `sabr/processor.py`: cómo lee las marcas de pausa |
 | [omniplay](https://github.com/omniplay-player/omniplay) | `5834f3d` | `docs/qa` y `docs/youtube`: observaciones nuevas de anuncios cosidos |
 

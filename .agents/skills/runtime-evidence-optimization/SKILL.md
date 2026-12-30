@@ -19,3 +19,5 @@ For VireoPlayTV ARMv7, record APK version, active generation, master switch and 
 
 For joined ads, replay the same id after a seek with time reserved for another break. Check a fresh id, a refused seek, a rollback and a reused player separately. Verify the first settled time update before crediting a jump. Keep the distinction between rebinding the same break and opening another title.
 When testing an ad clock, include a player returning the entire video duration and a setter that silently ignores the seek. Check both statistics and the next ad selected.
+
+For EMSG, check both the simulated bridge and the native reader. The simulation must include the title record and merged interval. Verify merging with separate UMP fragments in the native path and keep a negative case with a gap between segments.

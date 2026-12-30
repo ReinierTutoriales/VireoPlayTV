@@ -27,6 +27,7 @@ export interface StreamedVideo {
 
 /** An ad break the server marked on the timeline, with all its ads. In seconds. */
 export interface MarkedBreak {
+  readonly emsg?: boolean;
   readonly start: number;
   readonly length: number;
 }
@@ -92,6 +93,18 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
     if (stream === '0' && (id === undefined || age > title.openMs || (id !== title.id && title.recent.includes(id)))) continue;
     if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length });
     else if (id !== undefined) videos.push({ id, length });
+  }
+  // A segment range is bound to both the header's title and the playback key.
+  // A cue can be shortened by STOP. Never extend it with a segment that overlaps it.
+  if (own.stream !== '0' && list.includes('!')) {
+    for (const [, id, ms, duration, age, stream] of list.matchAll(/(?:^|,)!([\w-]{1,64}):(\d{1,8}):(\d{1,8}):(\d{1,15}):([\da-f]{1,8})(?=,|$)/g)) {
+      if (id !== title.id || stream !== own.stream || Number(age) > title.openMs + STREAM_LEAD_MS) continue;
+      const start = Number(ms) / 1000;
+      const length = Number(duration) / 1000;
+      if (length > 0 && !breaks.some((cue) => !cue.emsg && start < cue.start + cue.length && cue.start < start + length)) {
+        breaks.push({ start, length, emsg: true });
+      }
+    }
   }
   return own.stream === '0' ? { videos, breaks, anonymous: true } : { videos, breaks };
 }

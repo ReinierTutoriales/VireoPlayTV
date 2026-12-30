@@ -16,9 +16,10 @@ A streaming response (`videoplayback?sabr=1`, `application/vnd.yt-ump`) is a seq
 |---|---|---|
 | 42, `FORMAT_INITIALIZATION_METADATA` | Video id (1), end in ms (3), end in ticks and timescale (9, 10), clip id (11) | **Used.** It comes before the first media of each video and track. The end of an ad is its whole length. |
 | 69, `CUEPOINT_LIST` | Ad cue points: event, identifier, start on the timeline, total length, playhead | **Used** (second round). It gives the whole break, so it serves when the ad has no description of its own. |
-| 20, `MEDIA_HEADER` | Video id, segment number, start, duration | Only the video id, to know which stream brought a title. The rest describes one segment, not the ad. |
+| 20, `MEDIA_HEADER` | Video id, segment number, start, duration | Identifies the title and supplies the clock for EMSG. |
+| 21 and 22, media and end | Header key followed by media, then the closing key | Inspect the prefix and commit only on a matching end. |
 | 57, `SABR_CONTEXT_UPDATE`, scope 4 | Opaque ad context, to be echoed by the client | Not touched. Dropping it can stop the stream. |
-| 70 and 71, stitched regions and segments | Unknown. No published definition | Not read. |
+| 70 and 71, stitched regions and segments | No verified TV timing contract | Not read. |
 
 googlevideo checks the video id of parts 20 and 42 and warns when it is not the requested one, which supports that media of another video can come in the same stream. Desktop filter lists show the timeline from the other side: the player keeps `ssap` ranges in which `video.duration` is the ads plus the video ([AdGuard, `specific.txt`](https://github.com/AdguardTeam/AdguardFilters/blob/master/BaseFilter/sections/specific.txt), read on 2026-12-30).
 
@@ -47,7 +48,7 @@ The first round covered the first case on one timeline and only part of the seco
 
 ## Decision
 
-1. **Read, never rewrite.** `stream_videos.rs` walks the part headers as the bytes go by, in pieces of any size. It keeps the id, clip and length of the last 32 videos described, and the start and length of the last 16 ad breaks marked as started or going on. A stop mark shortens its break to what it ran, by its own time or by its place on the timeline. Each entry keeps a key of its stream, made from the `id` of the address, because streams of two titles overlap and a mark does not name its video. A forecast, a slate or a mark without a unit of time is left out. Media is passed over by its declared length. A broken sequence ends the reading of that response; the page always gets its bytes.
+1. **Read, never rewrite.** `stream_videos.rs` walks the part headers as the bytes go by, in pieces of any size. It keeps the id, clip and length of the last 32 videos described, and the start and length of the last 16 ad breaks marked as started or going on. A stop mark shortens its break to what it ran, by its own time or by its place on the timeline. Each entry keeps a key of its stream, made from the `id` of the address, because streams of two titles overlap and a mark does not name its video. A forecast, a slate or a mark without a unit of time is left out. Beyond the bounded segment prefix, media is passed over by length. A broken sequence ends the reading of that response; the page always gets its bytes.
 2. **Only when it is needed.** Reading a large response means copying it through the loader. The signed rule `!vf-stream-videos read if ads.read-stream` turns it on, and the page asks for it in two cases. One is a player response that announces ads stitched by the server: the reading is on from that moment, before the first such ad plays, until a title answers without the announcement. The other is an ad that played inside a video without the player declaring it: a finite timeline with at least three extra seconds renews the 30-day window, so a TV that gets them does not learn it again. A protected title is never jumped, so the option is off while it is on screen. Small responses that the loader already holds are read at no extra cost.
 3. **The page decides.** The list travels with the counters (`streamVideos`), is read only while an ad plays inside the video, and is never stored or sent. The ad on screen is:
    - the break the server marked around the moment on screen, with all its ads. Its mark must be within 2.5 s of where the break was seen to begin, and not longer than the time the timeline has beyond the video. Of two around the same moment, the one that ends first counts; or
@@ -71,7 +72,7 @@ The player's own clock for ads (`getCurrentTime(2)`, `getDuration(2)` while `get
 - **Declaring to the server that ads are limited by the client.** It means rewriting each streaming request.
 - **Replacing page functions to read the `ssap` ranges.** [ADR 0005](0005-fluxshield-document-start-injection-and-prune-rules.md) forbids it.
 - **Reading every stream from the start.** It would copy all media on every TV for ads that may never come. The announcement in the player response tells when it is worth it.
-- **Reading the event messages inside the media.** They repeat what part 69 gives and would mean parsing the media itself.
+- **Scanning samples for text.** Only structured top-level EMSG before the first movie fragment or media data box is eligible.
 - **Reading the first 32 responses of each video at any size.** They would be copied on every TV, and the announcement does the same job at no cost.
 - **Placing breaks by `adPlacements`.** The filter removes that field from the player response, and it describes ads with their own source.
 - **Asking the server to skip segments** (`skip_sequence` of the request). It means rewriting each streaming request.
@@ -93,6 +94,12 @@ The player's own clock for ads (`getCurrentTime(2)`, `getDuration(2)` while `get
 
 Each one has a reading in [FLUXSHIELD.md, "Cómo leerlo en la TV"](../FLUXSHIELD.md#cómo-leerlo-en-la-tv), except the last, which needs a long 4K playback with the reading on.
 
+## Segment events when a cue is missing
+
+The [media header](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/media_header.proto) gives start and duration in milliseconds. [Event headers](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/src/utils/EmsgSegmentMetadata.ts) and [a web player using segment references](https://github.com/abilas-sivarajah/adblock-tube-gx-desktop/blob/ed55569f89705f34ae218c588a885ec3ca543123/src/renderer/player.js#L606-L636) inform this design. Our reader associates payloads by the one-byte media header id. It keeps up to four 4096-byte prefixes per response. A matching end and any declared size must agree. Initialization and partial segments are excluded.
+
+A distinct stitched video id identifies a candidate segment. An explicit finished flag or a declared ad duration shorter than that segment vetoes it. Only touching or overlapping intervals for the same playback key, title and stitched id merge. The last 16 ranges share the existing 4096-byte output budget after the older records. The page checks title, stream, age and cue overlap before applying the existing player, timing and protection checks. The TV timeline relationship remains a device hypothesis. Disable via the existing stream rule if that relationship fails.
+
 ## Clock selection and confirmation
 
 [The Cuepoint schema](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/cuepoint.proto) distinguishes START, CONTINUE and STOP from forecasts. A running offset must be in the half-open interval from zero to the duration. For STOP, keep the shortest positive bound from elapsed time, timeline position and the previous end. This is a conservative local decision when clocks disagree. [The part enumeration](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/ump_part_id.proto) names 70 and 71 without enough timing information for another jump path. [Web observation 13](https://github.com/omniplay-player/omniplay/blob/df455aba35e30af7238de299f2d41d6ec475fb0f/docs/qa/Y-ADS-OBS13.md) distinguishes a banner from an in-stream ad. A banner alone cannot place a break on the TV timeline.
@@ -113,7 +120,7 @@ In this order, and only with a TV reading in hand:
 
 | Piece | What it does here | Reaches the TV by |
 |---|---|---|
-| `stream_videos.rs` and four functions of `content_filter.h` | Reads parts 42 and 69 | APK |
+| `stream_videos.rs` and four functions of `content_filter.h` | Reads parts 20–22, 42 and 69 with `stream_videos/emsg.rs` | APK |
 | Patch 0001: `CreateStreamReader`, `ReadStream`, `streamVideos` in the counters | Hands the bytes to the reader without changing them | APK |
 | Patch 0004: `ads.read-stream` among the accepted options | Lets the page ask for the reading | APK |
 | Rule `!vf-stream-videos read if ads.read-stream` | Turns the reading on; removing it turns everything off without a new APK | Signed channel |

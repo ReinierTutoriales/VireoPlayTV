@@ -79,12 +79,24 @@ function streamBytes(entries) {
     part(21, Buffer.alloc(300_000, part(42, Buffer.from([10, 1, 65, 24, 1])))),
     part(22, Buffer.from([0])),
   ];
-  return Buffer.concat(entries.flatMap((entry) => (Array.isArray(entry) ? describe(entry) : [part(69, breakMark(entry))])));
+  const segment = ({ title, ad, at, seconds }) => {
+    const body = Buffer.concat([Buffer.alloc(4), Buffer.from('urn:test\0\0'), Buffer.from([0, 0, 3, 232]), Buffer.alloc(12),
+      Buffer.from(`Stitched-Video-Id: ${ad}\r\n\r\n`)]);
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(body.length + 8);
+    const data = Buffer.concat([size, Buffer.from('emsg'), body, Buffer.from([0, 0, 0, 8]), Buffer.from('moof')]);
+    return [
+      part(20, Buffer.from([8, 3, 18, title.length, ...Buffer.from(title), 88, ...varint(at * 1000), 96, ...varint(seconds * 1000), 112, ...varint(data.length)])),
+      part(21, Buffer.from([3, ...data])), part(22, Buffer.from([3])),
+    ];
+  };
+  return Buffer.concat(entries.flatMap((entry) => (Array.isArray(entry) ? describe(entry) : entry.ad ? segment(entry) : [part(69, breakMark(entry))])));
 }
 
-function streamVideos(entries) {
+function streamVideos(entries, simulated) {
   if (!entries) return undefined;
   if (!values['stream-reader']) {
+    if (simulated) return simulated;
     return entries.map((entry) => (Array.isArray(entry) ? `${entry[0]}:${entry[1] * 1000}:0:1`
       : `+${entry.at * 1000}:${entry.seconds * 1000}:0:1`)).join(',');
   }
@@ -193,7 +205,7 @@ async function play({ send, listeners }, scenario) {
     for (const [key, value] of Object.entries(scenario.storage ?? {})) {
       storage[key] = typeof value === 'function' ? value() : value;
     }
-    const before = `window.scenario = ${JSON.stringify({ ...scenario.page, streamVideos: streamVideos(scenario.stream) })};
+    const before = `window.scenario = ${JSON.stringify({ ...scenario.page, streamVideos: streamVideos(scenario.stream, scenario.simulatedStream) })};
       ${scenario.native ? NATIVE : ''}
       for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);`;
     await page('Page.enable');

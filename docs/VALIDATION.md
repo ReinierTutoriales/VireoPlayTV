@@ -2,6 +2,12 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## FluxShield segment events after f92f866
+
+[ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#segment-events-when-a-cue-is-missing) describes segment timing and limits. A synthetic 40-second title with 15 extra seconds used three adjacent five-second EMSG segments, without an ad description or cue. Chromium passed the break and resumed at the expected boundary. The simulated bridge and the native byte reader were checked separately. Rust cases cover interleaving, gaps, conflicting identifiers, incomplete segments and text in media data.
+
+Host checks passed with Node 24.22.3 and Rust 1.101.0. The full npm check passed 563 tests on rerun (375904-byte bundle). A first run missed the exclusive-access label in the unrelated SmartSkip test with a 5 ms wait. That test and module were unchanged. Release formatting, Clippy with warnings denied, 122 release tests, native module checks, Java logic, media host fallback and 10/10 embedded browser sessions passed. Physical Cobalt playback, real EMSG availability and 4K resource use remain unverified.
+
 ## FluxShield timing and retry checks after 2aae34d
 
 Two TypeScript cases failed before the fix when a player ignored a seek, with and without a main timeline returned for the ad clock. Two Rust tests exposed conflicting stop times and invalid running offsets. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#clock-selection-and-confirmation).
