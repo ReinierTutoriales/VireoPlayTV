@@ -124,6 +124,8 @@ const STITCHED_CONFIRM_SEC = 1;
 const STITCHED_DRIFT_SEC = 0.5;
 /** Shortest addition to the timeline taken for a joined ad; lengths are rounded to seconds. */
 export const MIN_JOINED_SEC = 3;
+/** How far before its target a jump can land, on an earlier frame the decoder can start from. */
+const MAX_SHORT_LANDING_SEC = 5;
 /** Longest step between two time updates that still shows where a break began. */
 const MAX_STEP_SEC = 1;
 
@@ -381,10 +383,16 @@ export class StitchedAdSkipper {
     const pending = this.pending;
     if (pending) {
       this.pending = null;
-      if (video.duration === pending.duration && video.currentTime >= pending.end - STITCHED_DRIFT_SEC &&
-          video.currentTime <= pending.end + MAX_STEP_SEC) {
+      const { currentTime: time, duration } = video;
+      const landed = duration === pending.duration && time <= pending.end + MAX_STEP_SEC &&
+        (time >= pending.end - STITCHED_DRIFT_SEC ||
+          (time > pending.from + MAX_STEP_SEC && time >= pending.end - MAX_SHORT_LANDING_SEC));
+      if (!pending.ad && duration !== pending.duration) {
+        // The ad had a source of its own and the player already left it.
         this.passed += 1;
-        this.landing = pending.end;
+      } else if (landed) {
+        this.passed += 1;
+        this.landing = Math.min(time, pending.end);
         if (pending.ad) this.acceptJoined(pending.ad, pending.end, pending.from);
       } else {
         this.missed += 1;

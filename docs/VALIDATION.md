@@ -2,6 +2,19 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## Review of the segment reader and confirmed jumps after 8523794
+
+The five commits from `2aae34d` to `8523794` were read whole. Four faults were shown with a test that failed first, then corrected:
+
+- **An ad still arriving.** Its interval covers only the segments received. After a first jump to that point the interval had grown, but its start no longer matched where the jump landed and the rest played. The same ad now goes on.
+- **The end of an ad inside a segment.** The interval ended with the segment, so the jump could take the first seconds of the video. When the event declares how long the ad lasts, the interval stops there.
+- **A jump that lands on an earlier frame.** It counted as refused, and the second ad of the break could play. Up to 5 s short of the target it is now a landing.
+- **An ad with its own source.** When the player changed the source at once, the pass was counted as unconfirmed. It counts as passed.
+
+**The copy claimed in `8523794`** is right for its case: 24 bytes instead of 4096 for a segment whose media starts after a 16-byte box. A 400 MB stream of 2 MB segments took 0.06 to 0.09 s more than an empty one on the host, nearly all of it reading the input. Only the prefix is spared; the loader still copies the media. TV not measured.
+
+**Checks.** 124 Rust tests, Clippy, 566 TypeScript tests, types, lint, docs, 66 whole Chromium sessions, ten embedded-ad sessions with the x86-64 and the emulated ARMv7 module. On `8523794` itself the loader, service, codec and Java host tests also passed; nothing they cover changed after it. **Not verified:** no Cobalt build, no TV, no real segment event. That the declared length is the whole ad is an assumption; it can only shorten a jump.
+
 ## FluxShield segment reader after 8ae65a5
 
 The [segment reader](FLUXSHIELD.md#mantenimiento-de-emsg) retained 24 prefix bytes for a synthetic 65536-byte segment with a 16-byte leading box and an 8-byte media header. The previous fixed prefix rule would copy 4096 bytes. Five chunk sizes preserved the full byte count. This measures copied prefix length only. TV memory use and CPU time remain unmeasured.

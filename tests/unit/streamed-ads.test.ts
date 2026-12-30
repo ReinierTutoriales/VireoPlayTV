@@ -109,6 +109,13 @@ describe('the videos a stream declares', () => {
       expect(at(110, null, 0, 15)).toBeUndefined();
     });
 
+    it('goes on with an ad whose segments kept arriving after the first jump', () => {
+      const grown = [{ start: 100, length: 25, emsg: true }];
+      expect(at(111, 110, 1, 45, grown)).toEqual(grown[0]);
+      // Of a break mark it says nothing new, and before any jump the start still has to match.
+      expect([at(111, 110, 1), at(111, 110, 0, 45, grown)]).toEqual([undefined, undefined]);
+    });
+
     it('takes the one that ends first when two are around this moment', () => {
       const both = [{ start: 95, length: 40 }, ...breaks];
       expect(at(110, null, 0, 45, both)).toEqual(first);

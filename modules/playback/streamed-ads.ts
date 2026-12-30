@@ -129,9 +129,10 @@ export function findStreamedAd(
 ): StreamedAd | undefined {
   let marked: MarkedBreak | undefined;
   for (const mark of breaks) {
-    const { start, length } = mark;
+    const { start, length, emsg } = mark;
     if (time >= start && time < start + length && length <= Math.min(MAX_AD_SEC, extra + TOTAL_MARGIN_SEC) &&
-        (seen === null || Math.abs(start - seen) <= MARK_MARGIN_SEC) &&
+        // Segments cover an ad only as far as they arrived, so after a jump the same ad can go on.
+        (seen === null || Math.abs(start - seen) <= MARK_MARGIN_SEC || (emsg && passed > 0 && start < seen)) &&
         (!marked || start + length < marked.start + marked.length)) marked = mark;
   }
   if (marked) return marked;

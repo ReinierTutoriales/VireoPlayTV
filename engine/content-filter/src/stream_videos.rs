@@ -777,6 +777,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn emsg_ends_where_the_ad_does_inside_its_last_segment() {
+        let log = VideoLog::default();
+        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+        let ad = "Stitched-Video-Id: other\r\nStitched-Video-Duration-Us: 8000000";
+        for start in [0, 5000] {
+            reader.read(&timed(1, start, ad).concat());
+        }
+        assert!(
+            log.describe().contains("!title:0:8000:"),
+            "{}",
+            log.describe()
+        );
+    }
+
+    #[test]
     fn emsg_ignores_ambiguous_unfinished_and_unrelated_data() {
         let log = VideoLog::default();
         let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();

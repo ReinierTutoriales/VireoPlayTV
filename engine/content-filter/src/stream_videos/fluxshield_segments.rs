@@ -122,7 +122,7 @@ impl SegmentReader {
         if stream == 0 || s.size.is_some_and(|size| size != s.received) {
             return None;
         }
-        let id = stitched_video_id(&s.prefix, s.received, s.end - s.start)?;
+        let (id, declared) = stitched_video_id(&s.prefix, s.received, s.end - s.start)?;
         if id == s.title {
             return None;
         }
@@ -136,14 +136,21 @@ impl SegmentReader {
             id,
             start: s.start,
             end: s.end,
+            declared,
             at: Instant::now(),
         });
         Some(())
     }
 }
 
-fn stitched_video_id(mut bytes: &[u8], mut remaining: u64, length_ms: u64) -> Option<String> {
+/// The ad a segment belongs to, and how long that ad lasts when an event tells.
+fn stitched_video_id(
+    mut bytes: &[u8],
+    mut remaining: u64,
+    length_ms: u64,
+) -> Option<(String, Option<u64>)> {
     let mut id = None;
+    let mut declared: Option<u64> = None;
     while !bytes.is_empty() {
         let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
         let kind = bytes.get(4..8)?;
@@ -151,7 +158,7 @@ fn stitched_video_id(mut bytes: &[u8], mut remaining: u64, length_ms: u64) -> Op
             return None;
         }
         if kind == b"mdat" || kind == b"moof" {
-            return id;
+            return id.map(|id| (id, declared));
         }
         if kind == b"emsg" {
             let body = bytes.get(8..size)?;
@@ -180,10 +187,12 @@ fn stitched_video_id(mut bytes: &[u8], mut remaining: u64, length_ms: u64) -> Op
                         }
                         id = Some(next);
                     }
-                    if let Some(value) = line.strip_prefix("Stitched-Video-Duration-Us:")
-                        && value.trim().parse::<u64>().ok()? < length_ms * 1000
-                    {
-                        return None;
+                    if let Some(value) = line.strip_prefix("Stitched-Video-Duration-Us:") {
+                        let lasts = value.trim().parse::<u64>().ok()? / 1000;
+                        if lasts < length_ms {
+                            return None;
+                        }
+                        declared = Some(declared.map_or(lasts, |known| known.min(lasts)));
                     }
                     if let Some(value) = line.strip_prefix("Is-Ad-Break-Finished:")
                         && !matches!(value.trim(), "0" | "false")
@@ -206,6 +215,8 @@ struct AdInterval {
     id: String,
     start: u64,
     end: u64,
+    /// How long the ad lasts by its own events. Its last segment can go on with the video.
+    declared: Option<u64>,
     at: Instant,
 }
 
@@ -224,6 +235,7 @@ impl AdIntervals {
             {
                 range.start = range.start.min(r.start);
                 range.end = range.end.max(r.end);
+                range.declared = range.declared.into_iter().chain(r.declared).min();
                 return false;
             }
             true
@@ -242,7 +254,7 @@ impl AdIntervals {
                 "!{}:{}:{}:{}:{:x},",
                 r.title,
                 r.start,
-                r.end - r.start,
+                (r.end - r.start).min(r.declared.unwrap_or(u64::MAX)),
                 r.at.elapsed().as_millis(),
                 r.stream
             );

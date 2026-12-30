@@ -488,6 +488,29 @@ describe('ads that only the stream declares', () => {
     expect(h.jumps).toEqual([[106, 135]]);
   });
 
+  it('passes over the next ad when the first position after the jump is an earlier frame', () => {
+    const h = session(0, [15, 6]);
+    while (h.jumps.length === 0) h.play(0.25);
+    h.video.currentTime = 13.5;
+    h.play(12);
+    expect(h.jumps.map(([, to]) => to)).toEqual([15, 21]);
+    expect(h.skipper.jumpStats).toEqual({ attempts: 2, confirmed: 2, unconfirmed: 0, returns: 0 });
+  });
+
+  it('counts an ad with its own source as passed when the player changes the source at once', () => {
+    const root = new FakeRoot();
+    root.classes.add('ad-showing');
+    const video = { duration: 30, currentTime: 2, seeking: false, mediaKeys: null, closest: () => root };
+    const skipper = new StitchedAdSkipper({ isEnabled: () => false, isCounting: () => true, contentLength: () => 600, holdSpeed: () => undefined });
+    skipper.syncVideo(video as unknown as HTMLVideoElement);
+    skipper.onTimeUpdate();
+    expect(video.currentTime).toBe(30);
+    root.classes.delete('ad-showing');
+    Object.assign(video, { duration: 600, currentTime: 0.2 });
+    skipper.onTimeUpdate();
+    expect(skipper.adsPassed).toBe(1);
+  });
+
   it('passes over the next ad when the jump lands well before its target', () => {
     const h = session(0, [15, 6]);
     h.play(2);
