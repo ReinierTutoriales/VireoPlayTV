@@ -1,15 +1,17 @@
 export interface UpstreamSource { id: string; url: string }
 export interface ClassifiedRule { kind: 'network' | 'cosmetic' | 'scriptlet'; rule: string; keys: string[]; endpoints: string[] }
-export interface Extraction { rules: Record<string, string>; keys: string[]; endpoints: string[]; scriptlets: number }
+export interface Extraction { rules: Record<string, string>; keys: string[]; endpoints: string[]; scriptletDigests: Record<string, string>; scriptlets: number }
 export interface RuleDecision { source: string; decision: string; as?: string; note?: string }
 export interface UpstreamLock {
   schema: number;
   reviewed: string;
   rules: Record<string, RuleDecision>;
   pruneKeys: Record<string, { decision: string; note?: string }>;
+  scriptletDigests: Record<string, string>;
   scriptletEndpoints: string[];
 }
 export interface UpstreamDiff {
+  scriptsChanged: string[];
   rulesAdded: string[]; rulesRemoved: string[]; keysAdded: string[];
   keysRemoved: string[]; endpointsAdded: string[]; endpointsRemoved: string[];
 }

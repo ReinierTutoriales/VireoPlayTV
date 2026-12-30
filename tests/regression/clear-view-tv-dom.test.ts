@@ -834,3 +834,13 @@ describe('channel playback order', () => {
     expect(open).not.toHaveBeenCalled();
   });
 });
+
+it('recognizes Shorts links without trusting external hosts or partial video IDs', () => {
+  const id = (href: string) => extractVideoIdFromElement(
+    new MiniElement('a', new Map([['href', href]])) as unknown as Element);
+  expect(CLEAR_VIEW_CARD_SELECTOR).toContain('/shorts/');
+  expect(id('/shorts/abcdefghijk')).toBe('abcdefghijk');
+  expect(id('https://www.youtube.com/shorts/abcdefghijk?feature=share')).toBe('abcdefghijk');
+  expect(id('/shorts/abcdefghijkl')).toBeNull();
+  expect(id('https://example.org/shorts/abcdefghijk')).toBeNull();
+});

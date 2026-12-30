@@ -246,7 +246,11 @@ export function availableAudioFormats(streams: unknown): string[] {
  * without it. Null when nothing identifies one label.
  */
 export function playingAudioFormat(streams: unknown, statsCodecs: unknown, trackId?: string | null): string | null {
-  const matches = activeFormats(streams, statsCodecs, false, trackId);
+  return sharedAudioLabel(activeAudioFormats(streams, statsCodecs, trackId));
+}
+
+function sharedAudioLabel(matches: Record<string, unknown>[]): string | null {
+  if (matches.length < 2) return audioFormatLabel(matches[0]);
   for (const drc of [true, false]) {
     const labels = new Set(matches.map((format) => audioFormatLabel(format, drc)));
     const [only] = labels;
@@ -255,22 +259,15 @@ export function playingAudioFormat(streams: unknown, statsCodecs: unknown, track
   return null;
 }
 
-function activeFormats(streams: unknown, codecs: unknown, video: boolean,
-  trackId?: string | null): Record<string, unknown>[] {
+function activeAudioFormats(streams: unknown, codecs: unknown, trackId?: string | null): Record<string, unknown>[] {
   if (typeof codecs !== 'string' || codecs.length > 200) return [];
-  const id = (video ? /^\s*[\w.-]+\s*\((\d{1,4})\)/ : /\/\s*[\w.-]+\s*\((\d{1,4})\)/).exec(codecs)?.[1];
+  const id = /\/\s*[\w.-]+\s*\((\d{1,4})\)/.exec(codecs)?.[1];
   if (!id) return [];
   const matches = adaptiveFormats(streams).filter((f): f is Record<string, unknown> =>
-    isRecord(f) && String(f['itag']) === id);
-  if (matches.length < 2 || !trackId) return matches;
-  const track = matches.filter((f) => isRecord(f['audioTrack']) && f['audioTrack']['id'] === trackId);
-  return track.length > 0 ? track : matches;
-}
-
-function activeFormat(streams: unknown, codecs: unknown, video: boolean,
-  trackId?: string | null): Record<string, unknown> | null {
-  const matches = activeFormats(streams, codecs, video, trackId);
-  return matches.length === 1 ? matches[0] ?? null : null; // Still shared: no single format.
+    isRecord(f) && String(f['itag']) === id && typeof f['mimeType'] === 'string' && f['mimeType'].startsWith('audio/'));
+  // Stats can lag a track change. Only fall back to the itag alone on untagged streams.
+  if (!trackId || !matches.some((f) => isRecord(f['audioTrack']) && f['audioTrack']['id'])) return matches;
+  return matches.filter((f) => isRecord(f['audioTrack']) && f['audioTrack']['id'] === trackId);
 }
 
 const TRANSFER = new Map([[3, 'SDR'], [6, 'HDR PQ'], [7, 'HDR HLG']]);
@@ -290,6 +287,13 @@ function bufferedAhead({ buffered, currentTime }: Partial<Pick<HTMLVideoElement,
   return '0 s';
 }
 
+/** The level the service declares for a video format, or undefined. A cropped picture keeps the level of its full frame. */
+function declaredLevel(format: Record<string, unknown>): number | undefined {
+  const { qualityLabel, quality } = format;
+  const label = typeof qualityLabel === 'string' ? /^(\d{3,4})p/.exec(qualityLabel)?.[1] : undefined;
+  return label ? Number(label) : VIDEO_LEVELS.find(([, , level]) => level === quality)?.[0];
+}
+
 /** A point-in-time read. An offered format or a saved preference never establishes output. */
 export function playbackReport(
   video: Pick<HTMLVideoElement, 'videoWidth' | 'videoHeight'> & Partial<Pick<HTMLVideoElement, 'buffered' | 'currentTime' | 'getVideoPlaybackQuality'>>,
@@ -301,34 +305,45 @@ export function playbackReport(
   const size = width && height ? `${width}×${height}` : '—';
   const transfer = TRANSFER.get(bounded(out['transfer'], 32)) ?? '—';
   const decoder = width && height && out['width'] === width && out['height'] === height ? `${size} · ${transfer}` : '—';
-  const f = activeFormat(streams, codecs, true);
-  const a = activeFormat(streams, codecs, false, trackId);
+  const videoItag = typeof codecs === 'string' && codecs.length <= 200
+    ? /^\s*[\w.-]+\s*\((\d{1,4})\)/.exec(codecs)?.[1] : undefined;
+  const levels = new Map<string, number>();
+  let f: Record<string, unknown> | null | undefined;
+  for (const format of adaptiveFormats(streams)) {
+    if (!isRecord(format) || typeof format['mimeType'] !== 'string' || !format['mimeType'].startsWith('video/')) continue;
+    const h = bounded(format['height'], 16384);
+    const w = bounded(format['width'], 16384);
+    const lines = Math.min(h, w || h);
+    const level = declaredLevel(format);
+    // Without a declared level, only a standard size is named as one; any other keeps its dimensions.
+    if (level) levels.set(`${level}p`, level);
+    else if (h) levels.set(!w || VIDEO_LEVELS.some(([height]) => height === lines) ? `${lines}p` : `${w}×${h}`, lines);
+    if (videoItag && String(format['itag']) === videoItag) f = f === undefined ? format : null;
+  }
+  const audio = activeAudioFormats(streams, codecs, trackId);
+  const a = audio.length === 1 ? audio[0] : undefined;
   const mime = f?.['mimeType'];
   const codec = typeof mime === 'string' && mime.startsWith('video/') ?
     /codecs="(vp09|vp9|av01|avc1|hvc1|hev1)(?:[."])/.exec(mime.slice(0, 100))?.[1] : undefined;
   const fps = bounded(f?.['fps'], 240);
-  const details = f && f['width'] === width && f['height'] === height && codec
+  const playing = f && f['width'] === width && f['height'] === height ? f : undefined;
+  const level = playing && declaredLevel(playing);
+  const details = playing && codec
     ? [codec, fps ? `${fps} fps` : ''].filter(Boolean).join(' ') : '';
-  const levels = new Set<number>();
-  for (const format of adaptiveFormats(streams)) {
-    if (!isRecord(format) || typeof format['mimeType'] !== 'string' || !format['mimeType'].startsWith('video/')) continue;
-    const height = bounded(format['height'], 16384);
-    if (height) levels.add(height);
-  }
   const rate = bounded(a?.['bitrate'], 10000000);
-  const track = a ? audioFormatLabel(a) : playingAudioFormat(streams, codecs, trackId);
+  const track = sharedAudioLabel(audio);
   const channels = bounded(out['channels'], 32);
   const kbps = Number(/^\s*(\d{1,8})(?:\.\d+)?\s*(?:kbps)?\s*$/i.exec(String(bandwidth ?? ''))?.[1] ?? NaN);
   const frames = video.getVideoPlaybackQuality?.();
   const hz = bounded(out['rate'], 768000);
   return {
-    video: [size, details].filter(Boolean).join(' '),
+    video: [level ? `${level}p ·` : '', size, details].filter(Boolean).join(' '),
     decoder,
     speed: kbps > 0 ? `${(kbps / 1000).toFixed(1)} Mb/s` : '—',
     buffer: bufferedAhead(video),
     dropped: frames && frames.totalVideoFrames > 0 ? `${frames.droppedVideoFrames}/${frames.totalVideoFrames}` : '—',
     display: lines ? `${lines}p` : '—',
-    offered: [...levels].sort((a, b) => b - a).slice(0, 12).map((n) => `${n}p`).join(', ') || '—',
+    offered: [...levels].sort(([, a], [, b]) => b - a).slice(0, 12).map(([name]) => name).join(', ') || '—',
     audio: track && rate ? `${track} · ${Math.round(rate / 1000)} kb/s` : track ?? '—',
     output: [ENCODING.get(bounded(out['encoding'], 64)), channels ? `${channels} ch` : '',
       hz ? `${hz} Hz` : '', ROUTE.get(bounded(out['route'], 64))].filter(Boolean).join(' ') || '—',
@@ -1764,6 +1779,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
         const player = findPlayer(video, 'seekTo');
         if (player?.seekTo) player.seekTo(0, true);
         else video.currentTime = 0;
+        runtime.smartSkip.restart();
         void video.play()?.catch(() => undefined);
         return;
       }

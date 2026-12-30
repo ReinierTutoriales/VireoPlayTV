@@ -92,6 +92,31 @@ describe('original audio in the runtime', () => {
     }) as unknown as HTMLVideoElement;
   }
 
+  it('waits for late formats without replacing a manual selection or repeating a switch', async () => {
+    const runtime = new VireoPlayRuntime();
+    await runtime.start();
+    try {
+      const formats = [{ audioTrack: { id: 'fr.2' }, xtags: btoa('\n\x11\n\x05acont\x12\x08original') }];
+      const api = playerApi(DUBBED, [DUBBED, OTHER_LANGUAGE]);
+      runtime.player.bind(boundVideo(api), { videoId: 'first' });
+      expect(runtime.applyOriginalAudio([])).toBe('pending');
+      expect(runtime.applyOriginalAudio([])).toBe('pending');
+      expect(api.setAudioTrack).not.toHaveBeenCalled();
+      expect(runtime.applyOriginalAudio(formats)).toBe('switched');
+      expect(runtime.applyOriginalAudio(formats)).toBeNull();
+      expect(api.setAudioTrack).toHaveBeenCalledExactlyOnceWith(OTHER_LANGUAGE);
+
+      const next = playerApi(DUBBED, [DUBBED, OTHER_LANGUAGE]);
+      runtime.player.bind(boundVideo(next), { videoId: 'second' });
+      expect(runtime.applyOriginalAudio([])).toBe('pending');
+      next.getAudioTrack.mockReturnValue(track('de.7', false, true));
+      expect(runtime.applyOriginalAudio(formats)).toBeNull();
+      expect(next.setAudioTrack).not.toHaveBeenCalled();
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('keeps the current track and applies a saved language once on the next title', async () => {
     const runtime = new VireoPlayRuntime();
     await runtime.start();
@@ -173,4 +198,101 @@ it('respects explicit alternate roles during automatic language selection', () =
     expect(selectOriginalAudio(manual, 'en', true, formats)).toBe('original');
     expect(manual.setAudioTrack).not.toHaveBeenCalled();
   }
+});
+
+describe('original audio by what the service declares', () => {
+  const entry = (key: string, value: string) => {
+    const body = `\n${String.fromCharCode(key.length)}${key}\x12${String.fromCharCode(value.length)}${value}`;
+    return `\n${String.fromCharCode(body.length)}${body}`;
+  };
+  const xtags = (content: string) => encodeURIComponent(btoa(entry('lang', 'en') + entry('acont', content)));
+  const format = (t: PlayerAudioTrack, content?: string) =>
+    ({ audioTrack: { id: t.getId() }, ...(content ? { xtags: xtags(content) } : {}) });
+  const plain = track('en.4', false, false);
+  const human = track('fr.2', false, false);
+
+  it('prefers the declared original over the default track', () => {
+    const wrongDefault = track('fr.2', true, false);
+    const api = playerApi(DUBBED, [DUBBED, wrongDefault, plain]);
+    expect(selectOriginalAudio(api, 'auto', true, [format(wrongDefault), format(plain, 'original')])).toBe('switched');
+    expect(api.setAudioTrack).toHaveBeenCalledExactlyOnceWith(plain);
+  });
+
+  it('keeps the chosen language ahead of the original', () => {
+    const api = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(api, 'fr', true, [format(plain, 'original'), format(human, 'dubbed')])).toBe('switched');
+    expect(api.setAudioTrack).toHaveBeenCalledExactlyOnceWith(human);
+  });
+
+  it('never takes a human dub, a description or a commentary for the original', () => {
+    for (const content of ['dubbed', 'descriptive', 'secondary']) {
+      for (const isDefault of [true, false]) {
+        const other = track('fr.2', isDefault, false);
+        const api = playerApi(DUBBED, [DUBBED, other]);
+        expect(selectOriginalAudio(api, 'auto', true, [format(other, content)])).toBe('unavailable');
+        expect(api.setAudioTrack).not.toHaveBeenCalled();
+        const both = playerApi(DUBBED, [DUBBED, other, plain]);
+        expect(selectOriginalAudio(both, 'auto', true, [format(other, content), format(plain)])).toBe('alternative');
+        expect(both.setAudioTrack).toHaveBeenCalledExactlyOnceWith(plain);
+      }
+    }
+  });
+
+  it('keeps the current track when two could be the original, or the only one is unknown', () => {
+    const waiting = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(waiting, 'auto', true, [])).toBe('pending');
+    expect(waiting.setAudioTrack).not.toHaveBeenCalled();
+    for (const formats of [[format(plain)], [format(plain), format(human)],
+      [format(plain, 'original'), format(human, 'original')]]) {
+      const api = playerApi(DUBBED, [DUBBED, plain, human]);
+      expect(selectOriginalAudio(api, 'auto', true, formats)).toBe('unavailable');
+      expect(api.setAudioTrack).not.toHaveBeenCalled();
+    }
+    expect(selectOriginalAudio(playerApi(DUBBED, [DUBBED, plain]))).toBe('unavailable');
+  });
+
+  it('keeps playback unchanged on truncated, malformed or conflicting declarations', () => {
+    const conflict = playerApi(DUBBED, [DUBBED, plain]);
+    expect(selectOriginalAudio(conflict, 'auto', true, [format(plain, 'original'), format(plain, 'dubbed')]))
+      .toBe('unavailable');
+    expect(conflict.setAudioTrack).not.toHaveBeenCalled();
+    const original = entry('acont', 'original');
+    for (const bad of ['%', '***', btoa('\n\x7f\n\x05acont'), btoa('\n\x0f\n\x05acont\x12\x02dubbed'), 7,
+      btoa(original + '!'), btoa(original + entry('acont', 'dubbed')), btoa(original + '\n\x01!')]) {
+      const api = playerApi(DUBBED, [DUBBED, plain]);
+      expect(selectOriginalAudio(api, 'auto', true, [{ ...format(plain), xtags: bad }])).toBe('unavailable');
+      expect(api.setAudioTrack).not.toHaveBeenCalled();
+    }
+    const api = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(api, 'auto', true, [{ ...format(plain), xtags: btoa(original + '!') },
+      format(human)])).toBe('unavailable');
+    expect(api.setAudioTrack).not.toHaveBeenCalled();
+  });
+
+  it('still selects the chosen language when another track has unreadable metadata', () => {
+    const unreadable = { ...format(plain), xtags: '***' };
+    const api = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(api, 'fr', true, [unreadable, format(human)])).toBe('switched');
+    expect(api.setAudioTrack).toHaveBeenCalledExactlyOnceWith(human);
+    // Its own metadata still has to be readable: it could be a description or a commentary.
+    const doubtful = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(doubtful, 'en', true, [unreadable, format(human)])).toBe('unavailable');
+    expect(doubtful.setAudioTrack).not.toHaveBeenCalled();
+  });
+
+  it('says that the only track left is not a dub, without calling it the original', async () => {
+    const runtime = new VireoPlayRuntime();
+    await runtime.start();
+    try {
+      const toast = vi.spyOn(runtime.ui, 'showActionToast');
+      const player = Object.assign({ parentElement: null }, playerApi(DUBBED, [DUBBED, plain]));
+      runtime.player.bind(Object.assign(new EventTarget(), { parentElement: player, duration: 9, currentTime: 0,
+        playbackRate: 1, defaultPlaybackRate: 1, readyState: 4, seeking: false, paused: false, ended: false, error: null,
+      }) as unknown as HTMLVideoElement, { videoId: 'only' });
+      expect(runtime.applyOriginalAudio([format(plain)])).toBe('alternative');
+      expect(toast).toHaveBeenCalledExactlyOnceWith(runtime.ui.text('toast.undubbedAudio'));
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

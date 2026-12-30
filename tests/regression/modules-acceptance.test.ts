@@ -358,6 +358,14 @@ describe('SmartSkipModule acceptance', () => {
     });
     expect(seeks).toHaveLength(2);
 
+    // Played again after its end, the undone part stays and there is no older skip to undo.
+    const { sessionId } = snapshot;
+    playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: 100 });
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 0 });
+    playback.updateSession({ sessionId, currentTimeSec: 10.1 });
+    expect(seeks).toHaveLength(2);
+    expect(skip.canUndoSkip()).toBe(false);
+
     skip.dispose();
     expect(scheduler.activeTimerCount()).toBe(0);
   });
@@ -385,12 +393,21 @@ describe('SmartSkipModule acceptance', () => {
       100,
     );
 
+    const mixed = normalizeSegmentsByPolicy([
+      { uuid: 'a1', category: 'intro', startSec: 0, endSec: 12 },
+      { uuid: 'm1', category: 'selfpromo', startSec: 5, endSec: 8 },
+      { uuid: 'a2', category: 'sponsor', startSec: 10, endSec: 20 },
+      { uuid: 'a3', category: 'intro', startSec: 21, endSec: 30 },
+    ], policies, 100);
+    expect(mixed.map(({ policy, startSec, endSec }) => [policy, startSec, endSec])).toEqual([
+      ['auto', 0, 20], ['manual', 5, 8], ['auto', 21, 30],
+    ]);
     expect(normalized).toHaveLength(2);
     expect(normalized[0]).toMatchObject({ policy: 'auto', startSec: 0, endSec: 20 });
     expect(normalized[1]).toMatchObject({ policy: 'manual', startSec: 18, endSec: 30 });
   });
 
-  it('emits manual prompt for manual-policy categories without auto-seeking', async () => {
+  it.each(['event', 'before-event', 'inside'])('checks a manual prompt against the current position (%s)', async (mode) => {
     const config = new ConfigurationStore();
     await config.load();
     await config.update((s) => ({
@@ -404,8 +421,11 @@ describe('SmartSkipModule acceptance', () => {
     const prompted = Promise.withResolvers<undefined>();
     const videoId = 'manualVideo01';
 
+    let dismissed = 0;
     const skip = new SmartSkipModule({
       config,
+      onManualDismiss: () => { dismissed += 1; },
+      ...(mode === 'before-event' ? { readMediaTime: () => 0 } : {}),
       playback,
       fetchFn: async () =>
         new Response(
@@ -413,7 +433,7 @@ describe('SmartSkipModule acceptance', () => {
             {
               videoID: videoId,
               segments: [
-                { UUID: 'intro-1', category: 'intro', actionType: 'skip', segment: [0, 8] },
+                { UUID: 'intro-1', category: 'intro', actionType: 'skip', segment: [0.1, 8] },
               ],
             },
           ]),
@@ -440,6 +460,19 @@ describe('SmartSkipModule acceptance', () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]?.segment.category).toBe('intro');
 
+    if (mode !== 'inside') {
+      const stale = prompts[0];
+      if (!stale) throw new Error('missing prompt');
+      if (mode === 'event') {
+        playback.updateSession({ sessionId: snapshot.sessionId, currentTimeSec: 0 });
+        expect(dismissed).toBe(1);
+      }
+      expect(skip.acceptManualSkip(stale)).toBe(false);
+      expect(seeks).toEqual([]);
+      expect(dismissed).toBe(1);
+      return;
+    }
+
     // Accepting the prompt skips with an undo record, like an automatic skip.
     const prompt = prompts[0];
     if (!prompt) throw new Error('missing prompt');
@@ -459,6 +492,94 @@ describe('SmartSkipModule acceptance', () => {
     playback.startSession({ videoId: 'manualVideo02', durationSec: 90 });
     expect(skip.acceptManualSkip(prompt)).toBe(false);
     expect(seeks).toEqual([8, 0.2]);
+  });
+
+  it('skips a part again when the same video plays from its end back to the start', async () => {
+    const config = new ConfigurationStore();
+    await config.update((settings) => ({ ...settings, smartSkip: { ...settings.smartSkip, enabled: true } }));
+    const playback = new PlaybackStateMachine();
+    const onSeekTo = vi.fn();
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify([{ videoID: 'replayed_video', segments: [
+      { UUID: 'part', category: 'sponsor', actionType: 'skip', segment: [10, 25] },
+    ] }])));
+    const skip = new SmartSkipModule({ config, playback, fetchFn, onSeekTo });
+    skip.enable();
+    const { sessionId } = playback.startSession({ videoId: 'replayed_video', durationSec: 120 }).snapshot;
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 11 });
+    await vi.waitFor(() => expect(onSeekTo).toHaveBeenCalledTimes(1));
+
+    // Going back into the part, or back from the end, is the viewer's choice to see it.
+    playback.updateSession({ sessionId, currentTimeSec: 12 });
+    playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: 120 });
+    playback.updateSession({ sessionId, phase: 'seeking', currentTimeSec: 12 });
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 12 });
+    expect(onSeekTo).toHaveBeenCalledTimes(1);
+
+    playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: 120 });
+    playback.updateSession({ sessionId, phase: 'seeking', currentTimeSec: 0 });
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 11 });
+    expect(onSeekTo).toHaveBeenCalledTimes(2);
+    skip.dispose();
+  });
+
+  it('keeps a manual prompt while its position is unchanged and offers the part again after a rewind', async () => {
+    const config = new ConfigurationStore();
+    await config.load();
+    await config.update((s) => ({ ...s, smartSkip: { ...s.smartSkip, enabled: true } }));
+    const playback = new PlaybackStateMachine();
+    const scheduler = new FakeManualScheduler();
+    const prompts: ManualSkipPrompt[] = [];
+    const seeks: number[] = [];
+    let dismissed = 0;
+    let mediaTime = 9.8;
+    const videoId = 'manualVideo03';
+    const skip = new SmartSkipModule({
+      config, playback, scheduler,
+      readMediaTime: () => mediaTime,
+      fetchFn: async () => new Response(JSON.stringify([{ videoID: videoId, segments: [
+        { UUID: 'intro-3', category: 'intro', actionType: 'skip', segment: [10, 18] },
+      ] }]), { status: 200 }),
+      onSeekTo: (t) => seeks.push(t),
+      onManualPrompt: (p) => prompts.push(p),
+      onManualDismiss: () => { dismissed += 1; },
+    });
+    skip.enable();
+    const { sessionId } = playback.startSession({ videoId, durationSec: 90 }).snapshot;
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 9.8 });
+    await vi.waitFor(() => expect(scheduler.activeTimerCount()).toBe(1));
+
+    // The timer sees the video inside the part before the session does. Late channel data or a new
+    // speed reports no position and must not take the prompt away.
+    mediaTime = 10.01;
+    scheduler.advanceBy(250);
+    expect(prompts).toHaveLength(1);
+    playback.updateSession({ sessionId, channelId: 'UC1234567890123456789012' });
+    playback.updateSession({ sessionId, playbackRate: 1.5 });
+    expect(dismissed).toBe(0);
+
+    // A rewind takes it away, and the part is offered again when playback returns to it.
+    playback.updateSession({ sessionId, currentTimeSec: 10.2 });
+    playback.updateSession({ sessionId, currentTimeSec: 4 });
+    expect(dismissed).toBe(1);
+    playback.updateSession({ sessionId, currentTimeSec: 10.1 });
+    expect(prompts).toHaveLength(2);
+
+    // The same when the button is pressed before the rewind is reported.
+    mediaTime = 5;
+    expect(skip.acceptManualSkip(prompts[1] as ManualSkipPrompt)).toBe(false);
+    expect(seeks).toEqual([]);
+    playback.updateSession({ sessionId, currentTimeSec: 5 });
+    mediaTime = 10.3;
+    playback.updateSession({ sessionId, currentTimeSec: 10.3 });
+    expect(prompts).toHaveLength(3);
+    expect(skip.acceptManualSkip(prompts[2] as ManualSkipPrompt)).toBe(true);
+    expect(seeks).toEqual([18]);
+
+    // An undone skip is the viewer's answer: it is not offered again.
+    expect(skip.undoLastSkip()).toBe(true);
+    playback.updateSession({ sessionId, currentTimeSec: 4 });
+    playback.updateSession({ sessionId, currentTimeSec: 11 });
+    expect(prompts).toHaveLength(3);
   });
 
   it('names a video that is promotion from start to end, once, by the choice for its kind', async () => {

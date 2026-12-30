@@ -48,6 +48,10 @@ Support SbMediaCanPlayMimeAndKeySystem(const char* mime, const char* key) {
 struct GURL {
   std::string value;
   bool is_valid() const { return !value.empty(); }
+  std::string_view path_piece() const {
+    const auto path = std::string_view(value).substr(value.find('/', value.find("://") + 3));
+    return path.substr(0, path.find_first_of("?#"));
+  }
   const std::string& spec() const { return value; }
 };
 template<typename T> using scoped_refptr = T*;
@@ -61,6 +65,7 @@ size_t vireoplay_response_max_bytes() { return 8u * 1024 * 1024; }
 bool vireoplay_content_filter_response_applies(void*, const char*, const char*) {
   return rule;
 }
+enum class ContentEngineCounter { kBrowseBeforeRules };
 struct ContentEngineService {
   RefCountedFilterHandle filter;
   RefCountedFilterHandle* active_handle_ = &filter;
@@ -69,7 +74,9 @@ struct ContentEngineService {
   std::atomic<bool> enabled_{false};
   bool IsSettingsEntryRequest(const GURL& url) const { return url.spec() == "settings"; }
   size_t JsonBufferLimit(const GURL&) const;
-  bool PruneRulesApply(const GURL&) const;
+  bool PruneRulesApply(const GURL&, bool) const;
+  // Rules are always active here; test-content-engine-service.py covers the time before them.
+  void Count(ContentEngineCounter) const { assert(false); }
   std::atomic<uint8_t> video_codec_{0}, audio_preference_{0};
   void SetAudioPreference(const std::string&);
   void SetVideoCodecPreference(const std::string&);

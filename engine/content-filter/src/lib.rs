@@ -2548,6 +2548,30 @@ mod tests {
     }
 
     #[test]
+    fn home_refresh_removes_only_the_ad_and_keeps_pagination() {
+        let handle = default_handle();
+        let browse = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false";
+        for template in [
+            r#"{"continuationContents":{"horizontalListContinuation":{"items":ITEMS}}}"#,
+            r#"{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":ITEMS}}]}"#,
+            r#"{"onResponseReceivedActions":[{"reloadContinuationItemsCommand":{"continuationItems":ITEMS}}]}"#,
+            r#"{"contents":{"sectionListRenderer":{"contents":[{"shelfRenderer":{}},{"shelfRenderer":{"content":{"horizontalListRenderer":{"items":ITEMS}}}}]}}}"#,
+        ] {
+            let kept =
+                r#"{"tileRenderer":{"id":"ok"}},{"continuationItemRenderer":{"token":"keep"}}"#;
+            let body = template.replace("ITEMS", &format!(r#"[{{"adSlotRenderer":{{}}}},{kept}]"#));
+            let (status, out) = prune(handle, browse, "", body.as_bytes());
+            assert_eq!(status, VireoplayResponseStatus::Pruned);
+            assert_eq!(
+                out,
+                template.replace("ITEMS", &format!("[{kept}]")).as_bytes()
+            );
+        }
+        // SAFETY: This is the only owner.
+        unsafe { vireoplay_content_filter_destroy(handle) };
+    }
+
+    #[test]
     fn packaged_prune_rules_cover_shorts_ads_and_user_options() {
         let handle = default_handle();
         let reel = "https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence";

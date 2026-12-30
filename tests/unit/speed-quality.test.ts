@@ -35,3 +35,14 @@ describe('speedCeiling', () => {
     expect(speedCeiling([null, { quality: 'hd2160' }], 2, 'hd2160', supports)).toBeUndefined();
   });
 });
+
+it('checks identical decoder queries only once per decision, including negative answers', () => {
+  const queries: string[] = [];
+  const variants = [formats[0], formats[0], formats[1], formats[1]];
+  expect(speedCeiling(variants, 2, undefined, (type) => {
+    queries.push(type);
+    return supports(type);
+  })).toBe('hd1440');
+  expect(queries).toHaveLength(4);
+  expect(speedCeiling(variants, 2, undefined, () => true)).toBeUndefined();
+});

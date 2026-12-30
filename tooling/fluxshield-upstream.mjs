@@ -8,6 +8,7 @@
 //
 // Upstream text is data: it is parsed with string operations only and never executed. Report
 // lines are indented so no upstream text can start a GitHub Actions workflow command.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
@@ -133,6 +134,8 @@ export function extract(sources) {
   const rules = {};
   const keys = new Set();
   const endpoints = new Set();
+  // Hash the ordered text per source and client. Keep parameters and code out of the lock and CI.
+  const groups = new Map();
   let scriptlets = 0;
   for (const { id, text } of sources) {
     for (const line of text.split('\n')) {
@@ -140,20 +143,33 @@ export function extract(sources) {
       if (!entry) continue;
       for (const k of entry.keys) keys.add(k);
       for (const e of entry.endpoints) endpoints.add(e);
-      if (entry.kind === 'scriptlet') scriptlets += 1;
-      else rules[entry.rule] ??= id;
+      if (entry.kind !== 'scriptlet') {
+        rules[entry.rule] ??= id;
+        continue;
+      }
+      scriptlets += 1;
+      const client = /TVHTML5|tv\.youtube\.com|youtube\.com\/tv/i.test(entry.rule) ? 'TVHTML5'
+        : /MWEB|m\.youtube\.com/i.test(entry.rule) ? 'mobile' : 'other';
+      const group = `${id} [${client}]`;
+      if (!groups.has(group)) groups.set(group, createHash('sha256'));
+      groups.get(group).update(entry.rule).update('\n');
     }
   }
-  return { rules, keys: [...keys].sort(), endpoints: [...endpoints].sort(), scriptlets };
+  const scriptletDigests = Object.fromEntries(
+    [...groups].map(([key, hash]) => [key, hash.digest('hex')]),
+  );
+  return { scriptletDigests, rules, keys: [...keys].sort(), endpoints: [...endpoints].sort(), scriptlets };
 }
 
-/** Differences that need a review. Scriptlet text churn alone is not one: only its keys and endpoints count. */
+/** Differences that need a review. */
 export function diff(lock, current) {
   const added = (a, b) => a.filter((x) => !b.includes(x));
   const lockRules = Object.keys(lock.rules);
   const nowRules = Object.keys(current.rules);
   const lockKeys = Object.keys(lock.pruneKeys);
+  const groups = new Set([...Object.keys(lock.scriptletDigests), ...Object.keys(current.scriptletDigests)]);
   return {
+    scriptsChanged: [...groups].filter((key) => lock.scriptletDigests[key] !== current.scriptletDigests[key]),
     rulesAdded: added(nowRules, lockRules),
     rulesRemoved: added(lockRules, nowRules),
     keysAdded: added(current.keys, lockKeys),
@@ -177,7 +193,7 @@ export function updateLock(lock, current, reviewed) {
   /** @type {Record<string, object>} */
   const pruneKeys = {};
   for (const key of current.keys) pruneKeys[key] = lock.pruneKeys[key] ?? { decision: 'pending' };
-  return { ...lock, reviewed, rules, pruneKeys, scriptletEndpoints: current.endpoints };
+  return { ...lock, reviewed, rules, pruneKeys, scriptletEndpoints: current.endpoints, scriptletDigests: current.scriptletDigests };
 }
 
 /** True when a `!vf-prune` line in the packaged list prunes `key`. */
@@ -215,6 +231,8 @@ export function validateLock(lock, rulesText) {
     else if (d.decision === 'rejected' && !d.note) errors.push(`rejected key needs a note: ${key}`);
   }
   if (!Array.isArray(lock.scriptletEndpoints)) errors.push('scriptletEndpoints must be a list');
+  if (!lock.scriptletDigests || Object.entries(lock.scriptletDigests).some(([key, digest]) =>
+    !ids.has(key.split(' ')[0]) || !/^[a-f0-9]{64}$/.test(digest))) errors.push('invalid scriptlet digests');
   return errors;
 }
 
@@ -224,6 +242,7 @@ export function report(d, current) {
   const out = ['## FluxShield upstream rule watch', ''];
   out.push(hasChanges(d) ? 'Upstream YouTube rules changed. Review and record each decision (ADR 0006).' : 'No reviewable change.');
   const sections = [
+    ['Scriptlet changes (review client, conditions and parameters)', d.scriptsChanged],
     ['New rules', d.rulesAdded], ['Removed rules', d.rulesRemoved],
     ['New ad-data keys pruned upstream', d.keysAdded], ['Keys no longer pruned upstream', d.keysRemoved],
     ['New scriptlet endpoints', d.endpointsAdded], ['Removed scriptlet endpoints', d.endpointsRemoved],
@@ -232,7 +251,7 @@ export function report(d, current) {
     if (list.length === 0) continue;
     out.push('', `### ${title}`, ...list.map((x) => `  - ${safe(x)}${current.rules[x] ? ` (${current.rules[x]})` : ''}`));
   }
-  out.push('', `Scriptlets seen: ${current.scriptlets} (executable, excluded by policy; only their keys and endpoints are tracked).`);
+  out.push('', `Scriptlets seen: ${current.scriptlets} (executable, excluded by policy; only digests, keys and endpoints are tracked).`);
   return out.join('\n') + '\n';
 }
 

@@ -1112,7 +1112,7 @@ new file mode 100644
 index 0000000..a999d76
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service.cc
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,725 @@
 +#include "cobalt/browser/vireoplay_content_engine/content_engine_service.h"
 +
 +#include <array>
@@ -1500,7 +1500,8 @@ index 0000000..a999d76
 +  return url.is_valid() && vireoplay_settings_entry_applies(url.spec().c_str());
 +}
 +
-+bool ContentEngineService::PruneRulesApply(const GURL& url) const {
++bool ContentEngineService::PruneRulesApply(const GURL& url,
++                                           bool choosing_buffer) const {
 +  if (!enabled_.load(std::memory_order_acquire) || !url.is_valid() ||
 +      !IsTvApiUrl(url.spec())) {
 +    return false;
@@ -1511,6 +1512,10 @@ index 0000000..a999d76
 +    base::AutoLock auto_lock(lock_);
 +    handle = active_handle_;
 +    options = response_options_;
++  }
++  // Record the decision once. RecordSkippedResponse can repeat this lookup.
++  if (!handle && choosing_buffer && url.path_piece() == "/youtubei/v1/browse") {
++    Count(ContentEngineCounter::kBrowseBeforeRules);
 +  }
 +  return handle && vireoplay_content_filter_response_applies(
 +                       handle->get(), url.spec().c_str(),
@@ -1531,7 +1536,9 @@ index 0000000..a999d76
 +       audio_preference_.load(std::memory_order_relaxed)) && IsPlayerResponse(url.spec())
 +          ? kCodecMaxBytes
 +          : 0;
-+  return PruneRulesApply(url) ? vireoplay_response_max_bytes() : codec_limit;
++  return PruneRulesApply(url, /*choosing_buffer=*/true)
++             ? vireoplay_response_max_bytes()
++             : codec_limit;
 +}
 +
 +bool ContentEngineService::ShouldRewriteStreamResponse(const GURL& url) const {
@@ -1671,7 +1678,7 @@ index 0000000..a999d76
 +void ContentEngineService::RecordSkippedResponse(
 +    const GURL& url,
 +    ContentEngineCounter reason) const {
-+  if (!PruneRulesApply(url)) {
++  if (!PruneRulesApply(url, /*choosing_buffer=*/false)) {
 +    return;
 +  }
 +  Count(reason);
@@ -1718,6 +1725,7 @@ index 0000000..a999d76
 +                       static_cast<size_t>(ContentEngineCounter::kCount)>
 +      kNames = {"requestsExamined",   "requestsBlocked",
 +                "requestsMarked",     "requestsBeforeRules",
++                "browseBeforeRules",
 +                "responsesCleaned",   "playerResponsesCleaned",
 +                "responsesUnmatched", "keptByOption",
 +                "skippedStatus",      "skippedType",
@@ -1835,7 +1843,7 @@ new file mode 100644
 index 0000000..2984285
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service.h
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,216 @@
 +#ifndef COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_CONTENT_ENGINE_SERVICE_H_
 +#define COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_CONTENT_ENGINE_SERVICE_H_
 +
@@ -1867,6 +1875,7 @@ index 0000000..2984285
 +  kRequestsMarked,
 +  // Passed unchecked because no rule snapshot was active yet.
 +  kRequestsBeforeRules,
++  kBrowseBeforeRules,
 +  kResponsesCleaned,
 +  // The part of kResponsesCleaned that came from the player endpoint.
 +  kPlayerResponsesCleaned,
@@ -2029,7 +2038,7 @@ index 0000000..2984285
 +
 +  bool HasActiveSnapshot() const;
 +  // Whether enabled and the active snapshot has a prune rule for `url`.
-+  bool PruneRulesApply(const GURL& url) const;
++  bool PruneRulesApply(const GURL& url, bool choosing_buffer) const;
 +  void Count(ContentEngineCounter counter) const;
 +
 +  std::atomic<uint8_t> video_codec_{0};
@@ -2073,7 +2082,7 @@ new file mode 100644
 index 0000000..bb2deb4
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc
-@@ -0,0 +1,1093 @@
+@@ -0,0 +1,1101 @@
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
@@ -3103,7 +3112,15 @@ index 0000000..bb2deb4
 +  const GURL player(kPlayerUrl);
 +  EXPECT_FALSE(service->ShouldBlock(player, kTvOrigin, "xmlhttprequest", "POST"));
 +  EXPECT_EQ(count("requestsBeforeRules"), 1);
++  const GURL browse("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false");
++  EXPECT_EQ(service->JsonBufferLimit(player), 0u);
++  EXPECT_EQ(count("browseBeforeRules"), 0);
++  EXPECT_EQ(service->JsonBufferLimit(browse), 0u);
++  service->RecordSkippedResponse(browse, ContentEngineCounter::kSkippedSize);
++  EXPECT_EQ(count("browseBeforeRules"), 1);
 +  ASSERT_TRUE(service->EnsureBundledRulesLoaded());
++  EXPECT_GT(service->JsonBufferLimit(browse), 0u);
++  EXPECT_EQ(count("browseBeforeRules"), 1);
 +  EXPECT_TRUE(service->ShouldBlock(
 +      GURL("https://www.youtube.com/youtubei/v1/player/ad_break"), kTvOrigin,
 +      "xmlhttprequest", "POST"));

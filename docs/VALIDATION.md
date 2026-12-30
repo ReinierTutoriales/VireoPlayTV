@@ -1799,7 +1799,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 Base `ea6c189` includes #248 and #249. The signed rules channel already carries generation `1798477613`, published on 2026-12-28. The APK build and device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed, so the engine must be rebuilt. The 33 patches apply in order over 27.lts.30. Verify version 0.1.28 (128), package and signing certificate.
-- Cobalt was read again up to main `761e8206` and proposal #14907: no 27.lts.31 and nothing to take. [#14895](https://github.com/youtube/cobalt/pull/14895) (portrait videos refused) corrects a check this version does not have. [#14899](https://github.com/youtube/cobalt/pull/14899) (sound counters after some 12 hours without a jump) applies here and waits for its merge.
+- Cobalt was read again up to main `761e8206` and proposal #14907: no 27.lts.31 and nothing to take. [#14895](https://github.com/youtube/cobalt/pull/14895) (portrait videos refused) was recorded here as a check this version does not have. That was wrong: see [the engine review after 0.1.28](#engine-telemetry-and-menu-after-0128). [#14899](https://github.com/youtube/cobalt/pull/14899) (sound counters after some 12 hours without a jump) applies here and waits for its merge.
 - TV checks follow publication. Install over 0.1.27 and check that preferences and sign-in survive, then startup, playback and ad blocking.
 - Then the [queue](#whole-sessions-simulated-in-a-browser-2026-12-28), [staying with the channel](#staying-with-the-channel-2026-12-28), the [menu](#every-menu-page-card-and-function-used-in-a-browser-2026-12-28) and [playback](#the-player-while-a-video-plays-2026-12-28).
 
@@ -2746,3 +2746,74 @@ Owner request: check the video player and its smoothness. Base `9373c96`. Read a
 - **Upstream.** Cobalt main at `761e8206` has [#14434](https://github.com/youtube/cobalt/pull/14434), which absorbs slow frames in lists and animations. It is experimental, off by default and not in a 27.lts tag, so it was not taken.
 - **Checks.** 49 browser sessions, 510 tests, types and lint.
 - **Not verified.** The stand-in plays sound without a picture, so dropped frames, decoding and frame-rate changes were not measured. The engine patches were not reviewed again. Not compiled into an APK, not seen on a TV.
+
+## Format diagnostics and speed checks after 0.1.28
+
+- Three regression cases failed at `7e06bea`. A portrait 1080×1920 stream appeared as 1920p, a stale audio track reported 160 kb/s for another language, and four variants repeating two decode profiles made seven capability queries.
+- The report uses the shorter dimension for offered levels when both dimensions are known. It retains the actual frame dimensions and requires matching decoder dimensions for transfer information. Active audio needs a matching track when IDs are available. Ambiguous rates stay hidden. The report shares the audio matches and reads video levels and the active video together.
+- [MediaSource.isTypeSupported](https://developer.mozilla.org/en-US/docs/Web/API/MediaSource/isTypeSupported) answers are reused only for identical queries within one speed decision. The duplicate fixture now makes four calls and still chooses 1440p at double speed. This measures calls, not TV latency.
+- Keep native per-title codec fallback, separate audio roles and stable-volume variants, and player control for protected playback. No external extraction service, additional network requests or new runtime packages. Device checks remain for portrait playback, language transitions, high-speed 4K and protected titles.
+- Checks on the 0.1.28 base passed with 513 tests and 49 Chromium sessions using the built bundle and simulated native bridge.
+
+## Declared quality and original audio after 0.1.28
+
+Owner request, with the owner's conditions. Base `66fc344`. Host-verified only.
+
+- **Quality of cropped pictures.** A 3840×1600 video was listed as `1600p, 1068p, 800p`. "Playing" now names the level the service declares (`qualityLabel`, then `quality`) beside the real dimensions, as in `2160p · 3840×1600`, and "In this video" lists the declared levels. Nothing is rounded up: an undeclared format keeps its dimensions, unless its shorter side is a standard level.
+- **Original audio.** With no default track, automatic dubbing stayed on. The order is now: the language chosen in the menu; the track declared original; the single default track that is not a dub; the only track left, if its formats are known. Any doubt keeps the current track.
+  - The declaration is `acont` inside a format's `xtags`: `original`, `dubbed`, `dubbed-auto`, `descriptive` or `secondary`. A track declared as a human dub, a description or a commentary is never taken for the original.
+  - The last step cannot prove that the track is the original, so its notice reads "Audio without automatic dubbing".
+  - As before, only automatic dubbing is undone. A human dub that is already playing is kept, because it can be the viewer's own choice.
+- **Source.** Both cases were found by reading how a web downloader names qualities and picks tracks: [youtube.js](https://github.com/imputnet/cobalt/blob/main/api/src/processing/services/youtube.js). The `acont` values come from [YouTube.js](https://github.com/LuanRT/YouTube.js/blob/main/src/parser/classes/misc/Format.ts). No code was copied.
+- **Unchanged.** FluxShield, protected titles, the native engine and the dependencies.
+- **Not verified.** Nothing was seen on a TV. No TV response with `xtags` was captured: if the TV client omits it, the order starts at the default track.
+
+## Late and invalid audio metadata after 35c5365
+
+- With an automatic dub, no default and an empty format list, the session used to consume its only selection attempt. Keep it pending until the existing player sync supplies formats. If the selected track ID changes during the wait, leave that selection alone. No new timer or listener.
+- A valid role followed by a truncated pair used to authorize a switch. Validate all short pairs before using the role. Malformed metadata and contradictory roles now keep the current track. Missing tags on a known format still allow the single alternative.
+- Regression coverage in tests/regression/player-api.test.ts includes empty and late lists, a manual change, repeated sync, invalid tails and conflicting roles. Pending on Android TV with an actual multi-audio title. No change to native playback or filtering.
+
+## Segment handoff and Shorts after 59c5447
+
+- Reproduced a stale remote action after rewind, two overlapping automatic jumps separated in sort order by a manual segment, and a missing Shorts ID. Recheck the live position at acceptance and retire the prompt on leaving its interval. Merge only within each policy, keeping the existing 50 ms tolerance. A manual interval cannot extend an automatic jump.
+- FluxClarity recognizes direct Shorts links on relative paths and supported YouTube hosts. Collections remain excluded. No new request type or playback endpoint. The reviewed segment client reference is now ce241a1. The TV already reads the channel ID locally and schedules skips only while playing.
+- Effective duration would need the union of enabled automatic intervals clipped to a known VOD duration, excluding manual choices and accounting for undo. Keep the actual playback clock. SABR prefetch and response modification remain experimental. Before adoption compare identical seeks on ARMv7 for time to resumed frames, bytes and peak memory, including protected playback and slow networks.
+- TV checks pending for D-pad rewind during a prompt, mixed marks and recycled Shorts cards. Host tests do not establish device latency or live card markup.
+- Passed locally on this change: 524 tests, 49 Chromium sessions with simulated native services, typecheck, lint, bundle, upstream watch, APK verifier fixtures and native Java logic.
+
+### FluxShield · 2026-12-30 · ARMv7 maintenance
+
+- Updated bitflags 2.13.2 to 2.13.3. No change to the packaged rules (1798477613), signed channel, DRM, playback or ad acceleration. All 105 release Rust tests passed, including byte comparisons for four Home/continuation shapes with a tile, ad and continuation token. An incomplete shelf stays intact. The ARMv7 release archive built. The x86-64 shared module passed the 24-export ABI and smoke checks.
+- The former watcher missed a parameter-only change in a regression test. Comparing the two reference snapshots (40 and 42 scriptlets) now flags the mobile group in quick-fixes.txt. The new snapshot has the same 93 reviewed rules and five keys. Source revisions for the lists are 162f2b07f and afdd8827b. No evidence that the mobile change applies to TV.
+- The C++ service host test holds a load while choosing the browse buffer. It observes zero bytes before activation, one early decision despite the skip callback, and a positive limit afterwards. The host substitutes Chromium and the filter. All 33 patches apply to bfcce9d. Full Cobalt compilation, its integrated tests and a cold TV launch remain pending. Check the new counter with and without an account before attributing any ad to startup. Keep the network thread nonblocking.
+- Isolated host experiment with the 42 packaged network rules, the local domain calculation adapted to the older API and 105 fixture addresses. Three ABBA cycles per pair, 300 engine constructions and 3,000 passes over pre-parsed requests per run. Median process CPU per lookup was 1,039 vs 997 ns for the prefix directory (6028a6d to 6fdfcb9). Retained requested heap rose by 600 bytes. Incremental loading (d789160 to dac5cc1) lowered peak requested heap during construction from 26,676 to 20,340 bytes with the same 3,940 bytes retained. Median construction CPU was 60 vs 70 microseconds. Heap figures use a separate instrumented run after warmup and exclude allocator overhead. Both proposals target older matcher versions, conflict with the local 0.14.0 sources and lack measured ARMv7 gains. Keep the current implementation.
+
+## Audit of the branch after 68b4cbb
+
+Owner request: audit everything after 0.1.28 and keep what worked. Base `68b4cbb`, compared with `7e06bea`.
+
+- **Failed check.** `test-codec-preference.py` compiles its own declaration of `PruneRulesApply`, which still had one argument. The product code was correct. The host double now matches it and rejects an early count, because its rules are always active.
+- **Skip button after a rewind.** Since the segment handoff change a rewind removed the button for the rest of the video, because the part stayed marked as offered. It is offered again when playback returns to it. An accepted or undone skip is not. The new browser session fails on `68b4cbb` and passes now.
+- **Skip button lost without a rewind.** The timer can offer a part slightly before the session position reaches it. Late channel data or a speed change then removed the button. Only a changed position expires it.
+- **Skip pressed during a seek.** It was declined, although the element already reports the position it is going to. It is accepted now.
+- **Chosen audio language.** Unreadable metadata on one track also cancelled a language the viewer chose on another. It now blocks that language only when the matching track is the unreadable one. Finding the original still stops on any doubt.
+- **Reviewed without changes.** Quality and speed reports, Shorts links, the early browse counter, the rule watcher and bitflags 2.13.3 (registry checksum matches). `path_piece` exists in the pinned Cobalt revision, and patches 0001 and 0033 apply in order to the content engine files.
+- **Checks.** 527 tests, 50 Chromium sessions, 105 release Rust tests, types, lint, docs and every script of the `cobalt-tooling-guards` job.
+- **Not verified.** No Cobalt build, no integrated C++ tests and no TV. The other engine patches did not change and were not reviewed again.
+
+## Engine, telemetry and menu after 0.1.28
+
+Owner request: complete the audit with the parts the previous section left out. Two fixes came out of it: patch 0034 and FluxSkip with repeat.
+
+- **Portrait videos refused (patch 0034).** The pinned `MediaCodecBridge` compares width and height with the decoder's limits in one orientation. A decoder that declares only 1920×1080 refuses a 1080×1920 video or Short, and playback falls back to a lower size or does not start. The 0.1.28 note said this version had no such check; it does. The patch adapts [#14895](https://github.com/youtube/cobalt/pull/14895), merged in `main` and in the `27.lts` branch on 2026-12-28. Videos too large in both orientations are still refused, so the protection against 8K on a 4K decoder stays. How many TVs declare such limits is not known.
+- **Cobalt.** Read from `761e8206` to `main` `b2d74c06`, `27.lts` to `2e02d6d7` and proposals to #14940. `27.lts.30` is still the latest tag. Waiting for the next tag or a merge:
+  - [#14931](https://github.com/youtube/cobalt/pull/14931), open: a late DRM key callback can reach a closed player. The pinned code has the gap. Not taken, because it changes protected playback and is not merged.
+  - [#14821](https://github.com/youtube/cobalt/pull/14821): a seek that never ends, only if the server sends two experimental settings.
+  - [#13558](https://github.com/youtube/cobalt/pull/13558): a larger script cache for a faster start, tied to cache sizes of the next release.
+  - [#14939](https://github.com/youtube/cobalt/pull/14939), open and off by default: picture ahead of sound with Dolby passthrough after a cut.
+- **Dependencies.** npm packages, Rust 1.101.0, Node 26.15.1, direct and transitive crates, GitHub Actions and adblock-rust 0.14.0 are at their latest stable versions. `npm audit` reports none. The two adblock-rust commits after 0.14.0 share empty strings and add a test. Android SDK, NDK and sccache were not checked.
+- **Telemetry.** The table in [FLUXSHIELD.md](FLUXSHIELD.md) was compared with the packaged rules, patches 0016 and 0026 to 0029 and every address the app names. All match and the branch adds no destination. FluxClarity can now ask its existing service about direct Shorts links.
+- **Menu tools.** The logic behind every row was read, and the player's own menu entries. One fault found, reproduced in Chromium with the real bundle and fixed: with **Repeat this video** on, FluxSkip skipped the marked parts only the first time, because a repeated video keeps its session. The same happened when a finished video was played again from its start. Parts whose skip the viewer undid still stay. The highlight is offered again too.
+- **FluxSleep.** It had no complete session. Four were added for "end of the video": normal end, jump to the end, and both with repeat on. All stop playback; no fault found. After a jump to the very end, the queue's next video opens paused under the black screen.
+- **Checks.** The 34 patches apply in order to the pinned files. A host test compiles the size check from the patch. The four upstream test cases are in the patch and run only in an engine build. No Cobalt build and no TV.

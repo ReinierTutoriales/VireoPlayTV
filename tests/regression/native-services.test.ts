@@ -594,7 +594,7 @@ describe('audio channel preference', () => {
     expect(playingAudioFormat(dubbed, stats)).toBeNull();
     expect(playingAudioFormat(dubbed, stats, 'en.4')).toBe('Opus 2.0');
     expect(playingAudioFormat(dubbed, stats, 'es-419.3')).toBe('Opus 5.1');
-    // An unknown track id leaves every candidate; differing layouts still name nothing.
+    // An unknown track id cannot identify a playing format.
     expect(playingAudioFormat(dubbed, stats, 'fr.2')).toBeNull();
   });
 
@@ -684,7 +684,7 @@ it('separates offered levels, active streams, decoder transfer and AudioTrack ou
   expect(playbackReport(video, streams, stats, {
     width: 1920, height: 1080, transfer: 6, encoding: 2, channels: 2, rate: 48000, route: 9,
   }, 2160)).toEqual({
-    offered: '4320p, 1080p', video: '1920×1080 av01 60 fps', decoder: '1920×1080 · HDR PQ',
+    offered: '4320p, 1080p', video: '1080p · 1920×1080 av01 60 fps', decoder: '1920×1080 · HDR PQ',
     display: '2160p', audio: 'E-AC-3 5.1 · 384 kb/s', output: 'PCM 2 ch 48000 Hz HDMI',
     speed: '—', buffer: '—', dropped: '—',
   });
@@ -704,4 +704,45 @@ it('separates offered levels, active streams, decoder transfer and AudioTrack ou
     .toMatchObject({ speed: '48.2 Mb/s', buffer: '12 s', dropped: '4/3000' });
   expect(playbackReport({ ...playing, currentTime: 20 }, streams, stats, null, undefined, null, 'https://x/1'))
     .toMatchObject({ speed: '—', buffer: '0 s' });
+});
+
+it('separates portrait quality from actual dimensions and deduplicates rotated levels', () => {
+  const video = { videoWidth: 1080, videoHeight: 1920 };
+  const format = { itag: 400, mimeType: 'video/mp4; codecs="av01"', width: 1080, height: 1920 };
+  const adaptiveFormats = [format, { ...format, itag: 401, width: 1920, height: 1080 },
+    { ...format, itag: 402, width: 2160, height: 3840 }];
+  expect(playbackReport(video, { adaptiveFormats }, 'av01 (400)', null, 2160))
+    .toMatchObject({ video: '1080×1920 av01', offered: '2160p, 1080p' });
+});
+
+it('never assigns another track’s bitrate during a language change', () => {
+  const video = { videoWidth: 0, videoHeight: 0 };
+  const format = { itag: 251, mimeType: 'audio/webm; codecs="opus"', audioChannels: 2,
+    audioTrack: { id: 'en.1' }, bitrate: 160000 };
+  const streams = { adaptiveFormats: [format] };
+  const stats = 'vp9 (313) / opus (251)';
+  expect(playbackReport(video, streams, stats, null, undefined, 'es.2').audio).toBe('—');
+  expect(playingAudioFormat(streams, stats, 'es.2')).toBeNull();
+  expect(playbackReport(video, streams, stats, null, undefined, 'en.1').audio).toBe('Opus 2.0 · 160 kb/s');
+});
+
+it('names the declared quality of a cropped picture beside its real dimensions', () => {
+  const format = (itag: number, width: number, height: number, declared: object) =>
+    ({ itag, width, height, fps: 24, mimeType: 'video/webm; codecs="vp9"', ...declared });
+  const sizes = [[313, 3840, 1600, '2160p'], [271, 2560, 1068, '1440p60 HDR'], [248, 1920, 800, '1080p']] as const;
+  const report = (adaptiveFormats: object[], width: number, height: number, itag: number) =>
+    playbackReport({ videoWidth: width, videoHeight: height }, { adaptiveFormats }, `vp9 (${itag})`, null, 2160);
+  const labelled = sizes.map(([itag, w, h, qualityLabel]) => format(itag, w, h, { qualityLabel }));
+  for (const [itag, w, h, label] of sizes) {
+    expect(report(labelled, w, h, itag)).toMatchObject({
+      video: `${label.slice(0, 5)} · ${w}×${h} vp9 24 fps`, offered: '2160p, 1440p, 1080p',
+    });
+  }
+  // The player's level is also a declaration; without either, nothing is rounded up.
+  expect(report([format(271, 2560, 1068, { quality: 'hd1440' })], 2560, 1068, 271))
+    .toMatchObject({ video: '1440p · 2560×1068 vp9 24 fps', offered: '1440p' });
+  expect(report(sizes.map(([itag, w, h]) => format(itag, w, h, { qualityLabel: 'x' })), 2560, 1068, 271))
+    .toMatchObject({ video: '2560×1068 vp9 24 fps', offered: '3840×1600, 2560×1068, 1920×800' });
+  // A picture that no longer matches the reported format gets no level.
+  expect(report(labelled, 1920, 800, 313).video).toBe('1920×800');
 });

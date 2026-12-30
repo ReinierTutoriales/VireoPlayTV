@@ -62,6 +62,18 @@ const markCases = ['ended', 'seeked', 'pause', 'timeupdate'].flatMap((unmarkOn) 
   },
 ]);
 
+/** The sleep timer set to the end of the video with the remote, and the menu closed at once. */
+const SLEEP_AT_END = `
+      host.send('flux.ui.toggleSettings');
+      for (const step of ['[role="tab"][data-page="Playback"]', '[data-id="page.PlaybackMore"]']) {
+        await host.wait(80);
+        document.querySelector(step).click();
+      }
+      await host.wait(80);
+      document.querySelector('[data-id="playback.sleep"]').focus();
+      for (let i = 0; i < 4; i += 1) await host.tap('ArrowRight');
+      host.send('flux.ui.toggleSettings');`;
+
 export const scenarios = [
   {
     name: 'queue: natural end',
@@ -272,6 +284,100 @@ export const scenarios = [
       await host.wait(1200);
       return host.video().currentTime > 29.5;`,
     expect: true,
+  },
+  {
+    name: 'FluxSkip: a rewind takes the skip button away and it comes back with the part',
+    settings: ALWAYS_SKIP,
+    segments: { requested00: [{ ...SEGMENT(10, 30), category: 'intro' }] },
+    run: `
+      const button = () => document.getElementById('vireoplay-skip-toast');
+      await host.playing('requested00');
+      await host.wait(300);
+      host.video().currentTime = 9.7;
+      const offered = Boolean(await host.until(button));
+      host.video().currentTime = 5;
+      const gone = Boolean(await host.until(() => !button()));
+      host.video().currentTime = 9.7;
+      const again = Boolean(await host.until(button));
+      host.video().currentTime = 15;
+      const seeking = host.video().seeking;
+      button()?.click();
+      await host.wait(400);
+      return { offered, gone, again, seeking, skipped: host.video().currentTime > 29.5 };`,
+    expect: { offered: true, gone: true, again: true, seeking: true, skipped: true },
+  },
+  {
+    name: 'FluxSleep: the end of the video stops playback before the queue',
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      await host.queue('queued00001');
+      ${SLEEP_AT_END}
+      await host.seekFromEnd(2);
+      await host.wait(2500);
+      return { dark: Boolean(document.getElementById('vireoplay-dim-overlay')), paused: host.video().paused, opened: host.opened() };`,
+    expect: { dark: true, paused: true, opened: [] },
+  },
+  {
+    name: 'FluxSleep: a jump to the end leaves the queued video paused',
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      await host.queue('queued00001');
+      ${SLEEP_AT_END}
+      await host.seekFromEnd(0);
+      await host.wait(2500);
+      return { dark: Boolean(document.getElementById('vireoplay-dim-overlay')), paused: host.video().paused, opened: host.opened() };`,
+    expect: { dark: true, paused: true, opened: ['queued00001'] },
+  },
+  {
+    name: 'FluxSleep: the end of a repeated video stops playback',
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      ${SLEEP_AT_END}
+      await host.seekFromEnd(2);
+      await host.wait(2500);
+      return { dark: Boolean(document.getElementById('vireoplay-dim-overlay')), paused: host.video().paused, opened: host.opened() };`,
+    expect: { dark: true, paused: true, opened: [] },
+  },
+  {
+    name: 'FluxSleep: a jump to the end of a repeated video stops playback',
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      ${SLEEP_AT_END}
+      await host.seekFromEnd(0);
+      await host.wait(2500);
+      return { dark: Boolean(document.getElementById('vireoplay-dim-overlay')), paused: host.video().paused, opened: host.opened() };`,
+    expect: { dark: true, paused: true, opened: [] },
+  },
+  {
+    name: 'FluxSkip: a repeated video skips its marked parts again',
+    settings: ALWAYS_SKIP,
+    segments: { requested00: [SEGMENT(10, 30)] },
+    run: `
+      const skips = async () => {
+        host.video().currentTime = 9.7;
+        return Boolean(await host.until(() => host.video().currentTime > 29));
+      };
+      await host.playing('requested00');
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      await host.wait(300);
+      const first = await skips();
+      await host.seekFromEnd(0.4);
+      await host.until(() => host.video().currentTime < 5);
+      const second = await skips();
+      host.send('flux.skip.undo');
+      await host.until(() => host.video().currentTime < 15);
+      await host.seekFromEnd(0.4);
+      await host.until(() => host.video().currentTime < 5);
+      host.video().currentTime = 9.7;
+      await host.wait(1500);
+      return { first, second, undone: host.video().currentTime < 15 };`,
+    expect: { first: true, second: true, undone: true },
   },
   {
     name: 'FluxSkip: an undone skip stays undone when the source is loaded again',

@@ -12,7 +12,7 @@ Status: accepted. The daily watcher and the signed rules channel are active. The
   - Network rules count when their pattern or `domain=` names a YouTube host.
   - Since 2026-12-24, blocks for the Google ad and measurement hosts that serve YouTube count too, even when they name no site. The files that hold them (`easylist_adservers`, `easylist_thirdparty`, `easyprivacy_general`, `easyprivacy_thirdparty`, `easyprivacy_trackingservers_thirdparty`) replace the two allowlist files, whose only matches disabled cosmetic filters that FluxShield does not package.
   - Cosmetic rules count when they target TV client elements (`ytlr`).
-  - Scriptlets count only through the ad-data keys they remove and the endpoints they match. Changes to scriptlet text alone are not review signals.
+  - Track ad-data keys, endpoints and a SHA-256 digest of ordered scriptlet lines per file and client hint. A change of values or conditions alone triggers review. Inspect the source diff before updating the lock. Client hints can include exclusions and do not establish TV applicability.
 - **Read-only signal.** The workflow has `contents: read`, never edits rules and never opens pull requests. A changed upstream set fails the run, and its step summary lists each change. Upstream text is parsed as data, never executed, and printed only on indented lines, so it cannot start a workflow command.
 - **Every upstream rule has a recorded decision.**
   - `adopted` names the exact line in `default-rules.txt`.

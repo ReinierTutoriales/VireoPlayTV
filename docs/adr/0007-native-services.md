@@ -75,3 +75,7 @@ Patch 0030 keeps the exactly-once delivery of links to listeners and changes onl
 Patch 0031 adds `VireoPlayOutputWatch`. The display state and the system's HDMI audio broadcast hide the page through the same path as leaving the app. Losses wait 4 seconds because a refresh rate change cuts HDMI for a moment. Devices that `isNvidiaShield()` names keep the upstream check.
 
 Patch 0032 reads the rate of the display mode instead of the rate Android assigns to the app, and starts the frame average and the vsync sample again when it changes. None touches the request filter, DRM or the bridge.
+
+### Portrait frame size (patch 0034)
+
+Backport of Cobalt [#14895](https://github.com/youtube/cobalt/pull/14895), merged upstream on 2026-12-28. The size check before a decoder starts accepts a video that fits in either orientation. It changes neither the size sent to the decoder nor the choice of decoder. Remove it when the pinned release has it.

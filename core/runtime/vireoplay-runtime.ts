@@ -44,7 +44,7 @@ import { StitchedAdSkipper, type StitchedAdProgress } from '../../modules/playba
 import { FluxUpdateModule, type SupportedAbi } from '../../modules/update/flux-update.js';
 
 import { MediaSessionBinding } from './media-session-binding.js';
-import { findPlayerApi, selectOriginalAudio, uniqueAudioLanguages, type OriginalAudioResult } from './player-api.js';
+import { currentAudioTrackId, findPlayerApi, selectOriginalAudio, uniqueAudioLanguages, type OriginalAudioResult } from './player-api.js';
 
 const featureKeys = [
   'smartSpeed',
@@ -63,6 +63,7 @@ const isModuleOn = (settings: VireoPlaySettings, key: FeatureKey): boolean =>
 /** Native counters of work FluxShield left out, in the order the activity row names them. */
 const SKIP_REASONS = [
   'requestsBeforeRules',
+  'browseBeforeRules',
   'keptByOption',
   'skippedStatus',
   'skippedType',
@@ -218,6 +219,7 @@ export class VireoPlayRuntime {
   public readonly sleep: FluxSleep;
   public readonly share: FluxShareOverlay;
   private originalAudioSessionId = 0;
+  private pendingAudio: { sessionId: number; trackId: string } | null = null;
   public readonly captions: FluxCaptionsModule;
   public readonly ui: FluxUIModule;
   public readonly update: FluxUpdateModule;
@@ -285,9 +287,11 @@ export class VireoPlayRuntime {
       playback: this.playback,
       ...(options?.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
       ...(options?.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
-      readMediaTime: () => {
+      onManualDismiss: () => this.ui.clearSkipPrompt(),
+      readMediaTime: (manual) => {
         const video = this.player.getActiveVideo();
-        if (!video || video.paused || video.seeking || video.ended || video.error) return undefined;
+        // For an accepted prompt, a paused video or one still seeking already reports where it will play.
+        if (!video || (!manual && (video.paused || video.seeking)) || video.ended || video.error) return undefined;
         return video.currentTime;
       },
       onSeekTo: options?.onSeekTo ?? ((time, sessionId) => this.player.seek(time, sessionId)),
@@ -1009,9 +1013,24 @@ export class VireoPlayRuntime {
     if (!preferOriginalAudio && audioLanguage === 'auto') return null;
     const sessionId = this.playback.getSnapshot().sessionId;
     if (sessionId === 0 || sessionId === this.originalAudioSessionId) return null;
-    const result = selectOriginalAudio(findPlayerApi(this.player.getActiveVideo()), audioLanguage, preferOriginalAudio, formats);
+    const api = findPlayerApi(this.player.getActiveVideo());
+    const waiting = this.pendingAudio;
+    if (waiting?.sessionId === sessionId) {
+      const current = currentAudioTrackId(api);
+      if (!current) return 'pending';
+      if (current !== waiting.trackId) {
+        this.pendingAudio = null;
+        this.originalAudioSessionId = sessionId;
+        return null;
+      }
+    }
+    const result = selectOriginalAudio(api, audioLanguage, preferOriginalAudio, formats);
+    const trackId = result === 'pending' && formats?.length === 0 ? currentAudioTrackId(api) : null;
+    this.pendingAudio = trackId ? { sessionId, trackId } : null;
     if (result !== 'pending') this.originalAudioSessionId = sessionId;
-    if (result === 'switched' && audioLanguage === 'auto') this.ui.showActionToast(this.ui.text('toast.originalAudio'));
+    if (audioLanguage === 'auto' && (result === 'switched' || result === 'alternative')) {
+      this.ui.showActionToast(this.ui.text(result === 'switched' ? 'toast.originalAudio' : 'toast.undubbedAudio'));
+    }
     return result;
   }
 

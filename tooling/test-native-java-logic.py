@@ -31,6 +31,8 @@ OUTPUT_WATCH_PATCH = ROOT / "engine/cobalt/patches/0031-picture-output-watch.pat
 OUTPUT_WATCH_TARGET = "cobalt/android/apk/app/src/main/java/dev/cobalt/coat/VireoPlayOutputWatch.java"
 VSYNC_PATCH = ROOT / "engine/cobalt/patches/0032-vsync-after-a-mode-switch.patch"
 VSYNC_TARGET = "cobalt/android/apk/app/src/main/java/dev/cobalt/media/VideoFrameReleaseTimeHelper.java"
+FRAME_SIZE_PATCH = ROOT / "engine/cobalt/patches/0034-portrait-frame-size.patch"
+FRAME_SIZE_TARGET = "cobalt/android/apk/app/src/main/java/dev/cobalt/media/MediaCodecBridge.java"
 APK_TARGET = "cobalt/android/apk/app/src/main/java/dev/cobalt/coat/VireoPlayUpdater.java"
 METHODS = ("sanitizeResponseOptions", "classifyCommunityUrl", "isValidCommunityToken", "isValidEtag", "acceptedImageMime")
 CONSTANTS = (
@@ -882,6 +884,7 @@ def main() -> None:
     run_startup_guard_test()
     run_output_watch_test()
     run_vsync_test()
+    run_frame_size_test()
 
 
 def extract_block(source: str, header: str) -> str:
@@ -1289,6 +1292,28 @@ def run_vsync_test() -> None:
   }
 }
 """)
+
+
+def run_frame_size_test() -> None:
+    source = added_source((FRAME_SIZE_PATCH,), FRAME_SIZE_TARGET)
+    run_java_class("FrameSizeTest", "public class FrameSizeTest {\n" + extract_method(source, "isFrameSizeWithinBounds").replace("  @VisibleForTesting\n", "") + r"""
+  static void expect(boolean fits, int width, int height, int maxWidth, int maxHeight) {
+    if (isFrameSizeWithinBounds(width, height, maxWidth, maxHeight) != fits) {
+      throw new AssertionError(width + "x" + height + " in " + maxWidth + "x" + maxHeight);
+    }
+  }
+  public static void main(String[] args) {
+    expect(true, 1920, 1080, 1920, 1080);
+    expect(true, 1080, 1920, 1920, 1080);
+    expect(true, 2160, 3840, 3840, 2160);
+    expect(false, 7680, 4320, 3840, 2160);
+    expect(false, 4320, 7680, 3840, 2160);
+    expect(false, 1081, 1920, 1920, 1080);
+    expect(false, 1200, 1200, 1920, 1080);
+  }
+}
+""")
+    print("portrait frame size: all checks passed")
 
 
 if __name__ == "__main__":
