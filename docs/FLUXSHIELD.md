@@ -173,6 +173,14 @@ La vigilancia diaria cubre las reglas, no el formato del flujo. Estas fuentes se
 - **Antes de aceptar un cambio aquí:** `bash tooling/test-embedded-ads.sh` y `python3 tooling/test-media-host-fallback.py`. La comprobación de GitHub también las ejecuta.
 - **Lo que nunca se relaja:** no se salta sin la señal de anuncio, en títulos protegidos ni con datos de otro flujo. Cada una de esas condiciones evita perder vídeo.
 
+#### Mantenimiento de EMSG
+
+1. En la TV, compara `ads.inside` con el inicio y el final observados de la pausa. En `emsg:inicio+duración` ambos valores están en segundos. La línea se emite una vez por pausa y puede preceder a la llegada del segmento. Guarda la versión, la generación de reglas y los tiempos, sin direcciones ni identificadores.
+2. Si falta un intervalo, revisa [el lector UMP](../engine/content-filter/src/stream_videos.rs) y [el analizador EMSG](../engine/content-filter/src/stream_videos/emsg.rs). Comprueba que las partes 20, 21 y 22 comparten clave, que el segmento está completo y que el evento aparece antes de `moof` o `mdat` en los primeros 4096 bytes. Conserva el límite de cuatro prefijos por respuesta.
+3. Si aparece el intervalo pero falla el salto, comprueba la conversión de milisegundos a segundos en [streamed-ads.ts](../modules/playback/streamed-ads.ts) y la confirmación de llegada en [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts). Una pausa de la parte 69 tiene prioridad si se solapan. Nunca unas intervalos separados por contenido.
+4. Reproduce el fallo con datos sintéticos. Desde la raíz, ejecuta `npm run check`, `cargo test --locked --release --manifest-path engine/content-filter/Cargo.toml` y `cargo build --locked --release --manifest-path engine/content-filter/Cargo.toml`. Después ejecuta las dos pruebas de integración indicadas arriba. Comprueba un anuncio de tres segmentos contiguos y otro caso con un hueco que debe conservarse.
+5. Si se pierde contenido, desactiva la lectura con las reglas firmadas como se indica arriba. Los cambios del lector requieren un APK. Registra en [VALIDATION.md](VALIDATION.md) qué se comprobó en el equipo de desarrollo y qué se verificó en TV.
+
 ## Cierre del inicio combinado
 
 `initplayback` puede traer la respuesta del reproductor dentro del flujo de vídeo. Ahí no llegan ni la marca (capa 2) ni la poda (capa 3). Si esa petición se rechaza, el cliente pide `player`, que sí pasa por ambas. Cuesta un viaje más al servidor en cada vídeo, así que no se cierra por defecto.

@@ -19,6 +19,8 @@ Logical ownership: runtime adapter, playback, device capabilities, audio, captio
 
 ## 3. P1 — playback, display and audio
 
+For FluxShield segment events, follow the [EMSG maintenance procedure](FLUXSHIELD.md#mantenimiento-de-emsg). Keep byte parsing in Rust and playback decisions in the player module. Verify the native reader and browser together whenever the interval format changes.
+
 - Discover actual codec/profile/level, ABI, memory, display modes and HDR support. Use hardware decode when supported; rely on official engine fallback where available. Do not promise H.264, VP9, AV1, 4K60 or HDR on untested hardware.
 - Validate first frame, buffering, seeking, recovery, quality transitions, colorimetry and A/V sync. Preserve player state across lifecycle transitions. Avoid deriving capabilities from labels or device model strings.
 - Implement automatic frame-rate matching only with valid surfaces and real stream metadata. Respect system preferences, seamless-change support and API guards; deduplicate requests, reset on teardown, verify effective display mode. Evaluate Surface.setFrameRate and preferredDisplayModeId only where applicable.

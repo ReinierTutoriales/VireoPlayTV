@@ -96,9 +96,11 @@ Each one has a reading in [FLUXSHIELD.md, "Cómo leerlo en la TV"](../FLUXSHIELD
 
 ## Segment events when a cue is missing
 
-The [media header](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/media_header.proto) gives start and duration in milliseconds. [Event headers](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/src/utils/EmsgSegmentMetadata.ts) and [a web player using segment references](https://github.com/abilas-sivarajah/adblock-tube-gx-desktop/blob/ed55569f89705f34ae218c588a885ec3ca543123/src/renderer/player.js#L606-L636) inform this design. Our reader associates payloads by the one-byte media header id. It keeps up to four 4096-byte prefixes per response. A matching end and any declared size must agree. Initialization and partial segments are excluded.
+Read start and duration in milliseconds from fields 11 and 12 of UMP part 20. Match the first byte of each part 21 and the closing part 22 to the header id in field 1. The reader keeps up to four 4096-byte prefixes per response. A matching end and any declared size must agree. Initialization and partial segments are excluded.
 
 A distinct stitched video id identifies a candidate segment. An explicit finished flag or a declared ad duration shorter than that segment vetoes it. Only touching or overlapping intervals for the same playback key, title and stitched id merge. The last 16 ranges share the existing 4096-byte output budget after the older records. The page checks title, stream, age and cue overlap before applying the existing player, timing and protection checks. The TV timeline relationship remains a device hypothesis. Disable via the existing stream rule if that relationship fails.
+
+See the [EMSG maintenance procedure](../FLUXSHIELD.md#mantenimiento-de-emsg) for diagnostics, regression tests and rollback.
 
 ## Clock selection and confirmation
 
