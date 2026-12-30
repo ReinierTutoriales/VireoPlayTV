@@ -1799,7 +1799,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 Base `ea6c189` includes #248 and #249. The signed rules channel already carries generation `1798477613`, published on 2026-12-28. The APK build and device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed, so the engine must be rebuilt. The 33 patches apply in order over 27.lts.30. Verify version 0.1.28 (128), package and signing certificate.
-- Cobalt was read again up to main `761e8206` and proposal #14907: no 27.lts.31 and nothing to take. [#14895](https://github.com/youtube/cobalt/pull/14895) (portrait videos refused) corrects a check this version does not have. [#14899](https://github.com/youtube/cobalt/pull/14899) (sound counters after some 12 hours without a jump) applies here and waits for its merge.
+- Cobalt was read again up to main `761e8206` and proposal #14907: no 27.lts.31 and nothing to take. [#14895](https://github.com/youtube/cobalt/pull/14895) (portrait videos refused) was recorded here as a check this version does not have. That was wrong: see [the engine review after 0.1.28](#engine-telemetry-and-menu-after-0128). [#14899](https://github.com/youtube/cobalt/pull/14899) (sound counters after some 12 hours without a jump) applies here and waits for its merge.
 - TV checks follow publication. Install over 0.1.27 and check that preferences and sign-in survive, then startup, playback and ad blocking.
 - Then the [queue](#whole-sessions-simulated-in-a-browser-2026-12-28), [staying with the channel](#staying-with-the-channel-2026-12-28), the [menu](#every-menu-page-card-and-function-used-in-a-browser-2026-12-28) and [playback](#the-player-while-a-video-plays-2026-12-28).
 
@@ -2801,3 +2801,19 @@ Owner request: audit everything after 0.1.28 and keep what worked. Base `68b4cbb
 - **Reviewed without changes.** Quality and speed reports, Shorts links, the early browse counter, the rule watcher and bitflags 2.13.3 (registry checksum matches). `path_piece` exists in the pinned Cobalt revision, and patches 0001 and 0033 apply in order to the content engine files.
 - **Checks.** 527 tests, 50 Chromium sessions, 105 release Rust tests, types, lint, docs and every script of the `cobalt-tooling-guards` job.
 - **Not verified.** No Cobalt build, no integrated C++ tests and no TV. The other engine patches did not change and were not reviewed again.
+
+## Engine, telemetry and menu after 0.1.28
+
+Owner request: complete the audit with the parts the previous section left out. Two fixes came out of it: patch 0034 and FluxSkip with repeat.
+
+- **Portrait videos refused (patch 0034).** The pinned `MediaCodecBridge` compares width and height with the decoder's limits in one orientation. A decoder that declares only 1920×1080 refuses a 1080×1920 video or Short, and playback falls back to a lower size or does not start. The 0.1.28 note said this version had no such check; it does. The patch adapts [#14895](https://github.com/youtube/cobalt/pull/14895), merged in `main` and in the `27.lts` branch on 2026-12-28. Videos too large in both orientations are still refused, so the protection against 8K on a 4K decoder stays. How many TVs declare such limits is not known.
+- **Cobalt.** Read from `761e8206` to `main` `b2d74c06`, `27.lts` to `2e02d6d7` and proposals to #14940. `27.lts.30` is still the latest tag. Waiting for the next tag or a merge:
+  - [#14931](https://github.com/youtube/cobalt/pull/14931), open: a late DRM key callback can reach a closed player. The pinned code has the gap. Not taken, because it changes protected playback and is not merged.
+  - [#14821](https://github.com/youtube/cobalt/pull/14821): a seek that never ends, only if the server sends two experimental settings.
+  - [#13558](https://github.com/youtube/cobalt/pull/13558): a larger script cache for a faster start, tied to cache sizes of the next release.
+  - [#14939](https://github.com/youtube/cobalt/pull/14939), open and off by default: picture ahead of sound with Dolby passthrough after a cut.
+- **Dependencies.** npm packages, Rust 1.101.0, Node 26.15.1, direct and transitive crates, GitHub Actions and adblock-rust 0.14.0 are at their latest stable versions. `npm audit` reports none. The two adblock-rust commits after 0.14.0 share empty strings and add a test. Android SDK, NDK and sccache were not checked.
+- **Telemetry.** The table in [FLUXSHIELD.md](FLUXSHIELD.md) was compared with the packaged rules, patches 0016 and 0026 to 0029 and every address the app names. All match and the branch adds no destination. FluxClarity can now ask its existing service about direct Shorts links.
+- **Menu tools.** The logic behind every row was read, and the player's own menu entries. One fault found, reproduced in Chromium with the real bundle and fixed: with **Repeat this video** on, FluxSkip skipped the marked parts only the first time, because a repeated video keeps its session. The same happened when a finished video was played again from its start. Parts whose skip the viewer undid still stay. The highlight is offered again too.
+- **FluxSleep.** It had no complete session. Four were added for "end of the video": normal end, jump to the end, and both with repeat on. All stop playback; no fault found. After a jump to the very end, the queue's next video opens paused under the black screen.
+- **Checks.** The 34 patches apply in order to the pinned files. A host test compiles the size check from the patch. The four upstream test cases are in the patch and run only in an engine build. No Cobalt build and no TV.

@@ -358,6 +358,14 @@ describe('SmartSkipModule acceptance', () => {
     });
     expect(seeks).toHaveLength(2);
 
+    // Played again after its end, the undone part stays and there is no older skip to undo.
+    const { sessionId } = snapshot;
+    playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: 100 });
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 0 });
+    playback.updateSession({ sessionId, currentTimeSec: 10.1 });
+    expect(seeks).toHaveLength(2);
+    expect(skip.canUndoSkip()).toBe(false);
+
     skip.dispose();
     expect(scheduler.activeTimerCount()).toBe(0);
   });
@@ -484,6 +492,34 @@ describe('SmartSkipModule acceptance', () => {
     playback.startSession({ videoId: 'manualVideo02', durationSec: 90 });
     expect(skip.acceptManualSkip(prompt)).toBe(false);
     expect(seeks).toEqual([8, 0.2]);
+  });
+
+  it('skips a part again when the same video plays from its end back to the start', async () => {
+    const config = new ConfigurationStore();
+    await config.update((settings) => ({ ...settings, smartSkip: { ...settings.smartSkip, enabled: true } }));
+    const playback = new PlaybackStateMachine();
+    const onSeekTo = vi.fn();
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify([{ videoID: 'replayed_video', segments: [
+      { UUID: 'part', category: 'sponsor', actionType: 'skip', segment: [10, 25] },
+    ] }])));
+    const skip = new SmartSkipModule({ config, playback, fetchFn, onSeekTo });
+    skip.enable();
+    const { sessionId } = playback.startSession({ videoId: 'replayed_video', durationSec: 120 }).snapshot;
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 11 });
+    await vi.waitFor(() => expect(onSeekTo).toHaveBeenCalledTimes(1));
+
+    // Going back into the part, or back from the end, is the viewer's choice to see it.
+    playback.updateSession({ sessionId, currentTimeSec: 12 });
+    playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: 120 });
+    playback.updateSession({ sessionId, phase: 'seeking', currentTimeSec: 12 });
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 12 });
+    expect(onSeekTo).toHaveBeenCalledTimes(1);
+
+    playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: 120 });
+    playback.updateSession({ sessionId, phase: 'seeking', currentTimeSec: 0 });
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 11 });
+    expect(onSeekTo).toHaveBeenCalledTimes(2);
+    skip.dispose();
   });
 
   it('keeps a manual prompt while its position is unchanged and offers the part again after a rewind', async () => {

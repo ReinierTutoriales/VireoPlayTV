@@ -1779,6 +1779,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
         const player = findPlayer(video, 'seekTo');
         if (player?.seekTo) player.seekTo(0, true);
         else video.currentTime = 0;
+        runtime.smartSkip.restart();
         void video.play()?.catch(() => undefined);
         return;
       }

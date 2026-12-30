@@ -190,6 +190,8 @@ export class SmartSkipModule implements FeatureModule {
     );
     this.cleanups.push(
       this.playback.on('stateChanged', ({ previous, current }) => {
+        if (previous.phase === 'ended' && previous.sessionId === current.sessionId &&
+            current.phase !== 'ended' && current.currentTimeSec < 1) this.restart();
         // A timer may see a newer position than the stored snapshot, and late channel data or a new
         // speed reports none. Only a position that changed can expire the prompt.
         const manual = this.manualSegment;
@@ -286,6 +288,19 @@ export class SmartSkipModule implements FeatureModule {
     this.undone.uuids.add(record.segmentUuid);
     this.onSeekTo(record.fromSec, snap.sessionId);
     return true;
+  }
+
+  /**
+   * The same video plays again from its start: its parts are skipped or offered again, except those
+   * whose skip the viewer undid. A repeated video keeps its session, so nothing else resets them.
+   */
+  public restart(): void {
+    if (this.activeSessionId === 0) return;
+    this.dismissManual();
+    this.skippedUuidsInSession.clear();
+    for (const uuid of this.undone.uuids) this.skippedUuidsInSession.add(uuid);
+    this.highlightPrompted = false;
+    this.lastSkipRecord = null;
   }
 
   private isEffectiveEnabled(snapshot: PlaybackSessionSnapshot): boolean {

@@ -1,0 +1,104 @@
+diff --git a/cobalt/android/apk/app/src/main/java/dev/cobalt/media/MediaCodecBridge.java b/cobalt/android/apk/app/src/main/java/dev/cobalt/media/MediaCodecBridge.java
+index 23213f031aca8ed67a8aadd6b35302ddd72c50c7..564eed95ce0344b187a26b09ff82362a2fa0644d 100644
+--- a/cobalt/android/apk/app/src/main/java/dev/cobalt/media/MediaCodecBridge.java
++++ b/cobalt/android/apk/app/src/main/java/dev/cobalt/media/MediaCodecBridge.java
+@@ -95,6 +95,11 @@ class MediaCodecBridge {
+     return DecoderFramework.UNKNOWN;
+   }
+ 
++  @VisibleForTesting
++  static boolean isFrameSizeWithinBounds(int width, int height, int maxWidth, int maxHeight) {
++    return (width <= maxWidth && height <= maxHeight) || (height <= maxWidth && width <= maxHeight);
++  }
++
+   private final Object mNativeBridgeLock = new Object();
+ 
+   @GuardedBy("mNativeBridgeLock")
+@@ -493,16 +498,21 @@ class MediaCodecBridge {
+     // Fail when the stream is larger than the decoder supports, for example 8K on a 4K device.
+     // Starting the decoder anyway fails inside the vendor codec, which could lead to a platform
+     // crash. Only the upper bounds are checked, because isSizeSupported() also rejects sizes that
+-    // decoders play fine, such as odd heights.
+-    if (widthHint > videoCapabilities.getSupportedWidths().getUpper()
+-        || heightHint > videoCapabilities.getSupportedHeights().getUpper()) {
++    // decoders play fine, such as odd heights. Also allow streams that fit with width and height
++    // swapped, since some decoders advertise landscape-only upper bounds (for example, 1920x1080)
++    // while supporting portrait streams of the same size (for example, 1080x1920).
++    int maxSupportedWidth = videoCapabilities.getSupportedWidths().getUpper();
++    int maxSupportedHeight = videoCapabilities.getSupportedHeights().getUpper();
++    if (!isFrameSizeWithinBounds(widthHint, heightHint, maxSupportedWidth, maxSupportedHeight)) {
+       String message =
+           String.format(
+               Locale.US,
+-              "%s doesn't support the frame size %dx%d",
++              "%s doesn't support the frame size %dx%d (max supported: %dx%d)",
+               decoderName,
+               widthHint,
+-              heightHint);
++              heightHint,
++              maxSupportedWidth,
++              maxSupportedHeight);
+       Log.e(TAG, message);
+       mediaCodec.release();
+       outCreateMediaCodecBridgeResult.mErrorMessage = message;
+diff --git a/cobalt/android/apk/app/src/test/java/dev/cobalt/media/MediaCodecBridgeTest.java b/cobalt/android/apk/app/src/test/java/dev/cobalt/media/MediaCodecBridgeTest.java
+index 5093c7bbb5a311cee2630237340d1115fd0dea5d..184a32c33424539eef5032a1bd4ac08be8ef3790 100644
+--- a/cobalt/android/apk/app/src/test/java/dev/cobalt/media/MediaCodecBridgeTest.java
++++ b/cobalt/android/apk/app/src/test/java/dev/cobalt/media/MediaCodecBridgeTest.java
+@@ -16,6 +16,8 @@
+ package dev.cobalt.media;
+ 
+ import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
+ 
+ import dev.cobalt.media.MediaCodecBridge.DecoderFramework;
+ import org.junit.Test;
+@@ -86,4 +88,47 @@ public class MediaCodecBridgeTest {
+     assertEquals(DecoderFramework.UNKNOWN, MediaCodecBridge.getDecoderFramework(""));
+     assertEquals(DecoderFramework.UNKNOWN, MediaCodecBridge.getDecoderFramework(null));
+   }
++
++  // Verifies that standard landscape playback (up to 1080p, odd heights, and unspecified hints)
++  // passes decoder upper-bound validation.
++  @Test
++  public void testIsFrameSizeWithinBounds_acceptsLandscapeWithinLimits() {
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(1920, 1080, 1920, 1080));
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(1280, 720, 1920, 1080));
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(1920, 1079, 1920, 1080));
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(0, 0, 1920, 1080));
++  }
++
++  // Verifies that portrait Shorts playback succeeds on TVs whose decoders advertise landscape-only
++  // upper bounds, and that landscape playback succeeds on portrait-advertised upper bounds.
++  @Test
++  public void testIsFrameSizeWithinBounds_acceptsSwappedOrientation() {
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(1080, 1920, 1920, 1080));
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(720, 1280, 1920, 1080));
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(1079, 1920, 1920, 1080));
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(2160, 3840, 3840, 2160));
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(1920, 1080, 1080, 1920));
++  }
++
++  // Verifies that genuinely oversized streams (such as 8K on a 4K decoder or 4K on a 1080p
++  // decoder) are still rejected in both landscape and portrait orientations.
++  @Test
++  public void testIsFrameSizeWithinBounds_rejectsOversizedStreamsInBothOrientations() {
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(7680, 4320, 3840, 2160));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(4320, 7680, 3840, 2160));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(3840, 2160, 1920, 1080));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(2160, 3840, 1920, 1080));
++  }
++
++  // Verifies that square streams within the shorter decoder bound pass, while square and
++  // off-by-one streams exceeding either bound in both orientations are rejected.
++  @Test
++  public void testIsFrameSizeWithinBounds_rejectsBoundaryAndSquareOverflows() {
++    assertTrue(MediaCodecBridge.isFrameSizeWithinBounds(1080, 1080, 1920, 1080));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(1200, 1200, 1920, 1080));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(1921, 1080, 1920, 1080));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(1080, 1921, 1920, 1080));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(1920, 1081, 1920, 1080));
++    assertFalse(MediaCodecBridge.isFrameSizeWithinBounds(1081, 1920, 1920, 1080));
++  }
+ }
