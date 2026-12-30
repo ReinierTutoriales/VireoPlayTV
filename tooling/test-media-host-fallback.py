@@ -65,7 +65,11 @@ struct Location {};
 #define MOJO_READ_DATA_FLAG_NONE 0
 using MojoResult = int;
 
+#include <strings.h>
 namespace base {
+inline bool EqualsCaseInsensitiveASCII(const std::string& a, const char* b) {
+  return strcasecmp(a.c_str(), b) == 0;
+}
 template <typename T, size_t N = std::dynamic_extent> using span = std::span<T, N>;
 template <typename T> struct NoDestructor {
   T* value = new T();
@@ -220,7 +224,10 @@ inline GURL AppendQueryParameter(const GURL& u, std::string_view k, std::string_
 struct HttpRequestHeaders {
   static constexpr char kPostMethod[] = "POST";
   static constexpr char kContentLength[] = "Content-Length";
-  std::optional<std::string> GetHeader(std::string_view) const { return std::nullopt; }
+  std::optional<std::string> encoding;
+  std::optional<std::string> GetHeader(std::string_view name) const {
+    return name == "Content-Encoding" ? encoding : std::nullopt;
+  }
   void RemoveHeader(std::string_view) {}
 };
 struct HttpResponseHeaders { int response_code() const { return 200; } };
@@ -338,12 +345,16 @@ struct SimpleWatcher {
 }  // namespace mojo
 
 namespace network {
-struct DataElementBytes { base::span<const uint8_t> bytes() const { return {}; } };
+struct DataElementBytes {
+  std::vector<uint8_t> data;
+  const std::vector<uint8_t>& bytes() const { return data; }
+};
 struct DataElement {
   enum class Tag { kBytes, kDataPipe };
   Tag tag;
   Tag type() const { return tag; }
-  template <typename T> T As() const { return {}; }
+  DataElementBytes part{};
+  template <typename T> const T& As() const { return part; }
 };
 struct ResourceRequestBody {
   std::vector<DataElement> list;
@@ -464,6 +475,7 @@ template <> struct Proxy<mojom::URLLoaderFactory> : ProxyBase<mojom::URLLoaderFa
 }  // namespace mojo
 
 inline int host_changes = 0;
+inline size_t vireoplay_request_max_bytes() { return 64; }
 inline size_t vireoplay_stream_policy_max_bytes() { return 4096; }
 namespace cobalt::vireoplay {
 enum class ContentEngineCounter { kSkippedSize, kSkippedStatus, kSkippedType, kUnmarkedForm };
@@ -474,7 +486,13 @@ struct ContentEngineService {
   size_t JsonBufferLimit(const GURL&) const { return 0; }
   bool ShouldBlock(const GURL&, const std::string&, const std::string&, const std::string&) const { return false; }
   std::string PruneResponse(const std::string&, std::string b) const { return b; }
-  std::optional<std::vector<uint8_t>> MarkPlayerRequest(const GURL&, base::span<const uint8_t>, bool) const { return {}; }
+  mutable std::vector<uint8_t> seen;
+  mutable bool compressed = false;
+  std::optional<std::vector<uint8_t>> MarkPlayerRequest(const GURL&, base::span<const uint8_t> body, bool gzip) const {
+    seen.assign(body.begin(), body.end());
+    compressed = gzip;
+    return {};
+  }
   void RecordUnmarkedRequest(const GURL&, ContentEngineCounter) const {}
   void RecordSkippedResponse(const GURL&, ContentEngineCounter) const {}
   bool ShouldRewriteStreamResponse(const GURL&) const { return false; }
@@ -532,7 +550,8 @@ struct Test {
   Network network;
   mojo::Remote<mojom::URLLoaderFactory> factory;
   Page page;
-  explicit Test(const std::string& url = kFirst, bool replayable = true, bool keep_hosts = false) {
+  explicit Test(const std::string& url = kFirst, bool replayable = true, bool keep_hosts = false,
+                std::vector<DataElement> parts = {}, const char* encoding = nullptr) {
     host_changes = 0;
     if (!keep_hosts) ResetMediaHostsForTesting();
     URLLoaderFactoryBuilder builder;
@@ -546,6 +565,8 @@ struct Test {
     request.method = "POST";
     request.request_body = std::make_shared<ResourceRequestBody>();
     request.request_body->list = {{replayable ? DataElement::Tag::kBytes : DataElement::Tag::kDataPipe}};
+    if (!parts.empty()) request.request_body->list = std::move(parts);
+    if (encoding) request.headers.encoding = encoding;
     factory->CreateLoaderAndStart(page.loader.BindNewPipeAndPassReceiver(), 1, 0, request,
                                   page.receiver.BindNewPipeAndPassRemote(), {});
     Flush();
@@ -555,6 +576,22 @@ struct Test {
 #define CHECK(x) do { if (!(x)) { std::printf("line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 int main() {
+  {
+    const std::string player = "https://www.youtube.com/youtubei/v1/player";
+    auto* service = ContentEngineService::GetInstance();
+    const DataElement bytes{DataElement::Tag::kBytes, {{1, 2}}};
+    Test(player, true, false, {bytes, bytes}, "GZip");
+    CHECK(service->compressed && service->seen == std::vector<uint8_t>({1, 2, 1, 2}));
+    Test(player, true, false, std::vector<DataElement>(32, bytes));
+    CHECK(!service->compressed && service->seen.size() == 64);
+    service->seen.clear();
+    Test(player, true, false, std::vector<DataElement>(33, bytes));
+    Test(player, true, false, {bytes, {DataElement::Tag::kDataPipe}});
+    Test(player, true, false, {bytes, {DataElement::Tag::kBytes, {std::vector<uint8_t>(63)}}});
+    Test(player, true, false, {bytes, bytes}, "br");
+    Test(player, true, false, {bytes, bytes}, "gzip, deflate");
+    CHECK(service->seen.empty());
+  }
   // The second host comes from the URL itself; everything else stays as it is.
   CHECK(MediaHostFallbackUrl(GURL(kFirst))->spec() == kSecond);
   for (std::string url : {

@@ -1716,6 +1716,25 @@ mod tests {
         assert!(!page_blocks(handle, start, ""));
         assert!(!page_blocks(handle, start, "feed.shorts"));
         assert!(page_blocks(handle, start, SEEN));
+        for path in [
+            "source/youtube/c/TVHTML5",
+            "c/TVHTML5/extra/value/source/youtube?x=1",
+        ] {
+            let url = format!("https://rr1.googlevideo.com/initplayback/{path}");
+            assert!(!page_blocks(handle, &url, ""));
+            assert!(page_blocks(handle, &url, SEEN), "{url}");
+        }
+        for path in [
+            "source/youtube/c/TVHTML5_SIMPLY",
+            "source/youtube/c/WEB/c/TVHTML5",
+            "source/youtube/c/TVHTML5/dangling",
+            "source/youtube/c/TVHTML5?c=WEB",
+            "source/youtube/x/c/TVHTML5/v",
+            "source/youtube#c/TVHTML5",
+        ] {
+            let url = format!("https://rr1.googlevideo.com/initplayback/{path}");
+            assert!(!page_blocks(handle, &url, SEEN), "{url}");
+        }
         // Malformed options enable nothing.
         assert!(!page_blocks(handle, start, "ads.block-stream-start,=="));
         for url in [

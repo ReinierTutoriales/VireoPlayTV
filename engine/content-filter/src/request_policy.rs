@@ -114,8 +114,32 @@ impl StreamStart {
             return false;
         }
         let is_tv_start = path_and_query(request).is_some_and(|(path, query)| {
-            let has = |wanted: &str| pairs(query).any(|pair| pair == wanted);
-            path == "/initplayback" && has("source=youtube") && has("c=TVHTML5")
+            if path == "/initplayback" {
+                let has = |wanted: &str| pairs(query).any(|pair| pair == wanted);
+                return has("source=youtube") && has("c=TVHTML5");
+            }
+            // Path parameters come in key/value pairs. Never combine ambiguous
+            // client identities from the path and query or match inside a value.
+            let Some(params) = path.strip_prefix("/initplayback/") else {
+                return false;
+            };
+            if pairs(query).any(|p| p.starts_with("c=") || p.starts_with("source=")) {
+                return false;
+            }
+            let mut parts = params.split('/');
+            let (mut source, mut client) = (false, false);
+            while let Some(key) = parts.next() {
+                let Some(value) = parts.next() else {
+                    return false;
+                };
+                match (key, value) {
+                    ("source", "youtube") if !source => source = true,
+                    ("c", "TVHTML5") if !client => client = true,
+                    ("source" | "c" | "", _) | (_, "") => return false,
+                    _ => {}
+                }
+            }
+            source && client
         });
         is_tv_start && has_option(source_url, options(), &self.option)
     }

@@ -123,6 +123,8 @@ No se salta en contenido protegido, en directos ni cuando se desconoce la duraci
 | El vídeo pedido falla antes de tener metadatos, o no los tiene en 15 segundos, con la app visible y con conexión | Se retira hasta reiniciar la app. No cuentan el fallo de otro elemento, por ejemplo una vista previa, un corte de red ni un error a mitad de un vídeo que ya había empezado: antes cualquiera de ellos reabría la vía de anuncios. Tampoco cuenta un vídeo que el propio servicio declara no disponible (`playabilityStatus` distinto de `OK`). |
 | Más pausas publicitarias con la vía cerrada | Sigue cerrada. Antes se retiraba a la tercera y, en una sesión larga, volvía a abrir esta vía además de la otra. |
 
+La protección reactiva reconoce también pares completos en la ruta, por ejemplo `/initplayback/source/youtube/c/TVHTML5`. Se exige el cliente exacto. Una ruta ambigua, incompleta o con la identidad repetida en la consulta se deja pasar. Esta extensión solo se activa tras detectar publicidad. La regla de red para `oad` en la consulta sigue activa desde el primer vídeo.
+
 No es un ajuste y no se guarda en los del usuario. El registro local anota `ads.streamStart` con el estado y el motivo. El vídeo que revela el fallo puede tardar esos 15 segundos; los siguientes ya usan el camino normal. La regla llega por el canal firmado, pero solo actúa con un APK que la entienda.
 
 ## Cambio de forma al pedir el vídeo
@@ -226,7 +228,7 @@ Está en FluxShield, bajo «Versión de reglas». Suma lo ocurrido desde que se 
 | Cero modificadas tras reproducir varios vídeos | La marca de reproducción sin anuncios no se aplica: cuerpo distinto, otra ruta o motor sin reglas activas. |
 | Cero limpiadas del reproductor, con anuncios en pantalla | Comprobar primero las respuestas omitidas. El contador por sí solo no identifica la vía de entrega. |
 | Inicios de flujo permitidos | Solicitudes `initplayback` que ninguna regla bloqueó. Pueden llevar la respuesta del reproductor dentro del flujo, donde no llega el filtrado JSON. Si crece al ver un anuncio, la app cierra esa vía por sí sola: ver [Cierre del inicio combinado](#cierre-del-inicio-combinado). |
-| Solicitudes de reproducción con un cuerpo no admitido | El cuerpo supera 256 KiB, no es un único bloque en memoria o va comprimido con gzip y no se pudo abrir. |
+| Solicitudes de reproducción con un cuerpo no admitido | El cuerpo supera 256 KiB, contiene más de 32 bloques o datos fuera de memoria, usa una codificación no admitida o no se pudo descomprimir. Se conserva la solicitud original. |
 | Solicitudes de reproducción sin nada que cambiar | El cuerpo ya estaba marcado, no trae el contexto de reproducción o no es JSON legible, por ejemplo si va comprimido con otro método. |
 | Servidores de vídeo sustituidos | Veces que el primer servidor no contestó y siguió el segundo. Requiere el parche 0033. |
 | Esperas recortadas | Veces que `!vf-sabr` redujo una espera. Con cero y pantalla negra al empezar, mirar la fila siguiente. |
@@ -271,6 +273,8 @@ Las versiones siguientes corresponden a la revisión de la rama sobre 0.1.23. Pa
 
 - El vigilante compara también huellas SHA-256 del texto ordenado por archivo y señal de cliente. Un cambio de parámetros puede activar la alerta aunque las claves y rutas coincidan. Las etiquetas TVHTML5, mobile y other son indicios, incluso una exclusión puede mencionar TVHTML5. Revisar el diff antes de actualizar el inventario. El APK no recibe esos scripts.
 - En «Actividad desde el inicio», `browseBeforeRules` cuenta respuestas de navegación que llegaron a la decisión de reservar búfer antes de disponer de reglas. Incluye otras páginas además de Inicio. Comparar tras arranque en frío y al volver a Inicio, con la misma generación. El contador no identifica anuncios ni guarda direcciones. Evitar recargas o esperas forzadas sin reproducir el fallo en la TV.
+
+La carga de reglas se programa en `PreCreateThreads` para empezar al liberarse los trabajadores. Sigue siendo asíncrona. Una respuesta que llegue antes de tener reglas puede pasar intacta. Para las solicitudes a `player`, `get_watch` y `reel/reel_item_watch`, la ruta habitual lee un bloque sin copiarlo. Solo se unen fragmentos completos en memoria. Se reconoce gzip sin distinguir mayúsculas. No modificar cuerpos desconocidos ni ampliar la interceptación a orígenes opacos para compensar anuncios sin identificar.
 
 ## Cómo aislar una regresión
 

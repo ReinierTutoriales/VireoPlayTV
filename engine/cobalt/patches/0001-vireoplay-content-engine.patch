@@ -748,14 +748,16 @@ index 6781748..4a5cf92 100644
  #include "cobalt/memory/cobalt_memory_attribution_manager.h"
  #include "cobalt/shell/browser/migrate_storage_record/migration_manager.h"
  #include "cobalt/shell/browser/shell_content_browser_client.h"
-@@ -676,6 +677,7 @@ int CobaltBrowserMainParts::PreCreateThreads() {
- }
- 
- int CobaltBrowserMainParts::PreMainMessageLoopRun() {
+@@ -648,6 +649,9 @@
+ int CobaltBrowserMainParts::PreCreateThreads() {
++  // Queue before the browser releases its worker threads. Never wait for
++  // rule compilation on the startup or URL loader sequence.
 +  vireoplay::ContentEngineService::GetInstance()->InitializeBundledRulesAsync();
-   StartMetricsRecording();
-   LogStabilityMetricsCapacity("PreMainMessageLoopRun");
- 
+ #if !BUILDFLAG(COBALT_IS_RELEASE_BUILD)
+   LOG(INFO) << "Native CommandLine: "
+             << base::CommandLine::ForCurrentProcess()->GetCommandLineString();
+ #endif
+ #if BUILDFLAG(IS_ANDROIDTV)
 diff --git a/cobalt/browser/cobalt_content_browser_client.cc b/cobalt/browser/cobalt_content_browser_client.cc
 index 7326022..0c1cb4c 100644
 --- a/cobalt/browser/cobalt_content_browser_client.cc
@@ -2082,7 +2084,7 @@ new file mode 100644
 index 0000000..bb2deb4
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc
-@@ -0,0 +1,1101 @@
+@@ -0,0 +1,1119 @@
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
@@ -2437,7 +2439,8 @@ index 0000000..bb2deb4
 +                     const char* method = "GET",
 +                     bool wait_for_completion = true,
 +                     const std::string* request_body = nullptr,
-+                     bool gzip = false) {
++                     const char* encoding = nullptr,
++                     bool split = false) {
 +    TestURLLoaderClient local_client;
 +    TestURLLoaderClient* client = out_client ? out_client : &local_client;
 +
@@ -2446,12 +2449,18 @@ index 0000000..bb2deb4
 +    request.method = method;
 +    request.destination = destination;
 +    if (request_body) {
++      const auto bytes = base::as_byte_span(*request_body);
++      const auto first = split ? bytes.first(bytes.size() / 2) : bytes;
 +      request.request_body =
-+          network::ResourceRequestBody::CreateFromCopyOfBytes(
-+              base::as_byte_span(*request_body));
++          network::ResourceRequestBody::CreateFromCopyOfBytes(first);
++      if (split) {
++        const auto rest = bytes.subspan(first.size());
++        request.request_body->AppendBytes(
++            std::vector<uint8_t>(rest.begin(), rest.end()));
++      }
 +    }
-+    if (gzip) {
-+      request.headers.SetHeader("Content-Encoding", "gzip");
++    if (encoding) {
++      request.headers.SetHeader("Content-Encoding", encoding);
 +    }
 +    if (initiator) {
 +      request.request_initiator = url::Origin::Create(GURL(initiator));
@@ -2575,13 +2584,14 @@ index 0000000..bb2deb4
 +  FakeTerminalURLLoaderFactory terminal;
 +  terminal.SetResponse("application/json", "{}");
 +  auto factory = BuildInterceptedFactory(&terminal);
-+  auto send = [&](const std::string& body) {
++  auto send = [&](const std::string& body, const char* encoding = "gzip",
++                  bool split = false) {
 +    TestURLLoaderClient client;
 +    EXPECT_EQ(ExecuteRequest(factory.get(), GURL(kPlayerUrl),
 +                             network::mojom::RequestDestination::kEmpty,
 +                             &client, kTvOrigin, "POST",
 +                             /*wait_for_completion=*/true, &body,
-+                             /*gzip=*/true),
++                             encoding, split),
 +              net::OK);
 +    return terminal.last_request_body();
 +  };
@@ -2594,6 +2604,16 @@ index 0000000..bb2deb4
 +            R"({"playbackContext":{"contentPlaybackContext":)"
 +            R"({"isInlinePlaybackNoAd":true,"vis":0}}})");
 +  EXPECT_EQ(terminal.last_content_encoding(), "");
++  const std::string expected = terminal.last_request_body();
++  EXPECT_EQ(send(compressed, "GZip", true), expected);
++  EXPECT_EQ(terminal.last_content_encoding(), "");
++  const std::string plain =
++      R"({"playbackContext":{"contentPlaybackContext":{"vis":0}}})";
++  EXPECT_EQ(send(plain, nullptr, true), expected);
++  for (const char* coding : {"br", "gzip, deflate"}) {
++    EXPECT_EQ(send(plain, coding, true), plain);
++    EXPECT_EQ(terminal.last_content_encoding(), coding);
++  }
 +  // Truncated, not gzip, or with nothing to mark: sent as it came.
 +  std::string other;
 +  ASSERT_TRUE(compression::GzipCompress(
@@ -3189,7 +3209,7 @@ new file mode 100644
 index 0000000..0348ca8
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc
-@@ -0,0 +1,780 @@
+@@ -0,0 +1,826 @@
 +#include "cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h"
 +
 +#include <algorithm>
@@ -3202,6 +3222,7 @@ index 0000000..0348ca8
 +#include <vector>
 +
 +#include "base/containers/span.h"
++#include "base/strings/string_util.h"
 +#include "base/functional/bind.h"
 +#include "base/location.h"
 +#include "base/logging.h"
@@ -3831,26 +3852,34 @@ index 0000000..0348ca8
 +  }
 +
 +  // A copy of `request` whose player request body is marked as playback
-+  // without ads, or std::nullopt to send it unchanged. Only a POST body held in
-+  // one in-memory element is read; any other body is left alone.
++  // without ads, or std::nullopt to send the original request unchanged.
 +  static std::optional<network::ResourceRequest> MarkPlayerRequest(
 +      const ContentEngineService& service,
 +      const network::ResourceRequest& request) {
 +    if (request.method != net::HttpRequestHeaders::kPostMethod ||
-+        !request.request_body) {
++        !request.request_body || !service.IsEnabled()) {
 +      return std::nullopt;
 +    }
-+    const std::vector<network::DataElement>& elements =
-+        *request.request_body->elements();
-+    if (elements.size() != 1 ||
-+        elements[0].type() != network::DataElement::Tag::kBytes) {
++    const auto path = request.url.path_piece();
++    if (path != "/youtubei/v1/player" && path != "/youtubei/v1/get_watch" &&
++        path != "/youtubei/v1/reel/reel_item_watch") {
++      return std::nullopt;
++    }
++    const auto encoding = request.headers.GetHeader(kContentEncoding);
++    const bool gzip = encoding && base::EqualsCaseInsensitiveASCII(*encoding, "gzip");
++    if (encoding && !gzip && !base::EqualsCaseInsensitiveASCII(*encoding, "identity")) {
 +      service.RecordUnmarkedRequest(request.url,
 +                                    ContentEngineCounter::kUnmarkedForm);
 +      return std::nullopt;
 +    }
-+    const bool gzip = request.headers.GetHeader(kContentEncoding) == "gzip";
-+    std::optional<std::vector<uint8_t>> body = service.MarkPlayerRequest(
-+        request.url, elements[0].As<network::DataElementBytes>().bytes(), gzip);
++    std::vector<uint8_t> storage;
++    const auto input = PlayerBytes(request, storage);
++    if (!input) {
++      service.RecordUnmarkedRequest(request.url,
++                                    ContentEngineCounter::kUnmarkedForm);
++      return std::nullopt;
++    }
++    auto body = service.MarkPlayerRequest(request.url, *input, gzip);
 +    if (!body) {
 +      return std::nullopt;
 +    }
@@ -3866,6 +3895,43 @@ index 0000000..0348ca8
 +      marked.headers.RemoveHeader(kContentEncoding);
 +    }
 +    return marked;
++  }
++
++  // A normal upload needs no copy. Only join bounded, in-memory player
++  // uploads. Never read a file, a pipe or a partially supported body.
++  static std::optional<base::span<const uint8_t>> PlayerBytes(
++      const network::ResourceRequest& request,
++      std::vector<uint8_t>& storage) {
++    const auto& elements = *request.request_body->elements();
++    constexpr size_t kMaxParts = 32;
++    if (elements.empty() || elements.size() > kMaxParts) {
++      return std::nullopt;
++    }
++    if (elements.size() == 1) {
++      if (elements.front().type() != network::DataElement::Tag::kBytes) {
++        return std::nullopt;
++      }
++      return base::span<const uint8_t>(
++          elements.front().As<network::DataElementBytes>().bytes());
++    }
++    const size_t limit = vireoplay_request_max_bytes();
++    size_t total = 0;
++    for (const auto& element : elements) {
++      if (element.type() != network::DataElement::Tag::kBytes) {
++        return std::nullopt;
++      }
++      const size_t size = element.As<network::DataElementBytes>().bytes().size();
++      if (size > limit - total) {
++        return std::nullopt;
++      }
++      total += size;
++    }
++    storage.reserve(total);
++    for (const auto& element : elements) {
++      const auto& bytes = element.As<network::DataElementBytes>().bytes();
++      storage.insert(storage.end(), bytes.begin(), bytes.end());
++    }
++    return base::span<const uint8_t>(storage);
 +  }
 +
 +  void Clone(mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver)
