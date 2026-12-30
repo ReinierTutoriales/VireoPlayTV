@@ -385,12 +385,21 @@ describe('SmartSkipModule acceptance', () => {
       100,
     );
 
+    const mixed = normalizeSegmentsByPolicy([
+      { uuid: 'a1', category: 'intro', startSec: 0, endSec: 12 },
+      { uuid: 'm1', category: 'selfpromo', startSec: 5, endSec: 8 },
+      { uuid: 'a2', category: 'sponsor', startSec: 10, endSec: 20 },
+      { uuid: 'a3', category: 'intro', startSec: 21, endSec: 30 },
+    ], policies, 100);
+    expect(mixed.map(({ policy, startSec, endSec }) => [policy, startSec, endSec])).toEqual([
+      ['auto', 0, 20], ['manual', 5, 8], ['auto', 21, 30],
+    ]);
     expect(normalized).toHaveLength(2);
     expect(normalized[0]).toMatchObject({ policy: 'auto', startSec: 0, endSec: 20 });
     expect(normalized[1]).toMatchObject({ policy: 'manual', startSec: 18, endSec: 30 });
   });
 
-  it('emits manual prompt for manual-policy categories without auto-seeking', async () => {
+  it.each(['event', 'before-event', 'inside'])('checks a manual prompt against the current position (%s)', async (mode) => {
     const config = new ConfigurationStore();
     await config.load();
     await config.update((s) => ({
@@ -404,8 +413,11 @@ describe('SmartSkipModule acceptance', () => {
     const prompted = Promise.withResolvers<undefined>();
     const videoId = 'manualVideo01';
 
+    let dismissed = 0;
     const skip = new SmartSkipModule({
       config,
+      onManualDismiss: () => { dismissed += 1; },
+      ...(mode === 'before-event' ? { readMediaTime: () => 0 } : {}),
       playback,
       fetchFn: async () =>
         new Response(
@@ -413,7 +425,7 @@ describe('SmartSkipModule acceptance', () => {
             {
               videoID: videoId,
               segments: [
-                { UUID: 'intro-1', category: 'intro', actionType: 'skip', segment: [0, 8] },
+                { UUID: 'intro-1', category: 'intro', actionType: 'skip', segment: [0.1, 8] },
               ],
             },
           ]),
@@ -439,6 +451,19 @@ describe('SmartSkipModule acceptance', () => {
     expect(seeks).toHaveLength(0);
     expect(prompts).toHaveLength(1);
     expect(prompts[0]?.segment.category).toBe('intro');
+
+    if (mode !== 'inside') {
+      const stale = prompts[0];
+      if (!stale) throw new Error('missing prompt');
+      if (mode === 'event') {
+        playback.updateSession({ sessionId: snapshot.sessionId, currentTimeSec: 0 });
+        expect(dismissed).toBe(1);
+      }
+      expect(skip.acceptManualSkip(stale)).toBe(false);
+      expect(seeks).toEqual([]);
+      expect(dismissed).toBe(1);
+      return;
+    }
 
     // Accepting the prompt skips with an undo record, like an automatic skip.
     const prompt = prompts[0];

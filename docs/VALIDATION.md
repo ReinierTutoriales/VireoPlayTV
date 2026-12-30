@@ -2773,3 +2773,11 @@ Owner request, with the owner's conditions. Base `66fc344`. Host-verified only.
 - With an automatic dub, no default and an empty format list, the session used to consume its only selection attempt. Keep it pending until the existing player sync supplies formats. If the selected track ID changes during the wait, leave that selection alone. No new timer or listener.
 - A valid role followed by a truncated pair used to authorize a switch. Validate all short pairs before using the role. Malformed metadata and contradictory roles now keep the current track. Missing tags on a known format still allow the single alternative.
 - Regression coverage in tests/regression/player-api.test.ts includes empty and late lists, a manual change, repeated sync, invalid tails and conflicting roles. Pending on Android TV with an actual multi-audio title. No change to native playback or filtering.
+
+## Segment handoff and Shorts after 59c5447
+
+- Reproduced a stale remote action after rewind, two overlapping automatic jumps separated in sort order by a manual segment, and a missing Shorts ID. Recheck the live position at acceptance and retire the prompt on leaving its interval. Merge only within each policy, keeping the existing 50 ms tolerance. A manual interval cannot extend an automatic jump.
+- FluxClarity recognizes direct Shorts links on relative paths and supported YouTube hosts. Collections remain excluded. No new request type or playback endpoint. The reviewed segment client reference is now ce241a1. The TV already reads the channel ID locally and schedules skips only while playing.
+- Effective duration would need the union of enabled automatic intervals clipped to a known VOD duration, excluding manual choices and accounting for undo. Keep the actual playback clock. SABR prefetch and response modification remain experimental. Before adoption compare identical seeks on ARMv7 for time to resumed frames, bytes and peak memory, including protected playback and slow networks.
+- TV checks pending for D-pad rewind during a prompt, mixed marks and recycled Shorts cards. Host tests do not establish device latency or live card markup.
+- Passed locally on this change: 524 tests, 49 Chromium sessions with simulated native services, typecheck, lint, bundle, upstream watch, APK verifier fixtures and native Java logic.

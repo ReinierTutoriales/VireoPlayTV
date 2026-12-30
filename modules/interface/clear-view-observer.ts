@@ -23,7 +23,7 @@ const MAX_PENDING_CARDS = 24;
 
 const CLEAR_VIEW_ROOT_SELECTOR = 'ytlr-app, ytlr-browse-renderer, #browse-page, main';
 export const CLEAR_VIEW_CARD_SELECTOR =
-  'yt-lockup-view-model, ytlr-tile-renderer, a[href*="v="], [data-video-id]';
+  'yt-lockup-view-model, ytlr-tile-renderer, a[href*="v="], a[href*="/shorts/"], [data-video-id]';
 const CLEAR_VIEW_ORDERED_TITLE_SELECTORS = [
   'yt-lockup-metadata-view-model > yt-core-attributed-string',
   'ytlr-tile-metadata-renderer > div > yt-formatted-string',
@@ -413,6 +413,8 @@ export function extractVideoIdFromElement(el: Element): string | null {
   }
   const href = el.getAttribute('href');
   if (href) {
+    const short = /^(?:https:\/\/(?:(?:www|m)\.)?youtube\.com)?\/shorts\/([A-Za-z0-9_-]{11})\/?(?:[?#]|$)/.exec(href);
+    if (short?.[1]) return short[1];
     const match = href.match(/[?&]v=([A-Za-z0-9_-]{11})(?:[&#]|$)/);
     if (match?.[1]) {
       return match[1];

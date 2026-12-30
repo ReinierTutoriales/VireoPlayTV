@@ -109,9 +109,11 @@ export class SmartSkipModule implements FeatureModule {
   private readonly playback: PlaybackStateMachine;
   private readonly fetchFn: FetchLike;
   private readonly scheduler: Scheduler;
-  private readonly readMediaTime: (() => number | undefined) | undefined;
+  private readonly readMediaTime: ((manual?: boolean) => number | undefined) | undefined;
   private readonly onSeekTo: (targetTimeSec: number, sessionId: number) => void;
   private readonly onManualPrompt: ((prompt: ManualSkipPrompt) => void) | undefined;
+  private readonly onManualDismiss: (() => void) | undefined;
+  private manualSegment: SponsorSegment | null = null;
   private readonly onAutoSkip: ((category: SponsorCategory) => void) | undefined;
   private readonly deferForAd: (() => boolean) | undefined;
   private readonly onHighlightPrompt: ((sessionId: number) => void) | undefined;
@@ -142,8 +144,9 @@ export class SmartSkipModule implements FeatureModule {
     readonly playback: PlaybackStateMachine;
     readonly fetchFn?: FetchLike;
     readonly scheduler?: Scheduler;
-    readonly readMediaTime?: () => number | undefined;
+    readonly readMediaTime?: (manual?: boolean) => number | undefined;
     readonly onSeekTo: (targetTimeSec: number, sessionId: number) => void;
+    readonly onManualDismiss?: () => void;
     readonly onManualPrompt?: (prompt: ManualSkipPrompt) => void;
     /** Called after a segment was skipped without asking. */
     readonly onAutoSkip?: (category: SponsorCategory) => void;
@@ -162,6 +165,7 @@ export class SmartSkipModule implements FeatureModule {
     this.scheduler = deps.scheduler ?? defaultScheduler;
     this.onSeekTo = deps.onSeekTo;
     this.onManualPrompt = deps.onManualPrompt;
+    this.onManualDismiss = deps.onManualDismiss;
     this.onAutoSkip = deps.onAutoSkip;
     this.deferForAd = deps.deferForAd;
     this.onHighlightPrompt = deps.onHighlightPrompt;
@@ -186,6 +190,10 @@ export class SmartSkipModule implements FeatureModule {
     );
     this.cleanups.push(
       this.playback.on('stateChanged', ({ previous, current }) => {
+        // A timer may see a newer position than the stored snapshot. Expire on a fresh event only.
+        if (this.manualSegment && (current.currentTimeSec < this.manualSegment.startSec ||
+            current.currentTimeSec >= this.manualSegment.endSec || this.deferForAd?.() ||
+            !this.isEffectiveEnabled(current))) this.dismissManual();
         if (previous.sessionId === current.sessionId && previous.channelId !== current.channelId &&
             !this.isEffectiveEnabled(previous) && this.isEffectiveEnabled(current)) {
           const signal = this.playback.getActiveSignal();
@@ -441,6 +449,12 @@ export class SmartSkipModule implements FeatureModule {
     this.cache.set(cacheKey, entry);
   }
 
+  private dismissManual(): void {
+    if (!this.manualSegment) return;
+    this.manualSegment = null;
+    this.onManualDismiss?.();
+  }
+
   private recomputeSchedule(snapshot: PlaybackSessionSnapshot): void {
     this.clearPendingTimer();
     if (
@@ -499,6 +513,7 @@ export class SmartSkipModule implements FeatureModule {
   private offerHighlight(snapshot: PlaybackSessionSnapshot): void {
     if (this.highlightPrompted || this.scheduler.nowMs() - this.lastPromptAtMs < PROMPT_GAP_MS ||
         !this.canGoToHighlight()) return;
+    this.manualSegment = null;
     this.highlightPrompted = true;
     this.onHighlightPrompt?.(snapshot.sessionId);
   }
@@ -511,6 +526,7 @@ export class SmartSkipModule implements FeatureModule {
 
     if (segment.policy === 'manual') {
       this.lastPromptAtMs = this.scheduler.nowMs();
+      this.manualSegment = segment;
       this.onManualPrompt?.({
         sessionId: snapshot.sessionId,
         segment,
@@ -532,12 +548,16 @@ export class SmartSkipModule implements FeatureModule {
     const snapshot = this.playback.getSnapshot();
     if (
       !this.isEffectiveEnabled(snapshot) ||
-      prompt.sessionId !== snapshot.sessionId ||
+      prompt.sessionId !== snapshot.sessionId || this.manualSegment !== prompt.segment || this.deferForAd?.() ||
       !MANUAL_SKIP_PHASES.has(snapshot.phase)
     ) {
       return false;
     }
-    return this.skipPast(snapshot, prompt.segment);
+    // The remote can be pressed after a seek but before the next timeupdate.
+    const position = this.readMediaTime ? this.readMediaTime(true) : snapshot.currentTimeSec;
+    this.dismissManual();
+    if (position === undefined || !Number.isFinite(position) || position < prompt.segment.startSec) return false;
+    return this.skipPast({ ...snapshot, currentTimeSec: position }, prompt.segment);
   }
 
   private skipPast(snapshot: PlaybackSessionSnapshot, segment: SponsorSegment): boolean {
@@ -573,6 +593,7 @@ export class SmartSkipModule implements FeatureModule {
       this.fetchController.abort();
       this.fetchController = null;
     }
+    this.dismissManual();
     this.activeSegments = [];
     this.highlight = null;
     this.highlightPrompted = false;
@@ -609,17 +630,19 @@ export function normalizeSegmentsByPolicy(
 
   mapped.sort((a, b) => a.startSec - b.startSec || b.endSec - a.endSec);
 
-  // Merge overlapping intervals ONLY when they share the exact same policy (`auto` with `auto`),
-  // never collapsing `manual` segments into `auto` skips.
   const normalized: SponsorSegment[] = [];
+  // A manual interval between two overlapping automatic intervals must not split the jump.
+  const last: Partial<Record<SkipPolicy, number>> = {};
   for (const seg of mapped) {
-    const prev = normalized[normalized.length - 1];
-    if (prev && prev.policy === seg.policy && seg.startSec <= prev.endSec + 0.05) {
-      normalized[normalized.length - 1] = {
+    const index = last[seg.policy] ?? -1;
+    const prev = normalized[index];
+    if (prev && seg.startSec <= prev.endSec + 0.05) {
+      normalized[index] = {
         ...prev,
         endSec: Math.max(prev.endSec, seg.endSec),
       };
     } else {
+      last[seg.policy] = normalized.length;
       normalized.push(seg);
     }
   }

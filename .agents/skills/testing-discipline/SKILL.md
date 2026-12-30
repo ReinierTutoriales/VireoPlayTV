@@ -43,3 +43,5 @@ For residual ads, verify identical native options with the toggle on and off, le
 For queue changes, replay removal of the ad marker both before and after the final time update. Check seek completion and natural end, rebind the same element and assert that the requested video ends exactly once. A visible break can outlive a session, but its seek state cannot.
 
 For track selection, replay missing formats followed by complete metadata in the same session, including an intervening manual selection. Test a valid role followed by corrupt data as well as corrupt prefixes.
+
+For manual skip prompts test a rewind before and after the media event, and a timer ahead of the last snapshot. Interleave manual and automatic marks in overlap fixtures and preserve real gaps.
