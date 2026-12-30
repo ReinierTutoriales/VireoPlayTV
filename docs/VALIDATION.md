@@ -1796,7 +1796,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.29 release candidate
 
-Base `5026c08` includes #251. The packaged rules do not change: generation `1798477613`, already in the signed channel. The APK build and device checks are pending.
+Published [v0.1.29](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.29) on 2026-12-30 from `b00dd68`: work merged in #251 and #252. The packaged rules do not change: generation `1798477613`, already in the signed channel. The device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed and patch 0034 is new, so the engine must be rebuilt. This is the first compilation of patch 0034. Verify version 0.1.29 (129), package and signing certificate.
 - Cobalt `main` (`b2d74c06`) and `27.lts` (`2e02d6d7`) have not moved since [the engine review](#engine-telemetry-and-menu-after-0128), and `27.lts.30` is still the latest tag.
