@@ -152,6 +152,21 @@ Con el APK que lleve este cambio, durante un anuncio dentro del vídeo:
 | `streamed=""` también después | El cliente de TV no recibe este formato, o la opción no llega al motor | Comprobar la generación de reglas y la versión. Si están bien, hace falta una captura del tipo de respuesta, sin contenido |
 | `extra` cerca de 0 | La duración de la fuente no incluye el anuncio | El diseño no cubre este caso. Volver a investigar con ese dato |
 
+#### Mantenerlo al día
+
+La vigilancia diaria cubre las reglas, no el formato del flujo. Estas fuentes se revisan a mano antes de cada versión, desde el commit anotado, y el resultado se escribe en [VALIDATION.md](VALIDATION.md):
+
+| Fuente | Último commit leído | Qué mirar |
+|---|---|---|
+| [googlevideo](https://github.com/LuanRT/googlevideo) | Versión 5.2.0 | `protos/video_streaming`: `format_initialization_metadata`, `media_header`, el número de las partes 20, 42 y 69, y si aparece una definición de la 70 o la 71 |
+| [yt-dlp, rama de desarrollo](https://github.com/coletdjnz/yt-dlp-dev) | `886098f` | `sabr/processor.py`: cómo lee las marcas de pausa |
+| [omniplay](https://github.com/omniplay-player/omniplay) | `5834f3d` | `docs/qa` y `docs/youtube`: observaciones nuevas de anuncios cosidos |
+
+- **Si cambia un número de campo o de parte:** corregir [stream_videos.rs](../engine/content-filter/src/stream_videos.rs) y sus pruebas. Necesita APK. Mientras tanto el lector no reconoce el dato y el anuncio se ve; el vídeo sigue.
+- **Si el salto falla en la TV:** retirar la línea `!vf-stream-videos` en una generación nueva de reglas apaga la lectura sin APK. El salto que declara el propio reproductor sigue activo.
+- **Antes de aceptar un cambio aquí:** `bash tooling/test-embedded-ads.sh` y `python3 tooling/test-media-host-fallback.py`. La comprobación de GitHub también las ejecuta.
+- **Lo que nunca se relaja:** no se salta sin la señal de anuncio, en títulos protegidos ni con datos de otro flujo. Cada una de esas condiciones evita perder vídeo.
+
 ## Cierre del inicio combinado
 
 `initplayback` puede traer la respuesta del reproductor dentro del flujo de vídeo. Ahí no llegan ni la marca (capa 2) ni la poda (capa 3). Si esa petición se rechaza, el cliente pide `player`, que sí pasa por ambas. Cuesta un viaje más al servidor en cada vídeo, así que no se cierra por defecto.
