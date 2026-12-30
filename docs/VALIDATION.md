@@ -1794,9 +1794,18 @@ Build review before dispatch (cobalt-engine runs on `main` from 2026-12-18 to 20
 
 Release validation requires a gold ARMv7 APK and verification of its signature and version. The owner then uses it on TV; problems found are reported and fixed.
 
+### 0.1.29 release candidate
+
+Base `5026c08` includes #251. The packaged rules do not change: generation `1798477613`, already in the signed channel. The APK build and device checks are pending.
+
+- Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed and patch 0034 is new, so the engine must be rebuilt. This is the first compilation of patch 0034. Verify version 0.1.29 (129), package and signing certificate.
+- Cobalt `main` (`b2d74c06`) and `27.lts` (`2e02d6d7`) have not moved since [the engine review](#engine-telemetry-and-menu-after-0128), and `27.lts.30` is still the latest tag.
+- TV checks follow publication. Install over 0.1.28 and check that preferences and sign-in survive, then startup, playback and ad blocking.
+- Then a [vertical video and a Short](#engine-telemetry-and-menu-after-0128), FluxSkip with "Repeat this video" on and [after a rewind](#audit-of-the-branch-after-68b4cbb), and [declared quality and original audio](#declared-quality-and-original-audio-after-0128).
+
 ### 0.1.28 release candidate
 
-Base `ea6c189` includes #248 and #249. The signed rules channel already carries generation `1798477613`, published on 2026-12-28. The APK build and device checks are pending.
+Published [v0.1.28](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.28) on 2026-12-28 from `7e06bea`: work merged in #248 to #250. APK of 83,098,371 bytes, SHA-256 `1200e318efb1379a48c8ed3a7ab5a70576e33514217e8ac1f2f0c7d9b174b6ba`. The signed rules channel carries generation `1798477613`. The device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed, so the engine must be rebuilt. The 33 patches apply in order over 27.lts.30. Verify version 0.1.28 (128), package and signing certificate.
 - Cobalt was read again up to main `761e8206` and proposal #14907: no 27.lts.31 and nothing to take. [#14895](https://github.com/youtube/cobalt/pull/14895) (portrait videos refused) was recorded here as a check this version does not have. That was wrong: see [the engine review after 0.1.28](#engine-telemetry-and-menu-after-0128). [#14899](https://github.com/youtube/cobalt/pull/14899) (sound counters after some 12 hours without a jump) applies here and waits for its merge.
