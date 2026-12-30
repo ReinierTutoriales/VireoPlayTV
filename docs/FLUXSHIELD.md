@@ -122,14 +122,14 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 
 | Paso | Qué ocurre | Dónde |
 |---|---|---|
-| 1. Aprender | El primer anuncio embebido que el reproductor no declara se ve. Se activa la opción `ads.read-stream` durante un día. | [streamed-ads.ts](../modules/playback/streamed-ads.ts) |
+| 1. Aprender | El primer anuncio embebido que el reproductor no declara se ve. Se activa la opción `ads.read-stream` durante 30 días, que se renuevan con cada anuncio de este tipo. | [streamed-ads.ts](../modules/playback/streamed-ads.ts) |
 | 2. Leer | El motor recorre las cabeceras del flujo según pasa. Salta los datos de vídeo por su tamaño, sin analizarlos, y no cambia un solo byte. Guarda en memoria los últimos 32 vídeos descritos. | [stream_videos.rs](../engine/content-filter/src/stream_videos.rs), regla `!vf-stream-videos` |
 | 3. Emparejar | Con el anuncio en pantalla se busca cuál es: el que nombra el reproductor o, si no lo nombra, aquel cuya duración explica por sí sola todo lo que la fuente dura de más. Con varios anuncios se usa el orden del flujo, solo si la pausa abre el vídeo. | `streamedAdLength` |
 | 4. Saltar | Se avanza desde el inicio de la pausa la duración del anuncio. Ese inicio se toma algo antes, nunca después, para no perder vídeo: puede quedar hasta medio segundo de anuncio. | [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts) |
 
 **Coste.** Sin anuncios embebidos, ninguno: el vídeo conserva su canal original. Con la opción activa, el proceso nativo copia el vídeo que pasa, como ya hace con las respuestas pequeñas.
 
-**Qué sigue sin saltarse.** El primero de cada día, un anuncio en el que se entra a mitad con un salto, varias pausas distintas en un mismo vídeo si el reproductor no nombra el anuncio, los títulos protegidos y los directos.
+**Qué sigue sin saltarse.** El primero que llega a la TV, o el primero tras 30 días sin ninguno; un anuncio en el que se entra a mitad con un salto, varias pausas distintas en un mismo vídeo si el reproductor no nombra el anuncio, los títulos protegidos y los directos.
 
 **Sin confirmar en TV.** El formato sale de clientes que ya leen este flujo y las pruebas usan flujos construidos con él. No hay ninguna captura de un anuncio embebido en el cliente de TV. La línea `ads.inside` del registro muestra en `named` si el reproductor nombra el anuncio y en `streamed` qué duraciones declaró el flujo, sin identificadores.
 

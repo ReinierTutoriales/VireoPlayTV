@@ -25,7 +25,7 @@ googlevideo checks the video id of parts 20 and 42 and warns when it is not the 
 ## Decision
 
 1. **Read, never rewrite.** `stream_videos.rs` walks the part headers as the bytes go by, in pieces of any size. It keeps the id, clip and length of the last 32 videos described. Media is passed over by its declared length. A broken sequence ends the reading of that response; the page always gets its bytes.
-2. **Only when it is needed.** Reading a large response means copying it through the loader. The signed rule `!vf-stream-videos read if ads.read-stream` turns it on, and the page asks for it only after an ad played inside a video and the player did not declare it. It lasts a day. Small responses that the loader already holds are read at no extra cost.
+2. **Only when it is needed.** Reading a large response means copying it through the loader. The signed rule `!vf-stream-videos read if ads.read-stream` turns it on, and the page asks for it only after an ad played inside a video and the player did not declare it. It lasts 30 days from the last such ad, so a TV that gets them does not learn it again. Small responses that the loader already holds are read at no extra cost.
 3. **The page decides.** The list travels with the counters (`streamVideos`), is read only while an ad plays inside the video, and is never stored or sent. The ad on screen is:
    - the video the player names, if it is not the requested one; or
    - the only other video, if its length accounts for all the time the timeline has beyond the video; or
@@ -48,7 +48,7 @@ The player's own clock for ads (`getCurrentTime(2)`, `getDuration(2)` while `get
 ## Consequences
 
 - It needs a new APK. Published engines read the rule as a comment.
-- Not covered: the first such ad of each day, a break entered by a seek, separate breaks of one video when the player does not name the ad, protected titles, live streams.
+- Not covered: the first such ad on a TV, or the first after 30 days without one, a break entered by a seek, separate breaks of one video when the player does not name the ad, protected titles, live streams.
 - The server still inserts the ad and may count the jump as not watched. Its reaction has not been measured.
 
 ## Verification

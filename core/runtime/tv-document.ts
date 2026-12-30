@@ -897,7 +897,7 @@ function startTvRuntime(
     const until = Number(view.localStorage.getItem(READ_STREAM_KEY));
     if (until - Date.now() <= READ_STREAM_MS) readStreamsUntil = until;
   } catch { /* Without storage it is learned again. */ }
-  /** Reads every stream for a day: an ad came inside a video and the player did not tell where. */
+  /** Reads every stream for 30 days: an ad came inside a video and the player did not tell where. */
   const askForStreams = (): void => {
     readStreamsUntil = Date.now() + READ_STREAM_MS;
     try { view.localStorage.setItem(READ_STREAM_KEY, String(readStreamsUntil)); } catch { /* As above. */ }

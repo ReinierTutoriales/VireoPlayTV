@@ -551,7 +551,7 @@ export const scenarios = [
       const before = window.nativeOptions ?? '';
       await host.until(() => (window.nativeOptions ?? '').includes('ads.read-stream'), 6000);
       return { before: before.includes('ads.read-stream'), after: window.nativeOptions.includes('ads.read-stream'),
-        kept: Number(localStorage.getItem('vireoplay.read-stream.v1')) > Date.now() + 80_000_000 };`,
+        kept: Number(localStorage.getItem('vireoplay.read-stream.v1')) > Date.now() + 29 * 86_400_000 };`,
     expect: { before: false, after: true, kept: true },
   },
   {

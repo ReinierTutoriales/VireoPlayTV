@@ -7,7 +7,8 @@
  * the jump and its checks are in stitched-ad-skipper.ts. See docs/adr/0008.
  *
  * Reading every stream costs a copy of the media, so it is asked for only after an ad played inside
- * a video and the player did not declare it, and kept for a day.
+ * a video and the player did not declare it, and kept for 30 days
+ * from the last one.
  */
 
 import { isRecord } from '../../core/validation/media-input.js';
@@ -15,7 +16,7 @@ import { type JoinedBreak, MAX_AD_SEC } from './stitched-ad-skipper.js';
 
 /** Response option the packaged `!vf-stream-videos` rule is gated on. */
 export const READ_STREAM_OPTION = 'ads.read-stream';
-export const READ_STREAM_MS = 86_400_000;
+export const READ_STREAM_MS = 30 * 86_400_000;
 
 export interface StreamedVideo {
   readonly id: string;
