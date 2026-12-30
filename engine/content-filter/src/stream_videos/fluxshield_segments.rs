@@ -14,12 +14,42 @@ struct Segment {
     size: Option<u64>,
     received: u64,
     prefix: Vec<u8>,
+    next_box: usize,
+    sealed: bool,
+}
+
+impl Segment {
+    // Read only through the first fragment header, even when the pipe splits a box.
+    // Still count all bytes so MEDIA_END can verify the size.
+    fn feed(&mut self, mut bytes: &[u8]) {
+        self.received = self.received.saturating_add(bytes.len() as u64);
+        while !self.sealed && !bytes.is_empty() {
+            let target = self.next_box + 8;
+            if target > MAX_PART_BYTES {
+                self.sealed = true;
+                return;
+            }
+            let take = bytes.len().min(target - self.prefix.len());
+            self.prefix.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.prefix.len() < target {
+                return;
+            }
+            let header = &self.prefix[self.next_box..];
+            let size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+            if matches!(&header[4..], b"moof" | b"mdat") || !(8..=MAX_PART_BYTES).contains(&size) {
+                self.sealed = true;
+                return;
+            }
+            self.next_box += size;
+        }
+    }
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Pending(Vec<Segment>);
+pub(super) struct SegmentReader(Vec<Segment>);
 
-impl Pending {
+impl SegmentReader {
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
@@ -69,6 +99,8 @@ impl Pending {
                 size,
                 received: 0,
                 prefix: Vec::new(),
+                next_box: 0,
+                sealed: false,
             });
         }
         Some(title)
@@ -80,9 +112,7 @@ impl Pending {
 
     pub(super) fn data(&mut self, key: u8, bytes: &[u8]) {
         if let Some(s) = self.0.iter_mut().find(|s| s.key == key) {
-            s.received = s.received.saturating_add(bytes.len() as u64);
-            let take = bytes.len().min(MAX_PART_BYTES - s.prefix.len());
-            s.prefix.extend_from_slice(&bytes[..take]);
+            s.feed(bytes);
         }
     }
 
@@ -92,7 +122,7 @@ impl Pending {
         if stream == 0 || s.size.is_some_and(|size| size != s.received) {
             return None;
         }
-        let id = identity(&s.prefix, s.received, s.end - s.start)?;
+        let id = stitched_video_id(&s.prefix, s.received, s.end - s.start)?;
         if id == s.title {
             return None;
         }
@@ -100,7 +130,7 @@ impl Pending {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        seen.ranges.insert(Range {
+        seen.ad_intervals.insert(AdInterval {
             stream,
             title: s.title,
             id,
@@ -112,7 +142,7 @@ impl Pending {
     }
 }
 
-fn identity(mut bytes: &[u8], mut remaining: u64, length_ms: u64) -> Option<String> {
+fn stitched_video_id(mut bytes: &[u8], mut remaining: u64, length_ms: u64) -> Option<String> {
     let mut id = None;
     while !bytes.is_empty() {
         let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
@@ -170,7 +200,7 @@ fn identity(mut bytes: &[u8], mut remaining: u64, length_ms: u64) -> Option<Stri
 }
 
 #[derive(Debug)]
-struct Range {
+struct AdInterval {
     stream: u32,
     title: String,
     id: String,
@@ -180,10 +210,10 @@ struct Range {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Ranges(VecDeque<Range>);
+pub(super) struct AdIntervals(VecDeque<AdInterval>);
 
-impl Ranges {
-    fn insert(&mut self, mut range: Range) {
+impl AdIntervals {
+    fn insert(&mut self, mut range: AdInterval) {
         // Merge only continuous coverage of the same creative. Never bridge a gap.
         self.0.retain(|r| {
             if r.stream == range.stream
@@ -220,6 +250,27 @@ impl Ranges {
                 text.truncate(before);
                 break;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_copying_at_media_even_across_split_headers() {
+        let mut bytes = vec![0; 65536];
+        bytes[..8].copy_from_slice(b"\0\0\0\x10styp");
+        bytes[16..24].copy_from_slice(b"\0\0\xff\xf0mdat");
+        for split in [1, 7, 16, 23, bytes.len()] {
+            let mut reader = SegmentReader::default();
+            reader.header(&[8, 1, 18, 1, b'v', 88, 0, 96, 10]);
+            for piece in bytes.chunks(split) {
+                reader.data(1, piece);
+            }
+            assert_eq!(reader.0[0].prefix.len(), 24);
+            assert_eq!(reader.0[0].received, 65536);
         }
     }
 }

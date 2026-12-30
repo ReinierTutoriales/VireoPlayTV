@@ -22,7 +22,7 @@
 //! Enabled by one line, `!vf-stream-videos read if <option>`, which older engines read as a comment.
 //! The option asks for every response; without it only those the loader already holds are read.
 
-mod emsg;
+mod fluxshield_segments;
 
 use crate::response::Options;
 use crate::stream_policy::{is_stream_url, read_varint};
@@ -87,7 +87,7 @@ struct Break {
 
 #[derive(Debug, Default)]
 struct Seen {
-    ranges: emsg::Ranges,
+    ad_intervals: fluxshield_segments::AdIntervals,
     videos: VecDeque<(Video, u32, Instant)>,
     breaks: VecDeque<(Break, u32, Instant)>,
 }
@@ -173,7 +173,7 @@ impl VideoLog {
                 found.start_ms, found.length_ms
             );
         }
-        seen.ranges.describe(&mut text);
+        seen.ad_intervals.describe(&mut text);
         text.pop();
         text
     }
@@ -218,7 +218,7 @@ pub struct StreamReader {
     stream: u32,
     /// The video its last media header named, so each is noted once.
     media: String,
-    pending: emsg::Pending,
+    segments: fluxshield_segments::SegmentReader,
     state: State,
     held: Vec<u8>,
 }
@@ -237,7 +237,7 @@ impl StreamReader {
             log: log.clone(),
             stream: stream_key(url),
             media: String::new(),
-            pending: emsg::Pending::default(),
+            segments: fluxshield_segments::SegmentReader::default(),
             state: State::Header,
             held: Vec::new(),
         })
@@ -250,7 +250,7 @@ impl StreamReader {
                 State::Media(key, left) => {
                     let step = usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len());
                     let key_byte = key.unwrap_or(bytes[0]);
-                    self.pending
+                    self.segments
                         .data(key_byte, &bytes[usize::from(key.is_none())..step]);
                     bytes = &bytes[step..];
                     self.state = match left - step as u64 {
@@ -289,11 +289,11 @@ impl StreamReader {
         match part {
             BREAKS_PART => read_breaks(&self.held, &self.log, self.stream),
             22 => {
-                self.pending.finish(self.held[0], self.stream, &self.log);
+                self.segments.finish(self.held[0], self.stream, &self.log);
             }
             MEDIA_PART => {
                 if let Some(id) = self
-                    .pending
+                    .segments
                     .header(&self.held)
                     .filter(|id| *id != self.media)
                 {
@@ -334,11 +334,11 @@ impl StreamReader {
             || (part == 22 && size != 1)
             || (part == 21 && size == 0)
         {
-            self.pending.clear();
+            self.segments.clear();
         }
         self.state = match usize::try_from(size) {
             Ok(1) if part == 22 => State::Read(22, 1),
-            Ok(_) if part == 21 && self.pending.active() => State::Media(None, size),
+            Ok(_) if part == 21 && self.segments.active() => State::Media(None, size),
             Ok(0) => State::Header,
             Ok(size)
                 if matches!(part, MEDIA_PART | VIDEO_PART | BREAKS_PART)

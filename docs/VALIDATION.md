@@ -2,6 +2,12 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## FluxShield segment reader after 8ae65a5
+
+The [segment reader](FLUXSHIELD.md#mantenimiento-de-emsg) retained 24 prefix bytes for a synthetic 65536-byte segment with a 16-byte leading box and an 8-byte media header. The previous fixed prefix rule would copy 4096 bytes. Five chunk sizes preserved the full byte count. This measures copied prefix length only. TV memory use and CPU time remain unmeasured.
+
+Host checks passed with 123 Rust release tests, formatting, Clippy, 563 TypeScript tests, Java logic, media fallback and 10 embedded browser sessions. The JavaScript bundle digest was unchanged.
+
 ## FluxShield segment events after f92f866
 
 [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#segment-events-when-a-cue-is-missing) describes segment timing and limits. A synthetic 40-second title with 15 extra seconds used three adjacent five-second EMSG segments, without an ad description or cue. Chromium passed the break and resumed at the expected boundary. The simulated bridge and the native byte reader were checked separately. Rust cases cover interleaving, gaps, conflicting identifiers, incomplete segments and text in media data.

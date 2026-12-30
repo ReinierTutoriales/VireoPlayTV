@@ -96,7 +96,7 @@ Each one has a reading in [FLUXSHIELD.md, "Cómo leerlo en la TV"](../FLUXSHIELD
 
 ## Segment events when a cue is missing
 
-Read start and duration in milliseconds from fields 11 and 12 of UMP part 20. Match the first byte of each part 21 and the closing part 22 to the header id in field 1. The reader keeps up to four 4096-byte prefixes per response. A matching end and any declared size must agree. Initialization and partial segments are excluded.
+Read start and duration in milliseconds from fields 11 and 12 of UMP part 20. Match the first byte of each part 21 and the closing part 22 to the header id in field 1. The FluxShield segment reader keeps up to four prefixes of at most 4096 bytes per response. It stops collecting at the first complete eight-byte `moof` or `mdat` header and continues counting the remaining bytes for size validation. A matching end and any declared size must agree. Initialization and partial segments are excluded.
 
 A distinct stitched video id identifies a candidate segment. An explicit finished flag or a declared ad duration shorter than that segment vetoes it. Only touching or overlapping intervals for the same playback key, title and stitched id merge. The last 16 ranges share the existing 4096-byte output budget after the older records. The page checks title, stream, age and cue overlap before applying the existing player, timing and protection checks. The TV timeline relationship remains a device hypothesis. Disable via the existing stream rule if that relationship fails.
 
@@ -122,7 +122,7 @@ In this order, and only with a TV reading in hand:
 
 | Piece | What it does here | Reaches the TV by |
 |---|---|---|
-| `stream_videos.rs` and four functions of `content_filter.h` | Reads parts 20–22, 42 and 69 with `stream_videos/emsg.rs` | APK |
+| `stream_videos.rs` and four functions of `content_filter.h` | Reads parts 20–22, 42 and 69 with `stream_videos/fluxshield_segments.rs` | APK |
 | Patch 0001: `CreateStreamReader`, `ReadStream`, `streamVideos` in the counters | Hands the bytes to the reader without changing them | APK |
 | Patch 0004: `ads.read-stream` among the accepted options | Lets the page ask for the reading | APK |
 | Rule `!vf-stream-videos read if ads.read-stream` | Turns the reading on; removing it turns everything off without a new APK | Signed channel |
