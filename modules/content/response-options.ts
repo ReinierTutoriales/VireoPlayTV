@@ -3,16 +3,18 @@ import {
   isChannelId,
   MAX_HIDDEN_CHANNELS,
 } from '../../core/configuration/configuration-store.js';
+import { READ_STREAM_OPTION } from '../playback/streamed-ads.js';
 import { ADS_SEEN_OPTION, STREAM_START_OPTION } from './stream-start-guard.js';
 
 /**
  * Option names the packaged FluxShield prune rules may gate on (`!vf-prune ... if <option>`,
- * `!vf-stream-start block if <option>`), and the total of ads seen that the request marking reads.
+ * `!vf-stream-start block if <option>`, `!vf-stream-videos read if <option>`), and the total of ads seen that the request marking reads.
  * The native bridge accepts exactly this set; keep it in step with CobaltActivity.
  */
 export const RESPONSE_OPTION_NAMES = [
   STREAM_START_OPTION,
   ADS_SEEN_OPTION,
+  READ_STREAM_OPTION,
   'clarity.paid-overlay',
   'clarity.end-screen',
   'clarity.signin-reminder',
@@ -37,10 +39,14 @@ const KNOWN_NAMES: ReadonlySet<string> = new Set(RESPONSE_OPTION_NAMES);
 
 /**
  * Encodes the user's FluxShield choices as the comma list the native prune rules read.
- * `blockStreamStart` and `adReports` are not settings: the stream start guard decides them.
+ * The last three are not settings: the stream start guard decides `blockStreamStart` and `adReports`,
+ * and an ad joined to a video decides `readStream`.
  */
-export function encodeResponseOptions(settings: ContentFilterSettings, blockStreamStart = false, adReports = 0): string {
+export function encodeResponseOptions(
+  settings: ContentFilterSettings, blockStreamStart = false, adReports = 0, readStream = false,
+): string {
   const entries: string[] = [];
+  if (readStream) entries.push(READ_STREAM_OPTION);
   if (blockStreamStart) entries.push(STREAM_START_OPTION);
   if (adReports > 0) entries.push(`${ADS_SEEN_OPTION}=${adReports}`);
   if (settings.hidePaidPromotionOverlay) entries.push('clarity.paid-overlay');

@@ -162,8 +162,8 @@
       const { at, seconds } = scenario.joined;
       const inside = () => video.currentTime >= at && video.currentTime < at + seconds - 0.05;
       video.addEventListener('timeupdate', () => mark(inside()));
-      player.getStatsForNerds = () => ({ debug_info: inside() ? 'SSAP, AD' : '' });
-      player.getProgressState = () => (inside() ? { current: video.currentTime - at, duration: seconds } : {});
+      if (!scenario.joined.undeclared) player.getStatsForNerds = () => ({ debug_info: inside() ? 'SSAP, AD' : '' });
+      if (!scenario.joined.undeclared) player.getProgressState = () => (inside() ? { current: video.currentTime - at, duration: seconds } : {});
     }
     video.addEventListener('ended', onEnded);
     window._yttv = { main: { instance: { resolveCommand(command) {

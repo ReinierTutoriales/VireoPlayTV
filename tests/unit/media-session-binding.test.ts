@@ -1826,7 +1826,7 @@ it('passes over an ad joined to the video with the position the player reports',
     expect(video.currentTime).toBe(15);
     // One line per break, with none of the player's own text beyond the mark.
     expect(lines.filter((line) => line.startsWith('ads.inside'))).toEqual([
-      'ads.inside protected=false mark="SSAP, AD" position=1.8 adLength=15 extra=15 start=closed',
+      'ads.inside protected=false mark="SSAP, AD" position=1.8 adLength=15 extra=15 start=closed named=none streamed=""',
     ]);
   } finally {
     vi.useRealTimers();

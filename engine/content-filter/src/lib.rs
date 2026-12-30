@@ -6,6 +6,7 @@ mod response;
 mod rotation;
 mod settings_entry;
 mod stream_policy;
+mod stream_videos;
 
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
@@ -17,6 +18,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
 use std::sync::{Mutex, RwLock};
+use stream_videos::{StreamReader, VideoLog};
 
 const MAX_RULES_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RULE_LINES: usize = 50_000;
@@ -29,6 +31,8 @@ struct Snapshot {
     /// Player request mark, from the `!vf-request` rules, if the snapshot has one.
     no_ad_playback: Option<request_policy::NoAdPlayback>,
     stream_start: Option<request_policy::StreamStart>,
+    /// Option that asks for every stream to be read, from the `!vf-stream-videos` rule.
+    stream_videos: Option<String>,
 }
 
 impl Snapshot {
@@ -39,6 +43,7 @@ impl Snapshot {
             stream_backoff_cap,
             no_ad_playback,
             stream_start,
+            stream_videos,
         } = compiled;
         Self {
             generation,
@@ -47,6 +52,7 @@ impl Snapshot {
             stream_backoff_cap,
             no_ad_playback,
             stream_start,
+            stream_videos,
         }
     }
 }
@@ -54,6 +60,8 @@ impl Snapshot {
 pub struct VireoplayContentFilter {
     update: Mutex<()>,
     active: RwLock<Snapshot>,
+    /// Kept across rule updates: what a stream carried does not depend on them.
+    videos: VideoLog,
 }
 
 /// Verifies a UTF-8 rule snapshot and builds its network and cosmetic matcher.
@@ -79,6 +87,7 @@ pub unsafe extern "C" fn vireoplay_content_filter_create(
     Box::into_raw(Box::new(VireoplayContentFilter {
         update: Mutex::new(()),
         active: RwLock::new(Snapshot::new(generation, compiled)),
+        videos: VideoLog::default(),
     }))
 }
 
@@ -179,6 +188,7 @@ unsafe fn compile_snapshot(
         let stream_backoff_cap = stream_policy::parse_cap(text)?;
         let no_ad_playback = request_policy::parse_rule(text)?;
         let stream_start = request_policy::parse_stream_start(text)?;
+        let stream_videos = stream_videos::parse_rule(text)?;
         domains::install();
         let mut filters = FilterSet::new(false);
         filters.add_filter_list(
@@ -194,6 +204,7 @@ unsafe fn compile_snapshot(
             stream_backoff_cap,
             no_ad_playback,
             stream_start,
+            stream_videos,
         })
     })
     .ok()
@@ -206,6 +217,7 @@ struct Compiled {
     stream_backoff_cap: Option<u32>,
     no_ad_playback: Option<request_policy::NoAdPlayback>,
     stream_start: Option<request_policy::StreamStart>,
+    stream_videos: Option<String>,
 }
 
 /// Returns whether the rule snapshot blocks the specified network request.
@@ -659,6 +671,98 @@ pub unsafe extern "C" fn vireoplay_content_filter_stream_rewrite(
         capped
     }))
     .unwrap_or(false)
+}
+
+/// Starts reading which videos the streaming response to `url` carries. Returns null when the active
+/// snapshot does not ask for it. `held` tells that the caller copies this response anyway; without
+/// it, the option named by the rule has to be in `options`.
+///
+/// # Safety
+/// A non-null `filter` must be a live handle, and `url` and `options` NULL or NUL-terminated
+/// strings. The reader is freed with [`vireoplay_stream_reader_destroy`]; it may outlive `filter`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vireoplay_stream_reader_create(
+    filter: *const VireoplayContentFilter,
+    url: *const c_char,
+    options: *const c_char,
+    held: bool,
+) -> *mut StreamReader {
+    // SAFETY: The caller keeps the handle live for this call.
+    let Some(filter) = (unsafe { filter.as_ref() }) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: Both are null or NUL-terminated per the contract.
+    let (url, options) = unsafe { (optional_str(url), optional_str(options)) };
+    catch_unwind(AssertUnwindSafe(|| {
+        let active = filter.active.read().ok()?;
+        let option = active.stream_videos.as_deref()?;
+        StreamReader::new(option, url?, options.unwrap_or(""), held, &filter.videos)
+    }))
+    .ok()
+    .flatten()
+    .map_or(ptr::null_mut(), |reader| Box::into_raw(Box::new(reader)))
+}
+
+/// Reads the next bytes of the response, in order. Nothing is changed or kept but the descriptions.
+///
+/// # Safety
+/// `reader` must be null or a live reader with no other call in progress, and `bytes` readable for
+/// `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vireoplay_stream_reader_read(
+    reader: *mut StreamReader,
+    bytes: *const u8,
+    length: usize,
+) {
+    if bytes.is_null() || length == 0 {
+        return;
+    }
+    // SAFETY: The caller gives this call the only access to the reader.
+    let Some(reader) = (unsafe { reader.as_mut() }) else {
+        return;
+    };
+    // SAFETY: bytes is non-null and readable for length bytes.
+    let bytes = unsafe { slice::from_raw_parts(bytes, length) };
+    let _ = catch_unwind(AssertUnwindSafe(|| reader.read(bytes)));
+}
+
+/// Frees a reader. NULL is valid.
+///
+/// # Safety
+/// `reader` must be null or a live reader that is not used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vireoplay_stream_reader_destroy(reader: *mut StreamReader) {
+    if !reader.is_null() {
+        // SAFETY: The caller gives up the reader made by the matching constructor.
+        drop(unsafe { Box::from_raw(reader) });
+    }
+}
+
+/// Writes the videos read lately as `id:length:age` in milliseconds, comma-separated and oldest
+/// first. Returns the length written, without a terminator, or 0 when there are none, `filter` is
+/// null or `out_buf` is too small.
+///
+/// # Safety
+/// A non-null `filter` must be a live handle, and `out_buf` writable for `out_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vireoplay_content_filter_stream_videos(
+    filter: *const VireoplayContentFilter,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> usize {
+    // SAFETY: The caller keeps the handle live for this call.
+    let Some(filter) = (unsafe { filter.as_ref() }) else {
+        return 0;
+    };
+    let Ok(text) = catch_unwind(AssertUnwindSafe(|| filter.videos.describe())) else {
+        return 0;
+    };
+    if out_buf.is_null() || text.len() > out_cap {
+        return 0;
+    }
+    // SAFETY: out_buf is writable for out_cap >= text.len() bytes and cannot overlap a new string.
+    unsafe { ptr::copy_nonoverlapping(text.as_ptr(), out_buf, text.len()) };
+    text.len()
 }
 
 /// Largest request body, in bytes, that [`vireoplay_content_filter_rewrite_request`] inspects.

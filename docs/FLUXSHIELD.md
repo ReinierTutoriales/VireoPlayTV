@@ -103,7 +103,8 @@ Si un anuncio escapa a las capas de red, se distinguen los casos por la duració
 |---|---|---|
 | Anuncio con fuente propia | `ad-showing`, fuente de 180 segundos o menos y al menos 5 segundos más corta que el vídeo, según los datos del propio vídeo | Se salta al final del anuncio. Hasta 6 saltos por pausa. |
 | Anuncio cosido por el servidor dentro del vídeo | `ad-showing`, el reproductor lo declara (`SSAP, AD`) con su posición y duración, y la fuente dura lo que el vídeo más el anuncio | Tras un segundo de comprobación se avanza justo lo que le queda al anuncio. Hasta 6 saltos por pausa. |
-| Anuncio cosido sin esa declaración | `ad-showing` y falta alguno de esos datos | No se salta: se podría perder vídeo. Queda la aceleración residual, si está encendida. |
+| Anuncio cosido que el reproductor no declara | `ad-showing`, la pausa se vio empezar y el propio flujo de vídeo declara cuánto dura el anuncio | Tras un segundo se avanza hasta el final del anuncio, calculado desde donde empezó la pausa. Ver el apartado siguiente. |
+| Anuncio cosido sin ninguno de esos datos | `ad-showing` y ni el reproductor ni el flujo aclaran cuál es | No se salta: se podría perder vídeo. Queda la aceleración residual, si está encendida. |
 
 No se salta en contenido protegido, en directos ni cuando se desconoce la duración del vídeo. Un anuncio más largo que el vídeo tampoco se salta. El servidor puede contar el salto como anuncio no visto; no se ha medido si reacciona. Código: [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
 
@@ -114,6 +115,23 @@ No se salta en contenido protegido, en directos ni cuando se desconoce la duraci
 **Para saber qué vía usa YouTube.** Actividad añade «Pausas dentro del propio video» cuando una pausa se reproduce al menos un segundo sobre la fuente del vídeo. Si sube y «Anuncios saltados» no, hay anuncios cosidos que el reproductor de TV no declara. Si solo sube «Pausas publicitarias en pantalla», el anuncio traía su propia fuente. El recuento es local e incluye los títulos protegidos, que nunca se saltan. En cada una de esas pausas el registro (`adb logcat -s VireoPlay`) añade una línea `ads.inside` con lo que el reproductor declara: si el título está protegido, la marca (`mark`), la posición y duración del anuncio, el estado y los segundos que la fuente dura de más. Un dato que falta es una función que el reproductor de TV no ofrece. No lleva direcciones, títulos ni identificadores. La marca del reproductor puede ser `ad-showing` o `ad-interrupting`.
 
 **Sin confirmar en TV.** La señal se ha visto usar en la web de escritorio. Si el reproductor de TV no ofrece `getProgressState` o la marca `SSAP, AD`, el anuncio sigue, igual que antes. El salto no evita que el servidor inserte el anuncio.
+
+### Anuncios embebidos: lo que declara el flujo
+
+El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces una petición de anuncio que bloquear ni un campo que quitar. Pero el flujo tiene que describir cada vídeo que lleva antes de enviar sus datos: su identificador y dónde termina (parte 42). Un anuncio unido es otro vídeo dentro del flujo, así que esa descripción da su duración exacta. La investigación completa, con sus fuentes y lo descartado, está en [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md).
+
+| Paso | Qué ocurre | Dónde |
+|---|---|---|
+| 1. Aprender | El primer anuncio embebido que el reproductor no declara se ve. Se activa la opción `ads.read-stream` durante un día. | [streamed-ads.ts](../modules/playback/streamed-ads.ts) |
+| 2. Leer | El motor recorre las cabeceras del flujo según pasa. Salta los datos de vídeo por su tamaño, sin analizarlos, y no cambia un solo byte. Guarda en memoria los últimos 32 vídeos descritos. | [stream_videos.rs](../engine/content-filter/src/stream_videos.rs), regla `!vf-stream-videos` |
+| 3. Emparejar | Con el anuncio en pantalla se busca cuál es: el que nombra el reproductor o, si no lo nombra, aquel cuya duración explica por sí sola todo lo que la fuente dura de más. Con varios anuncios se usa el orden del flujo, solo si la pausa abre el vídeo. | `streamedAdLength` |
+| 4. Saltar | Se avanza desde el inicio de la pausa la duración del anuncio. Ese inicio se toma algo antes, nunca después, para no perder vídeo: puede quedar hasta medio segundo de anuncio. | [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts) |
+
+**Coste.** Sin anuncios embebidos, ninguno: el vídeo conserva su canal original. Con la opción activa, el proceso nativo copia el vídeo que pasa, como ya hace con las respuestas pequeñas.
+
+**Qué sigue sin saltarse.** El primero de cada día, un anuncio en el que se entra a mitad con un salto, varias pausas distintas en un mismo vídeo si el reproductor no nombra el anuncio, los títulos protegidos y los directos.
+
+**Sin confirmar en TV.** El formato sale de clientes que ya leen este flujo y las pruebas usan flujos construidos con él. No hay ninguna captura de un anuncio embebido en el cliente de TV. La línea `ads.inside` del registro muestra en `named` si el reproductor nombra el anuncio y en `streamed` qué duraciones declaró el flujo, sin identificadores.
 
 ## Cierre del inicio combinado
 
@@ -170,6 +188,7 @@ Este es el único sitio donde se nombran las fuentes de esta capa. El código, l
 | Anuncio con fuente propia | Diseño propio. [Explicación de los flujos separados](https://iter.ca/post/yt-adblock/) | Describe que anuncio y vídeo van en flujos distintos. | Salto al final según la duración, sin alterar funciones de la página. |
 | Anuncio cosido: marca del reproductor | [uAssets, quick-fixes.txt](https://github.com/uBlockOrigin/uAssets/blob/335b4885bc2d6722572bcd7e91aa5f0534b3a69c/filters/quick-fixes.txt#L25), línea 25 | En escritorio, si `getStatsForNerds().debug_info` empieza por `SSAP, AD`, lleva el reproductor al final del anuncio. Se desactiva en YouTube para TV. | La misma marca, solo durante `ad-showing`. En vez de pedir una posición al reproductor se avanza lo que le queda al anuncio, para que un dato mal interpretado no salte más que eso. |
 | Anuncio cosido: el tiempo del anuncio está dentro del elemento de vídeo | [AdGuard, specific.txt](https://github.com/AdguardTeam/AdguardFilters/blob/91f54ed43f0ec68367210843c35979d35b1449b9/BaseFilter/sections/specific.txt#L1075), línea 1075; [maze-utils](https://github.com/ajayyy/maze-utils/blob/6ed7bd71b64c14b1c94f634b6669f8be90f06af9/src/injected/document.ts#L397), línea 397 | Leen los tramos `ssap` que el reproductor guarda, sustituyendo `Array.prototype.push`. AdGuard salta al inicio del vídeo; maze-utils solo mide el desfase. | Se toma el dato, no el método: se exige que la fuente dure lo que el vídeo más el anuncio. No se altera ninguna función de la página. |
+| Anuncio embebido: descripción de cada vídeo del flujo | [googlevideo 5.2.0](https://github.com/LuanRT/googlevideo), partes `FORMAT_INITIALIZATION_METADATA` (42) y `MEDIA_HEADER` (20); [PipePipe, notas del protocolo](https://priveetee.github.io/Docs-PipePipe/extractor/sabr-control-parts.html). Consultados el 2026-12-30 | Leen esa parte para preparar la reproducción y avisan si llega con otro identificador de vídeo. No la usan para anuncios. | Se lee el identificador y el final de cada vídeo para saber cuánto dura el anuncio. No se cambia ni se quita ninguna parte. |
 | Anuncio cosido: protocolo | [googlevideo, SabrStream.ts](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/src/core/SabrStream.ts), parte `CUEPOINT_LIST` | Su propio reproductor declara al servidor los anuncios como limitados por el cliente. | No incluido: exigiría reescribir las solicitudes de vídeo en curso. |
 | Anuncio cosido: clientes de TV | TizenTube, TizenTube Cobalt, NoTubeTV, VAG11TV, SmartTube y Morphe | No lo detectan ni lo saltan en lo revisado. | Queda además silencio y velocidad mientras dura `ad-showing`, opcional. |
 | Formas nuevas de anuncio, Shorts y directos en las listas | [youtube-webos de NicholasBly, constants.js](https://github.com/NicholasBly/youtube-webos/blob/44e0d6a3d34b58634129b80b6825a2e8462f6934/src/features/adblock/constants.js), rama `test` | Quita en JavaScript las tarjetas con esos nombres. | Reglas de poda en el motor nativo desde la generación 1798316243. Anuncios siempre; Shorts, directos y estrenos según su opción. |

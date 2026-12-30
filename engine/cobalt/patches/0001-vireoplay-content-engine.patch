@@ -901,7 +901,7 @@ new file mode 100644
 index 0000000..ea3c778
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/BUILD.gn
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,213 @@
 +import("//testing/test.gni")
 +
 +declare_args() {
@@ -943,6 +943,7 @@ index 0000000..ea3c778
 +  "vireoplay_content_filter_rewrite_request",
 +  "vireoplay_content_filter_stream_applies",
 +  "vireoplay_content_filter_stream_rewrite",
++  "vireoplay_content_filter_stream_videos",
 +  "vireoplay_prefer_formats",
 +  "vireoplay_request_max_bytes",
 +  "vireoplay_request_max_growth",
@@ -953,6 +954,9 @@ index 0000000..ea3c778
 +  "vireoplay_settings_entry_insert",
 +  "vireoplay_settings_entry_max_growth",
 +  "vireoplay_stream_policy_max_bytes",
++  "vireoplay_stream_reader_create",
++  "vireoplay_stream_reader_destroy",
++  "vireoplay_stream_reader_read",
 +]
 +
 +config("content_filter_ffi_config") {
@@ -1116,7 +1120,7 @@ new file mode 100644
 index 0000000..a999d76
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service.cc
-@@ -0,0 +1,725 @@
+@@ -0,0 +1,752 @@
 +#include "cobalt/browser/vireoplay_content_engine/content_engine_service.h"
 +
 +#include <array>
@@ -1558,6 +1562,25 @@ index 0000000..a999d76
 +                       handle->get(), url.spec().c_str());
 +}
 +
++VireoplayStreamReader* ContentEngineService::CreateStreamReader(
++    const GURL& url,
++    bool held) const {
++  if (!enabled_.load(std::memory_order_acquire) || !url.is_valid()) {
++    return nullptr;
++  }
++  scoped_refptr<RefCountedFilterHandle> handle;
++  scoped_refptr<const base::RefCountedData<std::string>> options;
++  {
++    base::AutoLock auto_lock(lock_);
++    handle = active_handle_;
++    options = response_options_;
++  }
++  return handle ? vireoplay_stream_reader_create(
++                      handle->get(), url.spec().c_str(),
++                      options ? options->data.c_str() : nullptr, held)
++                : nullptr;
++}
++
 +std::optional<std::vector<uint8_t>> ContentEngineService::MarkPlayerRequest(
 +    const GURL& url,
 +    base::span<const uint8_t> body,
@@ -1750,6 +1773,14 @@ index 0000000..a999d76
 +  dict.Set("requestFormsRejected",
 +           static_cast<double>(vireoplay_content_filter_rejected_forms(
 +               handle ? handle->get() : nullptr)));
++  // The videos the latest streams carried, for the page to tell an ad from the
++  // requested video. In memory only, like the totals.
++  std::array<uint8_t, 4096> videos;
++  if (const size_t length = vireoplay_content_filter_stream_videos(
++          handle ? handle->get() : nullptr, videos.data(), videos.size())) {
++    dict.Set("streamVideos",
++             std::string(reinterpret_cast<const char*>(videos.data()), length));
++  }
 +  return base::WriteJson(dict).value_or("{}");
 +}
 +
@@ -1847,7 +1878,7 @@ new file mode 100644
 index 0000000..2984285
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service.h
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,224 @@
 +#ifndef COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_CONTENT_ENGINE_SERVICE_H_
 +#define COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_CONTENT_ENGINE_SERVICE_H_
 +
@@ -1866,6 +1897,8 @@ index 0000000..2984285
 +#include "base/synchronization/lock.h"
 +#include "base/thread_annotations.h"
 +#include "url/gurl.h"
++
++struct VireoplayStreamReader;
 +
 +namespace cobalt::vireoplay {
 +
@@ -1985,6 +2018,12 @@ index 0000000..2984285
 +  // carry a next-request wait. Those responses are rewritten by PruneResponse.
 +  bool ShouldRewriteStreamResponse(const GURL& url) const;
 +
++  // Starts reading which videos the streaming response to `url` carries
++  // (`!vf-stream-videos`), or returns null when nothing asks for it. `held`
++  // tells that the caller copies the response anyway. The caller frees the
++  // result with vireoplay_stream_reader_destroy().
++  VireoplayStreamReader* CreateStreamReader(const GURL& url, bool held) const;
++
 +  // Returns the player request body marked as playback without ads, when
 +  // enabled and the active snapshot marks player requests (`!vf-request`) under
 +  // the current options; std::nullopt leaves the request unchanged. Reads at
@@ -2086,7 +2125,7 @@ new file mode 100644
 index 0000000..bb2deb4
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc
-@@ -0,0 +1,1137 @@
+@@ -0,0 +1,1170 @@
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
@@ -2751,6 +2790,39 @@ index 0000000..bb2deb4
 +  ContentEngineService::GetInstance()->SetEnabled(true);
 +}
 +
++TEST_F(ContentEngineEndToEndTest, ReadsTheVideosOfAStreamWithoutChangingIt) {
++  auto* service = ContentEngineService::GetInstance();
++  // Part 42: video "ad1", ending at 15000 ms. Then media, then "ad2", 6000 ms.
++  const std::string media(300 * 1024, '\x2a');
++  const std::string body = std::string("\x2a\x08\x0a\x03", 4) + "ad1\x18\x98\x75" +
++                           std::string("\x15\xf0\x00\xb0\x04\x00", 6) + media +
++                           std::string("\x2a\x08\x0a\x03", 4) + "ad2\x18\xf0\x2e";
++  FakeTerminalURLLoaderFactory terminal;
++  auto factory = BuildInterceptedFactory(&terminal);
++  auto videos = [&]() -> std::string {
++    terminal.SetResponse("application/vnd.yt-ump", body,
++                         static_cast<int64_t>(body.size()));
++    TestURLLoaderClient client;
++    EXPECT_EQ(
++        ExecuteRequest(
++            factory.get(),
++            GURL("https://rr1---sn-x.googlevideo.com/videoplayback?sabr=1&rn=9"),
++            network::mojom::RequestDestination::kEmpty, &client, kTvOrigin,
++            "POST"),
++        net::OK);
++    EXPECT_TRUE(client.body() == body);
++    const auto json = base::JSONReader::ReadDict(service->GetCountersJson());
++    const std::string* found = json ? json->FindString("streamVideos") : nullptr;
++    return found ? *found : std::string();
++  };
++  EXPECT_EQ(videos(), "");
++  service->SetResponseOptions("ads.read-stream");
++  const std::string found = videos();
++  service->SetResponseOptions("");
++  EXPECT_TRUE(found.starts_with("ad1:15000:"));
++  EXPECT_NE(found.find(",ad2:6000:"), std::string::npos);
++}
++
 +TEST_F(ContentEngineEndToEndTest,
 +       StreamsOverBudgetResponseWhenTheConsumerIsSlow) {
 +  FakeTerminalURLLoaderFactory terminal;
@@ -3229,7 +3301,7 @@ new file mode 100644
 index 0000000..0348ca8
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc
-@@ -0,0 +1,854 @@
+@@ -0,0 +1,885 @@
 +#include "cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h"
 +
 +#include <algorithm>
@@ -3312,6 +3384,14 @@ index 0000000..0348ca8
 +
 +// Once the prune budget is exceeded, write one bounded chunk at a time.
 +constexpr size_t kStreamingChunkBytes = 64 * 1024;
++
++constexpr char kStreamMimeType[] = "application/vnd.yt-ump";
++
++struct StreamReaderDeleter {
++  void operator()(VireoplayStreamReader* reader) const {
++    vireoplay_stream_reader_destroy(reader);
++  }
++};
 +
 +// FluxShield processes only requests from the YouTube TV service origin.
 +bool IsAuthorizedTvInitiator(const std::string& source_url) {
@@ -3442,7 +3522,14 @@ index 0000000..0348ca8
 +      return;
 +    }
 +    buffer_limit_ = PruneBufferLimit(*head, body);
-+    if (buffer_limit_ == 0) {
++    if (IsStream(*head, body)) {
++      stream_reader_.reset(
++          ContentEngineService::GetInstance()->CreateStreamReader(
++              current_url_, /*held=*/buffer_limit_ > 0));
++    }
++    // A stream that is only read holds nothing back: it is copied through
++    // unchanged, in pieces.
++    if (buffer_limit_ == 0 && !stream_reader_) {
 +      downstream_client_->OnReceiveResponse(std::move(head), std::move(body),
 +                                            std::move(cached_metadata));
 +      return;
@@ -3548,6 +3635,7 @@ index 0000000..0348ca8
 +            : available.first(std::min(kStreamingChunkBytes, available.size()));
 +    if (body_mode_ == BodyMode::kBuffering) {
 +      if (buffered_body_.size() + data.size() <= buffer_limit_) {
++        ReadStream(data);
 +        buffered_body_.append(reinterpret_cast<const char*>(data.data()),
 +                              data.size());
 +        body_consumer_->EndReadData(data.size());
@@ -3569,9 +3657,23 @@ index 0000000..0348ca8
 +      return;
 +    }
 +
++    ReadStream(data);
 +    std::string chunk(reinterpret_cast<const char*>(data.data()), data.size());
 +    body_consumer_->EndReadData(data.size());
 +    WriteDownstream(std::move(chunk));
++  }
++
++  // The videos of a stream are read from the bytes as they go by.
++  void ReadStream(base::span<const uint8_t> data) {
++    vireoplay_stream_reader_read(stream_reader_.get(), data.data(),
++                                 data.size());
++  }
++
++  bool IsStream(const network::mojom::URLResponseHead& head,
++                const mojo::ScopedDataPipeConsumerHandle& body) const {
++    return body.is_valid() && resource_type_ == "xmlhttprequest" &&
++           head.mime_type == kStreamMimeType && head.headers &&
++           head.headers->response_code() == 200;
 +  }
 +
 +  // Whether this is one of the first streaming requests of a playback, by the
@@ -3604,7 +3706,7 @@ index 0000000..0348ca8
 +    // Streaming responses are held only when they declare a small length, or
 +    // none at the start of a playback, and never beyond the streaming limit: a
 +    // response that turns out larger carries media and streams on at once.
-+    if (head.mime_type == "application/vnd.yt-ump") {
++    if (head.mime_type == kStreamMimeType) {
 +      const size_t limit = vireoplay_stream_policy_max_bytes();
 +      if (head.content_length == 0 ||
 +          head.content_length > static_cast<int64_t>(limit) ||
@@ -3791,6 +3893,7 @@ index 0000000..0348ca8
 +  mojo::SimpleWatcher body_watcher_{FROM_HERE,
 +                                    mojo::SimpleWatcher::ArmingPolicy::MANUAL};
 +  std::string buffered_body_;
++  std::unique_ptr<VireoplayStreamReader, StreamReaderDeleter> stream_reader_;
 +  bool body_complete_ = false;
 +  std::optional<network::URLLoaderCompletionStatus> upstream_status_;
 +  std::string current_write_;

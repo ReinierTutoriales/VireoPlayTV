@@ -2901,3 +2901,17 @@ Each finding was checked against the code before changing anything.
 **Checks.** 108 Rust tests, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 Chromium sessions and the service host test. The new Rust test fails without the change. The patches did not change.
 
 **Not verified.** No Cobalt build, no integrated GTests and no TV.
+
+### Ads joined to the stream · 2026-12-30
+
+Design, sources and rejected ways: [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md). Rules generation in `default-rules.manifest`.
+
+**Checked on this host**
+
+- **From the stream to the screen.** `tooling/test-embedded-ads.sh`: a stream with media and ads is read by the real shared module with the packaged rules, and Chromium plays the session with the real bundle. A 15 s ad in the middle and a 15 s and 6 s pair before the video are passed over. A stream whose lengths do not add up causes no jump. The first undeclared ad turns the reading on. The same four sessions pass with the module built for ARMv7 and run under emulation.
+- **The loader.** The C++ taken from the patches, with stand-ins for Mojo and with address and undefined-behavior checks: bodies of 0 to 900,001 bytes, with and without a declared length, reach the page identical; without the option a large stream keeps its original pipe; a page that leaves frees the reader.
+- **The reader.** The same result however the stream is cut, from one byte at a time. Descriptions that are malformed, too long or without a length are left out.
+- **Cost.** Reading 400 MB of media adds no more than a few milliseconds of user processor time to loading the rules (host, release build), because media is not looked at. The copy through the loader is extra and was not measured on a TV; it happens only with the option on.
+- **An error found this way.** After the first of two ads, a landing a hair before its target lost the start of the second one, which then played. Fixed.
+
+**Not verified.** No Cobalt build, no integrated GTests, no TV and no capture of a real embedded ad. YouTube is out of reach from this environment.

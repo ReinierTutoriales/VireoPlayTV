@@ -271,6 +271,21 @@ jobs:
           bash ../../tooling/check-content-filter-module.sh c++ nm \
             target/release/libvireoplay_content_filter.a target/module x86_64 1 -pthread
 
+      - name: Set up Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: 'npm'
+
+      - name: Ads joined to the video, from the stream to the browser
+        working-directory: .
+        run: |
+          set -euo pipefail
+          npm install -g npm@12.2.3
+          npm ci
+          npm run build:modules
+          bash tooling/test-embedded-ads.sh
+
       - name: Link the Content Engine smoke test for Android ARM64 and ARMv7
         run: |
           set -euo pipefail

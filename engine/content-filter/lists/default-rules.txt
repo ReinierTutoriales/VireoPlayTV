@@ -144,6 +144,11 @@ www.youtube.com##ytlr-tv-masthead-renderer
 ! 500 ms. The cap still spaces requests if the server keeps answering with a wait.
 !         !vf-sabr backoff-max <ms>
 !vf-sabr backoff-max 500
+! Ads joined to the video. The stream itself declares the id and the exact length of every video it
+! carries, which tells where such an ad ends when the player does not. The option is on only after
+! an ad played inside a video and the player did not declare it: docs/adr/0008.
+!         !vf-stream-videos read if <option>
+!vf-stream-videos read if ads.read-stream
 ! Player request. With its ad schedules removed, the server can still expect a preroll and hold
 ! the media for it. The request is marked as playback without ads, except with ads.fast-forward,
 ! where the player runs its ads.

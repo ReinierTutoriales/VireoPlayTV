@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Plays whole sessions in a real browser with the bundle that ships in the APK, so that the order
 // of the media events is the browser's own and not one a test wrote down.
-// Usage: node tests/browser/run-sessions.mjs [--bundle <file>] [--only <text>]
+// Usage: node tests/browser/run-sessions.mjs [--bundle <file>] [--only <text>] [--stream-reader <file>]
+// A scenario with `stream` lists the videos its stream carries. With --stream-reader (built by
+// tooling/test-embedded-ads.sh) that stream is written out as bytes and read by the native filter;
+// otherwise the page gets what the filter would answer.
 // The browser is CHROME_BIN, or the Chrome or Chromium installed here. Nothing reaches the network.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -18,6 +21,7 @@ const LIMIT_MS = 45_000;
 const { values } = parseArgs({ options: {
   bundle: { type: 'string', default: path.join(ROOT, 'dist/modules/vireoplay-modules.js') },
   only: { type: 'string', default: '' },
+  'stream-reader': { type: 'string', default: '' },
 } });
 const bundle = readFileSync(values.bundle, 'utf8');
 const hostPage = readFileSync(path.join(import.meta.dirname, 'host-page.js'), 'utf8');
@@ -32,9 +36,43 @@ const NATIVE = `{
     isContentEngineEnabled: () => blocks,
     setContentEngineEnabled: (on) => { blocks = on; return true; },
     getContentEngineGeneration: () => 2,
-    getContentEngineCounters: () => JSON.stringify({ requestsExamined: 1234, requestsBlocked: 56, streamWaitsCapped: 7 }),
+    setResponseOptions: (list) => { window.nativeOptions = list; return true; },
+    // The filter reads a stream only when it is asked to.
+    getContentEngineCounters: () => JSON.stringify({ requestsExamined: 1234, requestsBlocked: 56, streamWaitsCapped: 7,
+      ...(window.nativeOptions?.split(',').includes('ads.read-stream') ? { streamVideos: window.scenario.streamVideos } : {}) }),
   };
 }`;
+
+function varint(value) {
+  const bytes = [];
+  for (let left = value; ; left = Math.floor(left / 128)) {
+    if (left < 128) return [...bytes, left];
+    bytes.push((left % 128) + 128);
+  }
+}
+
+/** A response as the server sends it: each video described (part 42), then its media (20, 21, 22). */
+function streamBytes(videos) {
+  const part = (type, payload) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(payload.length);
+    return Buffer.concat([Buffer.from([type, 0xf0]), size, payload]);
+  };
+  return Buffer.concat(videos.flatMap(([id, seconds]) => [
+    part(42, Buffer.from([10, id.length, ...Buffer.from(id), 24, ...varint(seconds * 1000)])),
+    part(20, Buffer.from([8, 0])),
+    // Media that looks like descriptions must not be read as one.
+    part(21, Buffer.alloc(300_000, part(42, Buffer.from([10, 1, 65, 24, 1])))),
+    part(22, Buffer.from([0])),
+  ]));
+}
+
+function streamVideos(videos) {
+  if (!videos) return undefined;
+  if (!values['stream-reader']) return videos.map(([id, seconds]) => `${id}:${seconds * 1000}:0`).join(',');
+  return execFileSync(values['stream-reader'], [path.join(ROOT, 'engine/content-filter/lists/default-rules.txt')],
+    { input: streamBytes(videos), encoding: 'utf8' });
+}
 
 function findBrowser() {
   const candidates = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium',
@@ -137,7 +175,7 @@ async function play({ send, listeners }, scenario) {
     for (const [key, value] of Object.entries(scenario.storage ?? {})) {
       storage[key] = typeof value === 'function' ? value() : value;
     }
-    const before = `window.scenario = ${JSON.stringify(scenario.page ?? {})};
+    const before = `window.scenario = ${JSON.stringify({ ...scenario.page, streamVideos: streamVideos(scenario.stream) })};
       ${scenario.native ? NATIVE : ''}
       for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);`;
     await page('Page.enable');

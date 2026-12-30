@@ -1,6 +1,6 @@
 import { VIDEO_LEVELS, outputLevel } from '../configuration/video-quality.js';
 import { ChannelSequence, isNextButton, suggestedFrom, type SequenceVideo } from './channel-sequence.js';
-import { findAdStateElement, readStitchedAd, showsAd, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
+import { findAdStateElement, readAdClock, readStitchedAd, showsAd, type StitchedAdProgress, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
 import { CHANNEL_ID, isRecord, VIDEO_ID } from '../validation/media-input.js';
 import { CosmeticShield } from '../../modules/content/cosmetic-shield.js';
 import { brandingSourceChanged } from '../../modules/interface/clear-view.js';
@@ -19,6 +19,7 @@ import { DocumentCommandAdapter } from '../commands/document-command-adapter.js'
 import { TvCommandAdapter } from '../commands/tv-command-adapter.js';
 import { localizeSkipCategory } from '../../modules/interface/flux-strings.js';
 import { encodeResponseOptions } from '../../modules/content/response-options.js';
+import { READ_STREAM_MS, readStreamedVideos, type StreamedVideo, streamedAdLength } from '../../modules/playback/streamed-ads.js';
 import { StreamStartGuard } from '../../modules/content/stream-start-guard.js';
 import { effectiveVideoCodec, VireoPlayRuntime } from './vireoplay-runtime.js';
 import { alternateAudioRole, currentAudioTrackId, findPlayerApi, findPlayerWith } from './player-api.js';
@@ -406,6 +407,9 @@ interface PlayerStatsElement extends Element {
   getStatsForNerds?: () => { resolution?: string; codecs?: string; bandwidth_kbps?: unknown; debug_info?: unknown } | undefined;
   getProgressState?: () => unknown;
   getAdState?: () => unknown;
+  /** With 2, the clock of the ad on screen. */
+  getCurrentTime?: (kind: number) => unknown;
+  getDuration?: (kind: number) => unknown;
   getVideoData?: () => { video_id?: unknown } | undefined;
   getAvailableQualityLevels?: () => unknown;
   setPlaybackQualityRange?: (minQuality: string, maxQuality: string) => void;
@@ -438,6 +442,12 @@ const MAX_FPS_PROBE_CALLBACKS = 48;
 
 /** Until when the combined video start stays closed (StreamStartMemory). */
 const STREAM_START_KEY = 'vireoplay.stream-start.v1';
+/** Until when every stream is read for the ads joined to it (streamed-ads.ts). */
+const READ_STREAM_KEY = 'vireoplay.read-stream.v1';
+/** How long the videos of the streams are kept before they are asked for again during an ad. */
+const STREAMED_VIDEOS_MS = 1000;
+/** A stream can be asked for a little before the route names its video. */
+const STREAMED_LEAD_MS = 5000;
 
 /** Route video ids kept to recognize an element that still holds an earlier video. */
 const MAX_RECENT_ROUTE_IDS = 8;
@@ -684,20 +694,26 @@ function startTvRuntime(
     onDiagnosticError: (message) => log('module.error', { message }),
     onAdBreak: () => streamStart.noteAdBreak(),
     // What the player tells about this ad, to know which condition of the jump it misses.
-    onInsideBreak: (video, length) => log('ads.inside', {
-      protected: Boolean(video.mediaKeys) || protectedTitle !== null,
-      ...readPlayer(video, 'getStatsForNerds', (player) => ({ mark: adMark(player.getStatsForNerds?.()?.debug_info) })),
-      ...readPlayer(video, 'getProgressState', (player) => {
-        const progress = player.getProgressState?.();
-        return isRecord(progress) ? { position: tenths(progress['current']), adLength: tenths(progress['duration']) } : {};
-      }),
-      ...readPlayer(video, 'getAdState', (player) => ({ state: tenths(player.getAdState?.()) })),
-      extra: tenths(video.duration - length),
-      start: streamStart.state,
-    }),
+    onInsideBreak: (video, length) => {
+      if (!video.mediaKeys && protectedTitle === null && !declaredAd(video)) askForStreams();
+      log('ads.inside', {
+        protected: Boolean(video.mediaKeys) || protectedTitle !== null,
+        ...readPlayer(video, 'getStatsForNerds', (player) => ({ mark: adMark(player.getStatsForNerds?.()?.debug_info) })),
+        ...readPlayer(video, 'getProgressState', (player) => {
+          const progress = player.getProgressState?.();
+          return isRecord(progress) ? { position: tenths(progress['current']), adLength: tenths(progress['duration']) } : {};
+        }),
+        ...readPlayer(video, 'getAdState', (player) => ({ state: tenths(player.getAdState?.()) })),
+        extra: tenths(video.duration - length),
+        start: streamStart.state,
+        named: ((id) => id === null ? 'none' : id === currentTitle ? 'video' : 'other')(readPlayerVideoId(video)),
+        streamed: streamedVideos().map(({ id, length }) => `${id === currentTitle ? 'video' : 'other'}:${tenths(length)}`).join(' '),
+      });
+    },
     getContentLength: () => contentLength(),
-    getStitchedAd: (video) => readPlayer(video, 'getProgressState', (player) =>
-      readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.())) ?? undefined,
+    getStitchedAd: (video) => declaredAd(video),
+    getStreamedAd: (video, at) => currentTitle === null ? undefined
+      : streamedAdLength(streamedVideos(), currentTitle, readPlayerVideoId(video), at),
     onOpenQueuedVideo: (item) => {
       const takeBack = channel.noteQueued(item.videoId);
       const opened = openVideo(item);
@@ -824,6 +840,7 @@ function startTvRuntime(
   // Kept per title, not per session: on the TV client a range change reloads the media source of
   // the same title, which starts another session.
   let currentTitle: string | null = null;
+  let titleSince = 0;
   let adaptive = false;
   let adaptiveCeiling: string | undefined;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -858,6 +875,34 @@ function startTvRuntime(
       },
     },
   });
+  /** The ad joined to the video, with where it is, when the player tells it. */
+  const declaredAd = (video: HTMLVideoElement): StitchedAdProgress | undefined =>
+    readPlayer(video, 'getProgressState', (player) =>
+      readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.())) ??
+    readPlayer(video, 'getAdState', (player) =>
+      readAdClock(player.getAdState?.(), player.getCurrentTime?.(2), player.getDuration?.(2))) ?? undefined;
+  let streamed: { at: number; videos: StreamedVideo[] } = { at: -Infinity, videos: [] };
+  /** The videos the streams of this title carried, read only while an ad plays inside it. */
+  const streamedVideos = (): StreamedVideo[] => {
+    const now = Date.now();
+    if (now - streamed.at >= STREAMED_VIDEOS_MS || now < streamed.at) {
+      let counters: string | undefined;
+      try { counters = nativeBridge?.getContentEngineCounters?.(); } catch { /* The ad plays. */ }
+      streamed = { at: now, videos: readStreamedVideos(counters, now - titleSince + STREAMED_LEAD_MS) };
+    }
+    return streamed.videos;
+  };
+  let readStreamsUntil = 0;
+  try {
+    const until = Number(view.localStorage.getItem(READ_STREAM_KEY));
+    if (until - Date.now() <= READ_STREAM_MS) readStreamsUntil = until;
+  } catch { /* Without storage it is learned again. */ }
+  /** Reads every stream for a day: an ad came inside a video and the player did not tell where. */
+  const askForStreams = (): void => {
+    readStreamsUntil = Date.now() + READ_STREAM_MS;
+    try { view.localStorage.setItem(READ_STREAM_KEY, String(readStreamsUntil)); } catch { /* As above. */ }
+    void syncResponseOptions();
+  };
   const stall = new StallWatch({
     canRecover: (video) => currentTitle !== null && protectedTitle === null && !video.mediaKeys && video.isConnected &&
       !video.paused && !video.ended && video.error === null && doc.visibilityState !== 'hidden' &&
@@ -1367,6 +1412,8 @@ function startTvRuntime(
     if (protectedTitle !== id) protectedTitle = null;
     if (currentTitle !== id) {
       currentTitle = id;
+      titleSince = Date.now();
+      streamed = { at: -Infinity, videos: [] };
       streamStart.watch(id);
       stall.newTitle();
       adaptive = false;
@@ -1583,7 +1630,7 @@ function startTvRuntime(
     const noSync = (): Promise<void> => Promise.resolve();
     syncResponseOptions = nativeBridge
       ? latestValueSync(
-          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports),
+          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, readStreamsUntil > Date.now()),
           async (options) => {
             const result = await runtime.bridge.setResponseOptions(bridgeContext(), options);
             return result.ok && result.data === true;

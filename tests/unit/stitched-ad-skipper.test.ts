@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  StitchedAdSkipper, findAdStateElement, readStitchedAd, type StitchedAdProgress,
+  type JoinedBreak, StitchedAdSkipper, findAdStateElement, readAdClock, readStitchedAd, type StitchedAdProgress,
 } from '../../modules/playback/stitched-ad-skipper.js';
 
 class FakeRoot {
@@ -348,5 +348,94 @@ describe('ads joined to the video', () => {
       [{ debug_info: 'SSAP, AD' }, undefined], [{ debug_info: 'SSAP, AD' }, { current: 20, duration: 15 }],
       [{ debug_info: 'SSAP, AD' }, { current: NaN, duration: 15 }], [{ debug_info: 'SSAP, AD' }, { current: 0, duration: 0 }],
     ]) expect(readStitchedAd(stats, value)).toBeUndefined();
+  });
+});
+
+describe('ads that only the stream declares', () => {
+  /** A 600 s video with `ads` joined at `at`; the player only marks them. */
+  function session(at: number, ads: number[], options: { from?: number; late?: number; protectedMedia?: boolean } = {}) {
+    const total = ads.reduce((sum, ad) => sum + ad, 0);
+    const root = new FakeRoot();
+    const video = {
+      duration: 600 + total, currentTime: options.from ?? Math.max(0, at - 5), seeking: false,
+      mediaKeys: options.protectedMedia ? {} : null, closest: () => root,
+    };
+    const jumps: [number, number][] = [];
+    const asked: JoinedBreak[] = [];
+    const skipper = new StitchedAdSkipper({
+      isEnabled: () => false,
+      isCounting: () => true,
+      contentLength: () => 600,
+      streamedAd: (_, info) => { asked.push(info); return ads[info.passed]; },
+      holdSpeed: () => undefined,
+    });
+    skipper.syncVideo(video as unknown as HTMLVideoElement);
+    const play = (seconds: number): void => {
+      for (let i = 0; i < seconds * 4; i += 1) {
+        const marked = video.currentTime >= at + (options.late ?? 0) && video.currentTime < at + total;
+        if (marked) root.classes.add('ad-showing'); else root.classes.delete('ad-showing');
+        const before = video.currentTime;
+        skipper.onTimeUpdate();
+        if (video.currentTime !== before) jumps.push([before, video.currentTime]);
+        video.currentTime += 0.25;
+      }
+    };
+    return { video, jumps, asked, play, skipper, end: at + total };
+  }
+
+  it('passes over an ad in the middle and never lands past its end', () => {
+    for (const late of [0, 0.25]) {
+      const h = session(100, [15], { late });
+      h.play(20);
+      expect(h.jumps).toHaveLength(1);
+      expect(h.jumps[0]?.[1]).toBeLessThanOrEqual(h.end);
+      expect(h.jumps[0]?.[1]).toBeGreaterThanOrEqual(h.end - 0.5);
+      expect(h.asked[0]).toEqual({ extra: 15, passed: 0, atStart: false });
+      expect(h.skipper.adsPassed).toBe(1);
+    }
+  });
+
+  it('passes over each ad of a break that opens the video', () => {
+    const h = session(0, [15, 6]);
+    h.play(12);
+    expect(h.jumps.map(([, to]) => to)).toEqual([15, 21]);
+  });
+
+  it('leaves an ad entered by a seek, which does not show where it began', () => {
+    const h = session(100, [15], { from: 90 });
+    h.play(1);
+    h.video.currentTime = 105;
+    h.play(20);
+    expect(h.jumps).toEqual([]);
+    expect(h.asked).toEqual([]);
+  });
+
+  it('finds the start again when the viewer goes back before the ad', () => {
+    const h = session(100, [15], { from: 90 });
+    h.play(1);
+    h.video.currentTime = 105;
+    h.play(3);
+    h.video.currentTime = 98;
+    h.play(10);
+    expect(h.jumps).toHaveLength(1);
+    expect(h.jumps[0]?.[1]).toBeLessThanOrEqual(h.end);
+  });
+
+  it('asks for nothing on a video with no ad in its timeline, and jumps nothing protected', () => {
+    const plain = session(100, []);
+    plain.video.closest = () => ({ classList: { contains: (name: string) => name === 'ad-showing' } }) as never;
+    plain.skipper.syncVideo(plain.video as unknown as HTMLVideoElement);
+    plain.play(10);
+    expect(plain.asked).toEqual([]);
+    const drm = session(100, [15], { protectedMedia: true });
+    drm.play(30);
+    expect(drm.jumps).toEqual([]);
+  });
+
+  it('reads the clock of the ad only while the player says one plays', () => {
+    expect(readAdClock(1, 3, 15)).toEqual({ position: 3, length: 15 });
+    for (const [state, current, duration] of [[2, 3, 15], [undefined, 3, 15], [1, 16, 15], [1, 0, 0], [1, NaN, 15], [1, '3', 15]]) {
+      expect(readAdClock(state, current, duration)).toBeUndefined();
+    }
   });
 });

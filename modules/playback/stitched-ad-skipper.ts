@@ -4,7 +4,8 @@
  * 1. Always, with FluxShield on: an ad that plays from its own source is taken to its end, so the
  *    player goes on with the video. See `endAd` for what tells it from the video itself.
  * 2. Always too: an ad joined to the video's own timeline is passed over when the player declares it
- *    and gives its position and length. See `passStitchedAd`; without that the ad plays.
+ *    and gives its position and length, or when the stream itself gives its length and the break was
+ *    seen from its start. See `passStitchedAd`; without either the ad plays.
  * 3. "Speed up remaining ads", off by default: plays the ad muted at the engine's top speed. It
  *    covers what the two jumps leave.
  *
@@ -50,6 +51,8 @@ export interface StitchedAdSkipperDeps {
   readonly contentLength?: () => number | undefined;
   /** The joined ad the player declares now; read only while an ad shows. */
   readonly stitchedAd?: (video: HTMLVideoElement) => StitchedAdProgress | undefined;
+  /** Seconds the joined ad on screen lasts, as the stream declares it; read only without `stitchedAd`. */
+  readonly streamedAd?: (video: HTMLVideoElement, at: JoinedBreak) => number | undefined;
   /** Asks FluxSpeed to stop managing the rate (true) or to reapply it (false). */
   readonly holdSpeed: (held: boolean) => void;
   readonly createObserver?: (callback: () => void) => Pick<MutationObserver, 'observe' | 'disconnect'> | null;
@@ -59,6 +62,16 @@ export interface StitchedAdSkipperDeps {
 export interface StitchedAdProgress {
   readonly position: number;
   readonly length: number;
+}
+
+/** What the skipper knows about a break inside the video's own source. */
+export interface JoinedBreak {
+  /** Seconds the timeline has beyond the video: every ad joined to it. */
+  readonly extra: number;
+  /** Joined ads already passed in this break. */
+  readonly passed: number;
+  /** The break opened the timeline. */
+  readonly atStart: boolean;
 }
 
 const STITCHED_AD_MARK = 'SSAP, AD';
@@ -74,8 +87,17 @@ export function readStitchedAd(stats: unknown, progress: unknown): StitchedAdPro
   return { position: current, length: duration };
 }
 
+/**
+ * Reads the ad from the player's own clock for ads, which some players keep apart from the video's.
+ * A player that ignores the kind of clock answers with the video's own length, too long for an ad.
+ */
+export function readAdClock(state: unknown, current: unknown, duration: unknown): StitchedAdProgress | undefined {
+  return state === 1 && typeof current === 'number' && typeof duration === 'number' &&
+    current >= 0 && duration > 0 && current <= duration ? { position: current, length: duration } : undefined;
+}
+
 /** The longest source taken for an ad. */
-const MAX_AD_SEC = 180;
+export const MAX_AD_SEC = 180;
 /** How much shorter than the video a source must be to be an ad; lengths are rounded to seconds. */
 const AD_LENGTH_MARGIN_SEC = 5;
 /** Jumps in one break. A player that refuses them keeps its ad instead of a loop. */
@@ -83,6 +105,10 @@ const MAX_AD_JUMPS = 6;
 /** Playback that must confirm where a joined ad starts, and how far its two readings may differ. */
 const STITCHED_CONFIRM_SEC = 1;
 const STITCHED_DRIFT_SEC = 0.5;
+/** Shortest addition to the timeline taken for a joined ad; lengths are rounded to seconds. */
+const MIN_JOINED_SEC = 3;
+/** Longest step between two time updates that still shows where a break began. */
+const MAX_STEP_SEC = 1;
 
 export const TV_PLAYER_ELEMENT_ID = 'ytlr-player__player-container-player';
 
@@ -119,6 +145,14 @@ export class StitchedAdSkipper {
   /** Where this break began on that source; null until it plays there. */
   private insideFrom: number | null = null;
   private insideCounted = false;
+  /**
+   * The time update before the last one that showed the video itself; consumed by the break that
+   * follows it. The mark can come one update after its ad, so the last one can already be the ad's.
+   */
+  private lastPlain: { time: number; next: number; duration: number } | null = null;
+  /** Where the ad on screen starts on the timeline, never later than it does; null while unknown. */
+  private joinedFrom: { start: number | null; duration: number; atStart: boolean } | null = null;
+  private joinedPassed = 0;
   private passed = 0;
   private saved: { muted: boolean; rate: number; applied?: number } | null = null;
 
@@ -171,6 +205,7 @@ export class StitchedAdSkipper {
 
   private forgetSession(): void {
     this.videoDuration = null;
+    this.lastPlain = null;
     this.resetBreak();
   }
 
@@ -179,6 +214,8 @@ export class StitchedAdSkipper {
     this.jumps = 0;
     this.stitched = null;
     this.joined = false;
+    this.joinedFrom = null;
+    this.joinedPassed = 0;
   }
 
   private stopWatching(): void {
@@ -229,6 +266,7 @@ export class StitchedAdSkipper {
     if (!this.isActive()) this.awaitingContentTime = false;
     if (!showing || !video) {
       if (this.adDuration !== null) this.resetBreak();
+      this.notePlain(video);
       if (video && video.duration !== this.videoDuration) {
         const length = this.deps.contentLength?.() ?? 0;
         this.videoDuration = length > 0 && video.duration >= length - AD_LENGTH_MARGIN_SEC ? video.duration : null;
@@ -255,7 +293,11 @@ export class StitchedAdSkipper {
     const { duration, currentTime } = video;
     const length = this.deps.contentLength?.() ?? 0;
     // Counting only reads, so protected videos count too; they are never jumped.
-    if (!video.seeking && length > 0 && duration >= length - AD_LENGTH_MARGIN_SEC) this.countInside(video, length);
+    if (!video.seeking && length > 0 && duration >= length - AD_LENGTH_MARGIN_SEC) {
+      this.countInside(video, length);
+      this.locateBreak(video);
+    }
+    this.lastPlain = null;
     if (video.mediaKeys || this.deps.playerManaged?.() || this.jumps >= MAX_AD_JUMPS) return;
     if (video.seeking) {
       this.stitched = null;
@@ -284,10 +326,49 @@ export class StitchedAdSkipper {
     }
   }
 
+  private notePlain(video: HTMLVideoElement | null): void {
+    if (!video || video.seeking) {
+      this.lastPlain = null;
+      return;
+    }
+    const { currentTime: next, duration } = video;
+    const step = this.lastPlain && next - this.lastPlain.next;
+    const ran = step !== null && step >= 0 && step <= MAX_STEP_SEC;
+    this.lastPlain = { time: ran && this.lastPlain ? this.lastPlain.next : next, next, duration };
+  }
+
+  /**
+   * Finds where a joined break starts: at the head of the timeline, or just before the last moment
+   * the video itself showed, when playback ran from there into the break. That is not later than the
+   * ad, so a jump by the ad's length does not land past its end. A break entered by a seek has none.
+   */
+  private locateBreak(video: HTMLVideoElement): void {
+    const { currentTime: time, duration } = video;
+    const known = this.joinedFrom;
+    // A jump can land a hair before the point it was sent to.
+    if (known && duration >= known.duration &&
+        (known.start === null || time >= known.start - STITCHED_DRIFT_SEC)) return;
+    const last = this.lastPlain;
+    const ran = last !== null && time >= last.next && time - last.next <= MAX_STEP_SEC && duration >= last.duration;
+    const atStart = time < MAX_STEP_SEC;
+    this.joinedFrom = { start: atStart ? 0 : ran ? last.time : null, duration, atStart };
+    this.joinedPassed = 0;
+  }
+
+  /** The ad on screen, by the length its stream declares and the place where the break began. */
+  private streamedAd(video: HTMLVideoElement, contentLength: number): StitchedAdProgress | undefined {
+    const from = this.joinedFrom;
+    const extra = video.duration - contentLength;
+    if (!from || from.start === null || !(contentLength > 0) || !(extra >= MIN_JOINED_SEC)) return undefined;
+    const length = this.deps.streamedAd?.(video, { extra, passed: this.joinedPassed, atStart: from.atStart });
+    const position = video.currentTime - from.start;
+    return length !== undefined && position >= 0 && position <= length ? { position, length } : undefined;
+  }
+
   /**
    * Passes over an ad joined to the video. The jump is the part of the ad still to play, on the
    * element's own timeline, so it lands where the ad ends. It needs all of this:
-   * - the player declares a joined ad, short and shorter than the video;
+   * - the player declares a joined ad, or the stream does, short and shorter than the video;
    * - the timeline is as long as the video plus that ad, so the ad is inside it;
    * - after a second of playback the ad still starts at the same point. A report left over from the
    *   ad already passed stands still while the video moves, and would otherwise skip the video.
@@ -312,13 +393,17 @@ export class StitchedAdSkipper {
     this.stitched = null;
     this.jumps += 1;
     this.passed += 1;
+    this.joinedPassed += 1;
+    // The next ad of the break starts where this one ends.
+    if (this.joinedFrom) this.joinedFrom.start = end;
     video.currentTime = end;
   }
 
   /** The declared ad, when the video's timeline is long enough to hold both. */
   private joinedAd(video: HTMLVideoElement, contentLength: number): StitchedAdProgress | undefined {
     const { duration } = video;
-    const ad = contentLength > 0 && Number.isFinite(duration) ? this.deps.stitchedAd?.(video) : undefined;
+    const ad = contentLength > 0 && Number.isFinite(duration)
+      ? this.deps.stitchedAd?.(video) ?? this.streamedAd(video, contentLength) : undefined;
     return ad && ad.length <= MAX_AD_SEC && ad.length < contentLength - AD_LENGTH_MARGIN_SEC &&
       duration >= contentLength + ad.length - AD_LENGTH_MARGIN_SEC ? ad : undefined;
   }

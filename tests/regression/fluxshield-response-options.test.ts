@@ -101,7 +101,7 @@ describe('FluxShield response options', () => {
 
     const ruleOptions = new Set<string>();
     for (const line of read('../../engine/content-filter/lists/default-rules.txt').split('\n')) {
-      const gate = /^!vf-(?:prune|stream-start) .* (?:if|unless) (\S+)$/.exec(line)?.[1];
+      const gate = /^!vf-(?:prune|stream-start|stream-videos) .* (?:if|unless) (\S+)$/.exec(line)?.[1];
       for (const entry of gate?.split(',') ?? []) ruleOptions.add(entry.split('=')[0] ?? '');
     }
     // Existing signed lists must still support older clients with the alternative mode.
