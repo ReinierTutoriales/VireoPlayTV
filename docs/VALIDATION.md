@@ -1850,6 +1850,15 @@ Build review before dispatch (cobalt-engine runs on `main` from 2026-12-18 to 20
 
 Release validation requires a gold ARMv7 APK and verification of its signature and version. The owner then uses it on TV; problems found are reported and fixed.
 
+### 0.1.30 release candidate
+
+Base `0647862` includes #253. The packaged rules carry generation `1798631548`, published in the signed channel on 2026-12-30. The APK build and device checks are pending.
+
+- Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed, so the engine must be rebuilt. This is the first compilation of the stream reader and of the [loader with one copy](#real-segment-format-part-71-one-copy-and-random-playback-after-8bea4e6). Verify version 0.1.30 (130), package and signing certificate.
+- Run the content engine tests on the same commit.
+- TV checks follow publication. Install over 0.1.29 and check that preferences and sign-in survive, then startup, playback and ad blocking.
+- Then play a video with ads joined to the stream and read the `ads.inside` line of `adb logcat -s VireoPlay` with the [reading table](FLUXSHIELD.md). Play a 4K60 video too: the cost of the loader has not been measured on a TV.
+
 ### 0.1.29 release candidate
 
 Published [v0.1.29](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.29) on 2026-12-30 from `b00dd68`: work merged in #251 and #252. The packaged rules do not change: generation `1798477613`, already in the signed channel. The device checks are pending.
