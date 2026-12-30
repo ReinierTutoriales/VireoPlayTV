@@ -405,11 +405,22 @@ function snapshotMirror(bridge: NativeBridgeObject | undefined): SettingsSnapsho
 interface PlayerStatsElement extends Element {
   getStatsForNerds?: () => { resolution?: string; codecs?: string; bandwidth_kbps?: unknown; debug_info?: unknown } | undefined;
   getProgressState?: () => unknown;
+  getAdState?: () => unknown;
   getVideoData?: () => { video_id?: unknown } | undefined;
   getAvailableQualityLevels?: () => unknown;
   setPlaybackQualityRange?: (minQuality: string, maxQuality: string) => void;
   seekTo?: (seconds: number, allowSeekAhead: boolean) => void;
   loadVideoById?: (videoId: string, startSeconds: number) => void;
+}
+
+/** The capital words that open the player's report, such as `SSAP, AD`; nothing else of it is kept. */
+function adMark(report: unknown): string {
+  return typeof report === 'string' ? /^[A-Z]{1,12}(?:, [A-Z]{1,12})?\b/.exec(report)?.[0] ?? 'other' : 'none';
+}
+
+/** A number for the log, to a tenth. */
+function tenths(value: unknown): number | undefined {
+  return typeof value === 'number' ? Math.round(value * 10) / 10 : undefined;
 }
 
 /** A speed held this long is the viewer's choice; steps on the way to it change nothing. */
@@ -672,6 +683,18 @@ function startTvRuntime(
     getBridgeContext: bridgeContext,
     onDiagnosticError: (message) => log('module.error', { message }),
     onAdBreak: () => streamStart.noteAdBreak(),
+    // What the player tells about this ad, to know which condition of the jump it misses.
+    onInsideBreak: (video, length) => log('ads.inside', {
+      protected: Boolean(video.mediaKeys) || protectedTitle !== null,
+      ...readPlayer(video, 'getStatsForNerds', (player) => ({ mark: adMark(player.getStatsForNerds?.()?.debug_info) })),
+      ...readPlayer(video, 'getProgressState', (player) => {
+        const progress = player.getProgressState?.();
+        return isRecord(progress) ? { position: tenths(progress['current']), adLength: tenths(progress['duration']) } : {};
+      }),
+      ...readPlayer(video, 'getAdState', (player) => ({ state: tenths(player.getAdState?.()) })),
+      extra: tenths(video.duration - length),
+      start: streamStart.state,
+    }),
     getContentLength: () => contentLength(),
     getStitchedAd: (video) => readPlayer(video, 'getProgressState', (player) =>
       readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.())) ?? undefined,

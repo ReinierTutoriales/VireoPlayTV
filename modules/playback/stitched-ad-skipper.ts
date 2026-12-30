@@ -42,6 +42,8 @@ export interface StitchedAdSkipperDeps {
   readonly isCounting?: () => boolean;
   /** Runs once per counted break, when it reaches the screen. */
   readonly onAdBreak?: () => void;
+  /** Runs once per break, when its ad has played a second inside the video's own source. */
+  readonly onInsideBreak?: (video: HTMLVideoElement, contentLength: number) => void;
   /** Protected titles keep the player rate even during an ad. */
   readonly playerManaged?: () => boolean;
   /** Seconds the requested video lasts, from its own metadata; undefined while unknown. */
@@ -252,13 +254,14 @@ export class StitchedAdSkipper {
   private endAd(video: HTMLVideoElement): void {
     const { duration, currentTime } = video;
     const length = this.deps.contentLength?.() ?? 0;
+    // Counting only reads, so protected videos count too; they are never jumped.
+    if (!video.seeking && length > 0 && duration >= length - AD_LENGTH_MARGIN_SEC) this.countInside(video, length);
     if (video.mediaKeys || this.deps.playerManaged?.() || this.jumps >= MAX_AD_JUMPS) return;
     if (video.seeking) {
       this.stitched = null;
       return;
     }
     if (!(duration > 0 && duration <= MAX_AD_SEC && duration < length - AD_LENGTH_MARGIN_SEC)) {
-      if (duration >= length - AD_LENGTH_MARGIN_SEC && length > 0) this.countInside(currentTime);
       this.passStitchedAd(video, length);
       return;
     }
@@ -270,12 +273,14 @@ export class StitchedAdSkipper {
   }
 
   /** The mark can precede the ad's own source, so only a second of playback under it counts. */
-  private countInside(time: number): void {
+  private countInside(video: HTMLVideoElement, contentLength: number): void {
+    const time = video.currentTime;
     if (this.insideCounted) return;
     if (this.insideFrom === null || time < this.insideFrom) this.insideFrom = time;
     else if (time - this.insideFrom >= STITCHED_CONFIRM_SEC) {
       this.insideCounted = true;
       this.insideVideo += 1;
+      this.deps.onInsideBreak?.(video, contentLength);
     }
   }
 

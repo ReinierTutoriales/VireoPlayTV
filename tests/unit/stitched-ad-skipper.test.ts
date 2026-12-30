@@ -269,11 +269,13 @@ describe('ads joined to the video', () => {
     let report: StitchedAdProgress | undefined;
     let stale = 0;
     let reads = 0;
+    const inside: number[] = [];
     const skipper = new StitchedAdSkipper({
       isEnabled: () => false,
       isCounting: () => true,
       contentLength: () => 'length' in options ? options.length : 600,
       stitchedAd: () => { reads += 1; return report; },
+      onInsideBreak: (_, length) => { inside.push(length); },
       holdSpeed: () => undefined,
     });
     skipper.syncVideo(video as unknown as HTMLVideoElement);
@@ -293,7 +295,7 @@ describe('ads joined to the video', () => {
         video.currentTime += 0.25;
       }
     };
-    return { video, jumps, play, skipper, reads: () => reads };
+    return { video, jumps, play, skipper, inside, reads: () => reads };
   }
 
   it('passes over each ad after a second and lands where the video goes on', () => {
@@ -324,6 +326,11 @@ describe('ads joined to the video', () => {
     expect(inside.skipper.adBreaksInsideVideo).toBe(0);
     inside.play(10);
     expect(inside.skipper.adBreaksInsideVideo).toBe(1);
+    expect(inside.inside).toEqual([600]);
+    // A protected video is counted and never jumped.
+    const locked = joined({ protectedMedia: true });
+    locked.play(10);
+    expect([locked.skipper.adBreaksInsideVideo, locked.jumps.length]).toEqual([1, 0]);
   });
 
   it('asks the player nothing while no ad shows', () => {

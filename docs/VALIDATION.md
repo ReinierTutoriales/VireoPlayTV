@@ -2881,3 +2881,23 @@ Owner request: close in the branch the gaps that external reviews propose, after
 - **Reference lists.** One change since the last review, in a script that leaves the TV client out: another attempt value for embedded players. Nothing to take; the lock records it.
 - **Cobalt.** `main`, `27.lts` and the latest tag `27.lts.30` have not moved. Proposals #14941 (a test) and #14942 (build helpers) do not apply. The `staging` branch was read by title only.
 - **Development dependencies.** npm packages, Node 26.15.1, Rust 1.101.0, the direct crates and adblock-rust 0.14.0 are at their latest stable versions. `npm audit` reports none. Pinned: Android NDK r28 and sccache 0.21.0, tied to the pinned Cobalt.
+
+### External audit of `43d3690` · 2026-12-30
+
+Each finding was checked against the code before changing anything.
+
+**Applied**
+
+- **Combined start with `oad` in the query.** The packaged rule names `xmlhttprequest` only, so the other kinds passed while the path form was refused for all. The engine now refuses both for every kind. The rule stays for published APKs.
+- **Rules, generation `1798629972`.** `accounts.google.com/log`, which the sign-in exception let through; and on the two API hosts, `error_204`, `player_204`, `cspreport`, `get_midroll_info` and `pagead/`. All preventive: none was seen on a TV. `login`, `logout` and other sign-in addresses stay open in the tests. Media under `pagead/` stays open.
+- **Protected titles in the count of breaks inside the video.** They were left out because the check that forbids jumping came first. They are counted now and still never jumped.
+- **One diagnostic line per break inside the video.** `ads.inside` says which data the TV player gives. Only the opening capital words of its report are kept.
+
+**Left as they are**
+
+- Redirects of foreign frames, `TVHTML5_SIMPLY`, a trailing slash in the path form and `firebaselogging-pa`: no use seen on the TV.
+- The report gives 2,000 diagnostic lines per document; the limit is 200.
+
+**Checks.** 108 Rust tests, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 Chromium sessions and the service host test. The new Rust test fails without the change. The patches did not change.
+
+**Not verified.** No Cobalt build, no integrated GTests and no TV.

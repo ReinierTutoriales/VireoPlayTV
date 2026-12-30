@@ -99,8 +99,8 @@ const STREAM_START_PREFIX: &str = "!vf-stream-start";
 /// `initplayback` can bring the player response inside the video stream, where no JSON rule
 /// reaches its ads. The player asks `player` instead when that request fails. The page sets the
 /// option only after an ad reached the screen, and clears it if a video then does not start, so
-/// playback without ads never pays for it. A start that names its ad in the path is refused without
-/// the option, like the packaged rule does for the query.
+/// playback without ads never pays for it. A start that names its ad is refused without
+/// the option, whatever kind of request it is.
 #[derive(Debug)]
 pub(crate) struct StreamStart {
     option: String,
@@ -124,11 +124,13 @@ impl StreamStart {
 }
 
 /// Reads a TV stream start: `None` for any other address, otherwise whether it is known to carry an
-/// ad (`oad`). Only the path form answers `true`: the packaged rules block the query form.
+/// ad (`oad`), in the query or in the path. The packaged rule covers only the query form of an
+/// `xmlhttprequest`; it stays for the engines that do not read this line.
 fn tv_start(path: &str, query: &str) -> Option<bool> {
     if path == "/initplayback" {
         let has = |wanted: &str| pairs(query).any(|pair| pair == wanted);
-        return (has("source=youtube") && has("c=TVHTML5")).then_some(false);
+        let is_tv = has("source=youtube") && has("c=TVHTML5");
+        return is_tv.then(|| pairs(query).any(|pair| pair.starts_with("oad=")));
     }
     // Path parameters come in key/value pairs. Never combine ambiguous
     // client identities from the path and query or match inside a value.

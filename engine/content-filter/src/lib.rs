@@ -1616,6 +1616,17 @@ mod tests {
             "https://rr1.googlevideo.com/gen_204?a=1",
             "https://i.ytimg.com/csi_204",
             "https://accounts.google.com/client_204",
+            "https://accounts.google.com/log?format=json",
+            "https://youtubei.googleapis.com/error_204?a=1",
+            "https://youtubei.googleapis.com/player_204",
+            "https://youtubei.googleapis.com/cspreport",
+            "https://youtubei.googleapis.com/get_midroll_info?a=1",
+            "https://youtubei.googleapis.com/pagead/adview?a=1",
+            "https://youtube.googleapis.com/error_204?a=1",
+            "https://youtube.googleapis.com/player_204",
+            "https://youtube.googleapis.com/cspreport",
+            "https://youtube.googleapis.com/get_midroll_info?a=1",
+            "https://youtube.googleapis.com/pagead/adview?a=1",
             "https://youtubei.googleapis.com/gen_204",
             "https://youtubei.googleapis.com/api/stats/ads?a=1",
             "https://youtubei.googleapis.com/api/stats/qoe?a=1",
@@ -1636,7 +1647,10 @@ mod tests {
             "https://youtubei.googleapis.com/api/stats/watchtime?a=1",
             "https://youtubei.googleapis.com/api/stats/playback?a=1",
             "https://www.google.com/login",
-            "https://accounts.google.com/log",
+            "https://accounts.google.com/login",
+            "https://accounts.google.com/logout?continue=a",
+            "https://accounts.google.com/v3/signin/log",
+            "https://youtubei.googleapis.com/youtubei/v1/player?key=a",
             "https://rr1.googlevideo.com/videoplayback?x=/gen_204",
             "https://youtubei.googleapis.com/youtubei/v1/player",
             "https://youtubei.googleapis.com/youtubei/v1/browse",
@@ -1651,6 +1665,36 @@ mod tests {
             "https://www.googleapis.com/certificateprovisioning/v1/devicecertificates/create",
         ] {
             assert!(!page_blocks(handle, url, ""), "{url}");
+        }
+        // SAFETY: This is the only owner.
+        unsafe { vireoplay_content_filter_destroy(handle) };
+    }
+
+    /// The packaged rule for `oad` in the query names one kind of request; the engine covers the rest.
+    #[test]
+    fn a_stream_start_that_names_its_ad_is_refused_for_every_kind() {
+        let handle = default_handle();
+        for address in ["?source=youtube&c=TVHTML5", "/source/youtube/c/TVHTML5"] {
+            for (ad, blocked) in [("oad=3200", true), ("x=1", false)] {
+                let separator = if address.starts_with('?') { '&' } else { '?' };
+                let url =
+                    format!("https://r1.googlevideo.com/initplayback{address}{separator}{ad}");
+                let url = CString::new(url).unwrap();
+                for kind in REQUEST_KINDS {
+                    // SAFETY: All inputs live through this synchronous call.
+                    let refused = unsafe {
+                        vireoplay_content_filter_blocks(
+                            handle,
+                            url.as_ptr(),
+                            c"https://www.youtube.com/tv".as_ptr(),
+                            kind.as_ptr(),
+                            c"GET".as_ptr(),
+                            c"".as_ptr(),
+                        )
+                    };
+                    assert_eq!(refused, blocked, "{url:?} {kind:?}");
+                }
+            }
         }
         // SAFETY: This is the only owner.
         unsafe { vireoplay_content_filter_destroy(handle) };

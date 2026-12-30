@@ -138,6 +138,8 @@ export interface VireoPlayRuntimeOptions {
   };
   /** An ad break reached the screen while FluxShield was on. */
   readonly onAdBreak?: () => void;
+  /** An ad is playing inside the video's own source. */
+  readonly onInsideBreak?: (video: HTMLVideoElement, contentLength: number) => void;
   /** Seconds the requested video lasts, by its own metadata, also while an ad is on screen. */
   readonly getContentLength?: () => number | undefined;
   /** The ad joined to the video that the player declares, with its position and length. */
@@ -271,6 +273,7 @@ export class VireoPlayRuntime {
       },
       isCounting: () => this.config.get().contentFilter.enabled,
       ...(options?.onAdBreak ? { onAdBreak: options.onAdBreak } : {}),
+      ...(options?.onInsideBreak ? { onInsideBreak: options.onInsideBreak } : {}),
       playerManaged: () => this.smartSpeed.isPlayerManaged,
       ...(options?.getContentLength ? { contentLength: options.getContentLength } : {}),
       ...(options?.getStitchedAd ? { stitchedAd: options.getStitchedAd } : {}),
