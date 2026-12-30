@@ -3,15 +3,16 @@ import {
   isChannelId,
   MAX_HIDDEN_CHANNELS,
 } from '../../core/configuration/configuration-store.js';
-import { STREAM_START_OPTION } from './stream-start-guard.js';
+import { ADS_SEEN_OPTION, STREAM_START_OPTION } from './stream-start-guard.js';
 
 /**
  * Option names the packaged FluxShield prune rules may gate on (`!vf-prune ... if <option>`,
- * `!vf-stream-start block if <option>`).
+ * `!vf-stream-start block if <option>`), and the total of ads seen that the request marking reads.
  * The native bridge accepts exactly this set; keep it in step with CobaltActivity.
  */
 export const RESPONSE_OPTION_NAMES = [
   STREAM_START_OPTION,
+  ADS_SEEN_OPTION,
   'clarity.paid-overlay',
   'clarity.end-screen',
   'clarity.signin-reminder',
@@ -36,11 +37,12 @@ const KNOWN_NAMES: ReadonlySet<string> = new Set(RESPONSE_OPTION_NAMES);
 
 /**
  * Encodes the user's FluxShield choices as the comma list the native prune rules read.
- * `blockStreamStart` is not a setting: the stream start guard decides it during the session.
+ * `blockStreamStart` and `adReports` are not settings: the stream start guard decides them.
  */
-export function encodeResponseOptions(settings: ContentFilterSettings, blockStreamStart = false): string {
+export function encodeResponseOptions(settings: ContentFilterSettings, blockStreamStart = false, adReports = 0): string {
   const entries: string[] = [];
   if (blockStreamStart) entries.push(STREAM_START_OPTION);
+  if (adReports > 0) entries.push(`${ADS_SEEN_OPTION}=${adReports}`);
   if (settings.hidePaidPromotionOverlay) entries.push('clarity.paid-overlay');
   if (settings.hideEndScreens) entries.push('clarity.end-screen');
   if (settings.hideSignInReminders) entries.push('clarity.signin-reminder');

@@ -150,6 +150,11 @@ impl<'a> Options<'a> {
         self.get(name).is_some()
     }
 
+    /// The number the option `name` carries.
+    pub(crate) fn number(&self, name: &str) -> Option<f64> {
+        self.get(name).flatten().and_then(number)
+    }
+
     /// Whether `name` is a valid option name.
     pub(crate) fn is_name(name: &str) -> bool {
         is_option_name(name)

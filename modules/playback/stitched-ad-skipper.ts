@@ -9,8 +9,8 @@
  *    covers what the two jumps leave.
  *
  * Native blocking stays enabled. Ads stitched into the stream cannot be
- * pruned from a response. The TV player marks its root element with `ad-showing` while an ad plays. Only
- * while that class is present, this module mutes the video and plays it at the fastest rate the
+ * pruned from a response. The TV player marks its root element with `ad-showing` or `ad-interrupting` while an ad plays.
+ * Only while one of them is present, this module mutes the video and plays it at the fastest rate the
  * engine actually plays unless playback is protected. It then restores the user's mute state and lets FluxSpeed reapply its
  * rate. It observes one attribute of one element, and only while `isEnabled` holds (FluxShield and
  * the option both on). It never touches content outside an ad.
@@ -89,6 +89,12 @@ export function findAdStateElement(video: Element | null | undefined): Element |
   return video?.closest?.('.html5-video-player') ?? video?.closest?.('#' + TV_PLAYER_ELEMENT_ID) ?? null;
 }
 
+/** The player marks its root with either class while an ad is on screen. */
+export function showsAd(root: Element | null | undefined): boolean {
+  const classes = root?.classList;
+  return (classes?.contains('ad-showing') || classes?.contains('ad-interrupting')) ?? false;
+}
+
 export class StitchedAdSkipper {
   private media: StitchedAdMedia | null = null;
   private root: Element | null = null;
@@ -106,6 +112,11 @@ export class StitchedAdSkipper {
   /** The ad on screen is part of the video's own source. */
   private joined = false;
   private breaks = 0;
+  /** Breaks that played on a source as long as the video or longer: the ad came inside it. */
+  private insideVideo = 0;
+  /** Where this break began on that source; null until it plays there. */
+  private insideFrom: number | null = null;
+  private insideCounted = false;
   private passed = 0;
   private saved: { muted: boolean; rate: number; applied?: number } | null = null;
 
@@ -144,7 +155,7 @@ export class StitchedAdSkipper {
       this.observer.disconnect();
       this.observer = null;
     }
-    const showing = enabled && (this.root?.classList?.contains('ad-showing') ?? false);
+    const showing = enabled && showsAd(this.root);
     if (showing) this.applyAdState();
     else if (this.saved) this.stop();
   }
@@ -184,7 +195,7 @@ export class StitchedAdSkipper {
    */
   public deferContentActions(): boolean {
     return this.isActive() || this.awaitingContentTime || this.jumps > 0 || this.adDuration !== null ||
-      (this.countedRoot?.classList?.contains('ad-showing') ?? false);
+      showsAd(this.countedRoot);
   }
 
   /**
@@ -194,7 +205,7 @@ export class StitchedAdSkipper {
    */
   public endsAd(video: HTMLVideoElement): boolean {
     const root = findAdStateElement(video);
-    const showing = root?.classList?.contains('ad-showing') ?? false;
+    const showing = showsAd(root);
     if (!showing && (video !== this.countedVideo || this.adDuration !== video.duration)) return false;
     // The mark can stay, or an undeclared ad can be the last part, on the source that showed the video.
     if (video === this.countedVideo && video.duration === this.videoDuration) return false;
@@ -206,7 +217,7 @@ export class StitchedAdSkipper {
 
   public onTimeUpdate(): void {
     const video = this.countedVideo;
-    const showing = this.countedRoot?.classList?.contains('ad-showing') ?? false;
+    const showing = showsAd(this.countedRoot);
     // The last timeupdate can follow removal of the mark but precede seeked and ended.
     // Keep the break through that update only on the same separate ad timeline.
     if (!showing && video && !this.joined && this.adDuration === video.duration &&
@@ -226,6 +237,8 @@ export class StitchedAdSkipper {
     if (!this.deps.isCounting?.()) return;
     if (began) {
       this.breaks += 1;
+      this.insideFrom = null;
+      this.insideCounted = false;
       this.deps.onAdBreak?.();
     }
     this.endAd(video);
@@ -245,6 +258,7 @@ export class StitchedAdSkipper {
       return;
     }
     if (!(duration > 0 && duration <= MAX_AD_SEC && duration < length - AD_LENGTH_MARGIN_SEC)) {
+      if (duration >= length - AD_LENGTH_MARGIN_SEC && length > 0) this.countInside(currentTime);
       this.passStitchedAd(video, length);
       return;
     }
@@ -253,6 +267,16 @@ export class StitchedAdSkipper {
     this.jumps += 1;
     this.passed += 1;
     video.currentTime = duration;
+  }
+
+  /** The mark can precede the ad's own source, so only a second of playback under it counts. */
+  private countInside(time: number): void {
+    if (this.insideCounted) return;
+    if (this.insideFrom === null || time < this.insideFrom) this.insideFrom = time;
+    else if (time - this.insideFrom >= STITCHED_CONFIRM_SEC) {
+      this.insideCounted = true;
+      this.insideVideo += 1;
+    }
   }
 
   /**
@@ -297,6 +321,11 @@ export class StitchedAdSkipper {
   /** Ad breaks the player showed since the app started while FluxShield was on. */
   public get adBreaksShown(): number {
     return this.breaks;
+  }
+
+  /** Of those, the breaks whose ad came inside the video's own source. */
+  public get adBreaksInsideVideo(): number {
+    return this.insideVideo;
   }
 
   /** Jumps over an ad since the app started. With `adBreaksShown`, it tells ads passed from ads left. */

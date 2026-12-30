@@ -2836,3 +2836,40 @@ Owner request: complete the audit with the parts the previous section left out. 
 - **Scope (A2/T2–T6).** The initiator restriction and authentication/CDN exceptions are intentional. No observed third-party traffic justifies applying TV-specific mutations there. The shared JS world and frame identity remain an explicit trust limitation. A token in the same world is not an isolation boundary. Other transports, optional thumbnail disclosure and local metrics were not measured in this pass.
 - **Streaming (A4/A5/A7).** No evidence that increasing unknown-length buffering, weakening the two-signal rotation or guessing an ad end would help. The wait cap is not an ad detector. Concurrent requests can obscure the rotation signal. TV support for the stitched marker remains unconfirmed. Protected playback still gets network filtering and optional residual muting without seeking or speed changes.
 - **Host checks.** 105 Rust tests in debug and release, Clippy, formatting, ARMv7 release archive, x86-64 ABI smoke (24 exports), Java logic, service and second-host loader tests, all 34 patches applied to the pinned files. No APK or TV validation.
+
+### FluxShield gaps closed · 2026-12-30 · base a740ba7
+
+Owner request: close in the branch the gaps that external reviews propose, after checking each one against the code. Contract: [FLUXSHIELD.md](FLUXSHIELD.md).
+
+**Applied**
+
+- **Frames inside the TV page.** Opaque and foreign frames skipped every rule. They now follow the network rules only. The top frame comes from Chromium. Redirects of those requests are not checked again.
+- **Telemetry on excepted hosts. Rules, generation `1798627279`.** `gen_204`, `client_204` and `csi_204` passed on the video, image, sign-in and API hosts. The rules are anchored to host and path start. The proposed generic rule with `$important` was tried first: it blocked a `videoplayback` address whose query contained `/gen_204`, so it could stop a video. The existing test caught it.
+- **Combined start with `oad` in the path.** Refused from the first video. Before, only `oad` in the query was.
+- **Remembered closure.** 24 hours after three clean videos, not renewed, forgotten on failure or on an ad while closed.
+- **Ads seen on screen change the request form.** Ads in two different videos requested while the combined start was closed reject the form in use. This needs neither of the two signals of the existing rotation.
+- **Player marks and joined ads.** `ad-interrupting` counts as an ad on screen, as `ad-showing` did. Activity now counts the breaks that play on the video's own source, so one reading on a TV tells joined ads from separate ones.
+- **Bridge.** Removed from `window` before page scripts run. This is not an isolation boundary: a same-origin frame can still get its own.
+
+**Not applied, with reason**
+
+- **Binary rule snapshot and request queue at startup.** Building the packaged rules takes about 0.2 ms in a release build on the host. The TV was not measured. Read `requestsBeforeRules` in Activity before adding a queue that could delay playback.
+- **Faster hot path.** On the host, one media request check takes about 9 µs and reading the options with 200 hidden channels about 8 µs. No case for a cache.
+- **Dropping the server's type 5 context (stream part 57).** [Our own reading of the TV player](evidence/2026-12-08-fluxshield-tv-coverage.md) shows it is stored and sent back. The stream protocol expects active contexts [to be returned](https://priveetee.github.io/Docs-PipePipe/extractor/sabr-control-parts.html), so dropping one could stop the video. [A published analysis](https://iter.ca/post/yt-adblock/) also places the ad wait in the first media request, whether or not a blocker is detected, and reports that the no-ad mark avoids it. The engine already sends that mark and caps the wait. Needs a TV capture.
+- **Ad limits from stream media headers (part 20).** Each header [opens one segment](https://priveetee.github.io/Docs-PipePipe/extractor/sabr-media.html); its start and duration are the segment's, not the ad's. Segments are also requested ahead of playback. It cannot give the exact end of an ad on its own.
+- **Removing `daiConfig`.** Stalls are reported on streams that carry it, and the server effect is unknown.
+- **`getAdState` and `serverstitchedvideochange`.** The player has them, but the ad's position does not come with them and their values on TV are not recorded. The new counter shows first whether joined ads exist there.
+- **Removing the regex rule.** Published APKs that read the same signed list still need it.
+- **Variable `lactMilliseconds`.** The fixed value is deliberate.
+- **Jumping by the change in the timeline.** With several ads the change is their sum, so it would skip real video.
+- **Mid-roll window, stream part inspection, `emsg`, and removing fields from the playback request.** No TV capture shows them. Inspecting the parts would pass all video bytes through the filter.
+- **Removing `playbackTracking` or `adSignalsInfo`.** The telemetry addresses of the first are already blocked. No capture shows the TV client sending the second.
+- **Trimming `watchtime` and `playback` queries.** Risk to history and counted views, with no measured gain.
+- **Synthetic empty answers for blocked telemetry.** Plausible against retries, but nothing shows retries. First check whether blocked requests grow with the app idle.
+- **Metrics service.** No patch needed: `kMetricsReportingEnabled` defaults to false and patch 0026 keeps it off.
+- **Fewer client hints.** Needs a TV comparison of sign-in and formats.
+- **Bridge token.** In the same script world it is not an isolation boundary.
+
+**Checks.** 107 Rust tests in debug and release, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 whole sessions in Chromium (a new one confirms that page scripts do not find the bridge and Activity still reads it), the loader, service, codec and Java host tests, and the 34 patches in order over the pinned Cobalt. The ARMv7 archive was not built: no NDK here.
+
+**Not verified.** No Cobalt build, so the changed C++ was checked only by the host loader test with stand-ins and the updated GTest has not run. No TV. The rules reach installed apps only through the signed channel after merge and owner approval; the rest needs a new APK.

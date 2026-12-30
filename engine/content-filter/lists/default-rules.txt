@@ -62,11 +62,32 @@
 @@||accounts.google.com^
 @@||ytimg.com^
 @@||youtubei.googleapis.com^
+! The beacons on the excepted hosts, by exact address: a video address can carry the same text.
+||googlevideo.com/client_204^$important
+||googlevideo.com/csi_204^$important
+||googlevideo.com/gen_204^$important
+||ytimg.com/client_204^$important
+||ytimg.com/csi_204^$important
+||ytimg.com/gen_204^$important
+||accounts.google.com/client_204^$important
+||accounts.google.com/csi_204^$important
+||accounts.google.com/gen_204^$important
+||youtubei.googleapis.com/client_204^$important
+||youtubei.googleapis.com/csi_204^$important
+||youtubei.googleapis.com/gen_204^$important
 ! The same API on its own host: its ad and telemetry endpoints stay blocked over that exception.
 ||youtubei.googleapis.com/youtubei/v1/log_event^$important
 ||youtube.googleapis.com/youtubei/v1/log_event^
 ||youtubei.googleapis.com/youtubei/v1/player/ad_break^$important
 ||youtube.googleapis.com/youtubei/v1/player/ad_break^
+||youtubei.googleapis.com/api/stats/ads^$important
+||youtubei.googleapis.com/api/stats/qoe^$important
+||youtubei.googleapis.com/ptracking^$important
+||youtubei.googleapis.com/pcs/activeview^$important
+||youtube.googleapis.com/api/stats/ads^
+||youtube.googleapis.com/api/stats/qoe^
+||youtube.googleapis.com/ptracking^
+||youtube.googleapis.com/pcs/activeview^
 
 ! Pure-CSS cosmetic hiding for the TV ad slot element present in the current client (no executable scriptlets).
 ! Ad data is removed from responses by the prune rules below; this is a fallback. User-choice

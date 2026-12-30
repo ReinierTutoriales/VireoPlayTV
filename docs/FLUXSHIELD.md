@@ -54,6 +54,7 @@ Dos pruebas más recorren las direcciones con cada tipo de solicitud que disting
 | `log_event` y `player/ad_break` en `youtubei.googleapis.com` | Bloqueado desde la generación 1798299516. Es la misma API en su dominio propio, que está exento del resto de reglas. |
 | Respuestas y peticiones de `youtubei/v1` en `youtube.googleapis.com` | Se podan y se marcan igual que en los otros dos dominios de la API. Necesita un APK nuevo (parche 0001). Preventivo: no se ha visto al cliente de TV usar ese dominio. |
 | `player/ad_break` en `youtube.googleapis.com` | Bloqueado desde la generación 1798387456. Preventivo: no se ha visto al cliente de TV usar ese dominio para esta ruta. |
+| Los avisos `gen_204`, `client_204` y `csi_204` en `googlevideo.com`, `ytimg.com`, `accounts.google.com` y `youtubei.googleapis.com`; `api/stats/ads`, `api/stats/qoe`, `ptracking` y `pcs/activeview` en los dos dominios de la API | Bloqueado desde la generación 1798627279. Las excepciones de vídeo, imágenes e inicio de sesión los dejaban pasar. Cada regla lleva el dominio y el principio de la ruta: una regla general con `$important` bloquearía también un vídeo cuya dirección contuviera ese texto. Preventivo: no se han visto en la TV. |
 | `youtube.com/pcs/activeview` | Bloqueado desde la generación 1798477613. Mide si un anuncio fue visible. Preventivo: el cliente de TV no lo nombra en los guiones revisados. |
 | Identificador publicitario de Android | La página recibe un identificador a cero y el seguimiento limitado ([parche 0026](../engine/cobalt/patches/0026-no-engine-telemetry.patch)). Quitar el permiso solo bastaba desde Android 13: en versiones anteriores se entregaba el real. Requiere APK. |
 | Informes de fallos de Cobalt a `clients2.google.com/cr/report` | No pasan por FluxShield: los envía un proceso nativo. El [parche 0016](../engine/cobalt/patches/0016-local-crash-reports.patch) los deja en el aparato. Requiere APK. |
@@ -110,6 +111,8 @@ No se salta en contenido protegido, en directos ni cuando se desconoce la duraci
 
 **Por qué se espera un segundo en el anuncio cosido.** Tras un salto, el reproductor puede seguir informando del anuncio anterior. Saltar con ese dato quitaría vídeo. Por eso el inicio calculado del anuncio tiene que ser el mismo en dos lecturas separadas por un segundo de reproducción: un dato atrasado se queda quieto mientras el vídeo avanza, y no pasa la comprobación.
 
+**Para saber qué vía usa YouTube.** Actividad añade «Pausas dentro del propio video» cuando una pausa se reproduce al menos un segundo sobre la fuente del vídeo. Si sube y «Anuncios saltados» no, hay anuncios cosidos que el reproductor de TV no declara. Si solo sube «Pausas publicitarias en pantalla», el anuncio traía su propia fuente. El recuento es local. La marca del reproductor puede ser `ad-showing` o `ad-interrupting`.
+
 **Sin confirmar en TV.** La señal se ha visto usar en la web de escritorio. Si el reproductor de TV no ofrece `getProgressState` o la marca `SSAP, AD`, el anuncio sigue, igual que antes. El salto no evita que el servidor inserte el anuncio.
 
 ## Cierre del inicio combinado
@@ -119,13 +122,16 @@ No se salta en contenido protegido, en directos ni cuando se desconoce la duraci
 | Momento | Qué ocurre |
 |---|---|
 | Ningún anuncio en pantalla | Nada cambia y no se crea ningún temporizador. |
+| Dirección con `oad`, en la consulta o en la ruta | Se bloquea desde el primer vídeo, sin esperar a ver un anuncio. |
 | Primera pausa publicitaria (`ad-showing`) con FluxShield activo | [stream-start-guard.ts](../modules/content/stream-start-guard.ts) envía la opción `ads.block-stream-start`. La regla `!vf-stream-start block if ads.block-stream-start` bloquea `initplayback` con `source=youtube` y `c=TVHTML5` en `googlevideo.com`. Vale desde el vídeo siguiente. |
 | El vídeo pedido falla antes de tener metadatos, o no los tiene en 15 segundos, con la app visible y con conexión | Se retira hasta reiniciar la app. No cuentan el fallo de otro elemento, por ejemplo una vista previa, un corte de red ni un error a mitad de un vídeo que ya había empezado: antes cualquiera de ellos reabría la vía de anuncios. Tampoco cuenta un vídeo que el propio servicio declara no disponible (`playabilityStatus` distinto de `OK`). |
 | Más pausas publicitarias con la vía cerrada | Sigue cerrada. Antes se retiraba a la tercera y, en una sesión larga, volvía a abrir esta vía además de la otra. |
 
-La protección reactiva reconoce también pares completos en la ruta, por ejemplo `/initplayback/source/youtube/c/TVHTML5`. Se exige el cliente exacto. Una ruta ambigua, incompleta o con la identidad repetida en la consulta se deja pasar. Esta extensión solo se activa tras detectar publicidad. La regla de red para `oad` en la consulta sigue activa desde el primer vídeo.
+La protección reactiva reconoce también pares completos en la ruta, por ejemplo `/initplayback/source/youtube/c/TVHTML5`. Se exige el cliente exacto. Una ruta ambigua, incompleta o con la identidad repetida en la consulta se deja pasar. Sin `oad`, solo se activa tras detectar publicidad. Con `oad` en la ruta se bloquea desde el primer vídeo, igual que ya hacía la regla de red cuando va en la consulta.
 
-No es un ajuste y no se guarda en los del usuario. El registro local anota `ads.streamStart` con el estado y el motivo. El vídeo que revela el fallo puede tardar esos 15 segundos; los siguientes ya usan el camino normal. La regla llega por el canal firmado, pero solo actúa con un APK que la entienda.
+**Memoria de 24 horas.** Si el cierre se aprendió de un anuncio y tres vídeos han empezado bien con él, se recuerda un día. Al abrir la app dentro de ese plazo, el primer vídeo ya sale cerrado. El plazo no se renueva solo. Se olvida si el cierre se retira por un fallo o si aparece un anuncio con la vía cerrada, porque entonces esa vía no era la causa.
+
+No es un ajuste. El recuerdo va en su propia clave local, `vireoplay.stream-start.v1`, fuera de los ajustes y de la copia de seguridad. El registro local anota `ads.streamStart` con el estado y el motivo. El vídeo que revela el fallo puede tardar esos 15 segundos; los siguientes ya usan el camino normal. La regla llega por el canal firmado, pero solo actúa con un APK que la entienda.
 
 ## Cambio de forma al pedir el vídeo
 
@@ -136,7 +142,9 @@ El servidor puede dejar de aceptar una forma de pedir vídeo sin anuncios y segu
 | 1 | `isInlinePlaybackNoAd: true` | `!vf-request no-ad-playback` |
 | 2 | `lactMilliseconds` alto: espectador inactivo desde hace mucho | `!vf-request-fallback` |
 
-**Cuándo cambia.** [rotation.rs](../engine/content-filter/src/rotation.rs) exige las dos señales en el mismo arranque: la respuesta del reproductor aún programa anuncios y, en los 10 segundos siguientes, el servidor impone una espera superior al tope de `!vf-sabr`. Con dos arranques así descarta la forma. Una señal suelta no cuenta: la poda ya quita la programación, y una espera puede ser el ritmo normal del vídeo.
+**Cuándo cambia.** [rotation.rs](../engine/content-filter/src/rotation.rs) exige las dos señales en el mismo arranque: la respuesta del reproductor aún programa anuncios y, en los 10 segundos siguientes, el servidor impone una espera superior al tope de `!vf-sabr`. Con dos arranques así descarta la forma. Una de estas señales suelta no cuenta: la poda ya quita la programación, y una espera puede ser el ritmo normal del vídeo.
+
+**Anuncio visto en pantalla.** Hay otro camino, sin depender de esas dos señales. Si salen anuncios en dos vídeos distintos pedidos con el inicio combinado ya cerrado, la página lo comunica con la opción `ads.seen-marked` y se descarta la forma en uso. El primer valor que lee el motor es solo la referencia: un aviso guardado de otra sesión no cambia nada. Requiere APK.
 
 **Cuándo descarta un respaldo.** Al primer `UNPLAYABLE`, `ERROR` o error HTTP. Ese arranque puede fallar; el siguiente ya usa otra forma. Agotada la lista, vuelve la primera y se queda hasta reiniciar la app o cargar reglas nuevas. Un vídeo no disponible también descarta el respaldo: se prefiere perderlo a repetir un fallo.
 
@@ -234,7 +242,7 @@ Está en FluxShield, bajo «Versión de reglas». Suma lo ocurrido desde que se 
 | Esperas recortadas | Veces que `!vf-sabr` redujo una espera. Con cero y pantalla negra al empezar, mirar la fila siguiente. |
 | Formas de pedir vídeo sin anuncios rechazadas | Con 1 está en uso la forma 2 y con 2 la forma 3. Con 3 se agotaron y volvió la primera. Si aparece a menudo, anotar el número y revisar el orden de las reglas. |
 | Respuestas de vídeo sin longitud | Respuestas SABR que no declaran su tamaño. Desde 0.1.27 se comprueba la espera en las 32 primeras de cada reproducción; las demás pasan sin comprobar. |
-| Pausas publicitarias en pantalla | Veces que el reproductor activó `ad-showing` durante la reproducción, con la aceleración encendida o apagada. Varios anuncios seguidos cuentan como una. Es el dato que confirma que un anuncio escapó. |
+| Pausas publicitarias en pantalla | Veces que el reproductor activó `ad-showing` o `ad-interrupting` durante la reproducción, con la aceleración encendida o apagada. Varios anuncios seguidos cuentan como una. Es el dato que confirma que un anuncio escapó. |
 | Anuncios saltados | Veces que se llevó un anuncio a su final. Si hay pausas en pantalla y este número no sube, el salto no actuó. |
 | Excepción antigua de filtrado | Debe valer cero desde 0.1.24. En clientes anteriores indicaba una excepción aplicable a la ruta, sin confirmar que hubiera publicidad. |
 | Con error del servidor, en otro formato, demasiado grandes o ilegibles | Respuestas que una regla nombra y pasaron intactas. El motivo indica la ruta del código que hay que revisar. |
@@ -274,7 +282,11 @@ Las versiones siguientes corresponden a la revisión de la rama sobre 0.1.23. Pa
 - El vigilante compara también huellas SHA-256 del texto ordenado por archivo y señal de cliente. Un cambio de parámetros puede activar la alerta aunque las claves y rutas coincidan. Las etiquetas TVHTML5, mobile y other son indicios, incluso una exclusión puede mencionar TVHTML5. Revisar el diff antes de actualizar el inventario. El APK no recibe esos scripts.
 - En «Actividad desde el inicio», `browseBeforeRules` cuenta respuestas de navegación que llegaron a la decisión de reservar búfer antes de disponer de reglas. Incluye otras páginas además de Inicio. Comparar tras arranque en frío y al volver a Inicio, con la misma generación. El contador no identifica anuncios ni guarda direcciones. Evitar recargas o esperas forzadas sin reproducir el fallo en la TV.
 
-La carga de reglas se programa en `PreCreateThreads` para empezar al liberarse los trabajadores. Sigue siendo asíncrona. Una respuesta que llegue antes de tener reglas puede pasar intacta. Para las solicitudes a `player`, `get_watch` y `reel/reel_item_watch`, la ruta habitual lee un bloque sin copiarlo. Solo se unen fragmentos completos en memoria. Se reconoce gzip sin distinguir mayúsculas. No modificar cuerpos desconocidos ni ampliar la interceptación a orígenes opacos para compensar anuncios sin identificar.
+La carga de reglas se programa en `PreCreateThreads` para empezar al liberarse los trabajadores. Sigue siendo asíncrona. Una respuesta que llegue antes de tener reglas puede pasar intacta. Para las solicitudes a `player`, `get_watch` y `reel/reel_item_watch`, la ruta habitual lee un bloque sin copiarlo. Solo se unen fragmentos completos en memoria. Se reconoce gzip sin distinguir mayúsculas. No modificar cuerpos desconocidos.
+
+Los marcos opacos o de otro origen **dentro de la página de TV** pasan por las reglas de red, y solo por ellas: sus solicitudes no se marcan y sus respuestas no se podan. Fuera de esa página no se interviene. No se vuelve a comprobar una redirección de esos marcos. El contexto lo da `top_frame_origin` de Chromium, no la página ([parche 0001](../engine/cobalt/patches/0001-vireoplay-content-engine.patch)). Requiere APK.
+
+La app retira `VireoPlayNativeBridge` de `window` antes de que se ejecuten los guiones de la página. Reduce la exposición, pero no es una frontera de seguridad: un marco del mismo origen puede obtener otro.
 
 ## Cómo aislar una regresión
 

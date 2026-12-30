@@ -235,6 +235,14 @@ describe('ads with a source of their own', () => {
     }
   });
 
+  it('knows the ad by the other class of the player too', () => {
+    const h = player({});
+    h.root.classes.delete('ad-showing');
+    h.root.classes.add('ad-interrupting');
+    h.skipper.onTimeUpdate();
+    expect([h.video.currentTime, h.skipper.adBreaksShown, h.skipper.adBreaksInsideVideo]).toEqual([30, 1, 0]);
+  });
+
   it('gives up on a player that returns to its ad', () => {
     const h = player({});
     let jumps = 0;
@@ -285,7 +293,7 @@ describe('ads joined to the video', () => {
         video.currentTime += 0.25;
       }
     };
-    return { video, jumps, play, reads: () => reads };
+    return { video, jumps, play, skipper, reads: () => reads };
   }
 
   it('passes over each ad after a second and lands where the video goes on', () => {
@@ -308,6 +316,14 @@ describe('ads joined to the video', () => {
       h.play(10);
       expect(h.jumps).toEqual([]);
     }
+  });
+
+  it('counts a break inside the video only once it has played there', () => {
+    const inside = joined({ duration: 600 });
+    inside.play(0.75);
+    expect(inside.skipper.adBreaksInsideVideo).toBe(0);
+    inside.play(10);
+    expect(inside.skipper.adBreaksInsideVideo).toBe(1);
   });
 
   it('asks the player nothing while no ad shows', () => {

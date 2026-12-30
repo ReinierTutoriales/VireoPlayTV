@@ -14,6 +14,7 @@ import {
   MAX_RESPONSE_OPTIONS_CHARS,
   RESPONSE_OPTION_NAMES,
 } from '../../modules/content/response-options.js';
+import { ADS_SEEN_OPTION } from '../../modules/content/stream-start-guard.js';
 
 const TRUSTED_CTX = {
   origin: 'https://www.youtube.com',
@@ -105,6 +106,9 @@ describe('FluxShield response options', () => {
     }
     // Existing signed lists must still support older clients with the alternative mode.
     expect(ruleOptions.delete('ads.fast-forward')).toBe(true);
+    // Read by the request marking itself, whatever the rules say.
+    expect(read('../../engine/content-filter/src/request_policy.rs')).toContain(`AD_REPORTS: &str = "${ADS_SEEN_OPTION}"`);
+    ruleOptions.add(ADS_SEEN_OPTION);
     expect([...ruleOptions].sort()).toEqual([...RESPONSE_OPTION_NAMES].sort());
   });
 
@@ -114,6 +118,9 @@ describe('FluxShield response options', () => {
     const options = encodeResponseOptions({ ...filter, hideShorts: true }, true);
     expect(options).toBe('ads.block-stream-start,feed.shorts');
     expect(isValidResponseOptions(options)).toBe(true);
+    const reported = encodeResponseOptions(filter, true, 2);
+    expect(reported).toBe('ads.block-stream-start,ads.seen-marked=2');
+    expect(isValidResponseOptions(reported)).toBe(true);
   });
 
   it('accepts only known names with optional values from 0 to 100', () => {
@@ -241,6 +248,7 @@ describe('document-start activation (regression: one runtime per document)', () 
     expect(first.activateTvDocument).not.toBe(second.activateTvDocument);
 
     first.activateTvDocument(view as unknown as Window);
+    expect('VireoPlayNativeBridge' in view, 'page scripts find no bridge').toBe(false);
     await new Promise((r) => setTimeout(r, 10));
     expect(setResponseOptions).not.toHaveBeenCalled();
 
@@ -254,6 +262,7 @@ describe('document-start activation (regression: one runtime per document)', () 
     // After the page leaves, the document is released and a restored page can start again.
     view.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
     second.activateTvDocument(view as unknown as Window);
+    expect('VireoPlayNativeBridge' in view).toBe(false);
     await vi.waitFor(() => expect(setResponseOptions).toHaveBeenCalledTimes(2));
     view.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
   });

@@ -765,11 +765,15 @@ pub unsafe extern "C" fn vireoplay_content_filter_rewrite_request(
         let Ok(active) = filter.active.read() else {
             return VireoplayResponseStatus::InternalError;
         };
+        let options = Options::parse(options);
         let Some(edit) = active
             .no_ad_playback
             .as_ref()
-            .filter(|rule| rule.active(&Options::parse(options)))
-            .and_then(|rule| rule.mark(url, input))
+            .filter(|rule| rule.active(&options))
+            .and_then(|rule| {
+                rule.observe_screen(&options);
+                rule.mark(url, input)
+            })
         else {
             return VireoplayResponseStatus::Unchanged;
         };
@@ -1608,12 +1612,29 @@ mod tests {
             "https://s.youtube.com/api/stats/qoe?event=streamingstats&fmt=337",
             "https://csp.withgoogle.com/csp/youtube_tv",
             "https://www.youtube.com/cspreport",
+            // The hosts with an exception for playback, sign-in and images.
+            "https://rr1.googlevideo.com/gen_204?a=1",
+            "https://i.ytimg.com/csi_204",
+            "https://accounts.google.com/client_204",
+            "https://youtubei.googleapis.com/gen_204",
+            "https://youtubei.googleapis.com/api/stats/ads?a=1",
+            "https://youtubei.googleapis.com/api/stats/qoe?a=1",
+            "https://youtubei.googleapis.com/ptracking?a=1",
+            "https://youtubei.googleapis.com/pcs/activeview",
+            "https://youtube.googleapis.com/api/stats/ads?a=1",
+            "https://youtube.googleapis.com/api/stats/qoe?a=1",
+            "https://youtube.googleapis.com/ptracking",
+            "https://youtube.googleapis.com/pcs/activeview",
         ] {
             assert!(page_blocks(handle, url, ""), "{url}");
         }
         for url in [
             "https://www.youtube.com/generate_204",
             "https://i.ytimg.com/generate_204?a=1",
+            "https://rr1.googlevideo.com/generate_204",
+            "https://accounts.google.com/generate_204",
+            "https://youtubei.googleapis.com/api/stats/watchtime?a=1",
+            "https://youtubei.googleapis.com/api/stats/playback?a=1",
             "https://www.google.com/login",
             "https://accounts.google.com/log",
             "https://rr1.googlevideo.com/videoplayback?x=/gen_204",
@@ -1734,6 +1755,24 @@ mod tests {
         ] {
             let url = format!("https://rr1.googlevideo.com/initplayback/{path}");
             assert!(!page_blocks(handle, &url, SEEN), "{url}");
+        }
+        // An ad named in the path is refused from the first video, whatever its value and place.
+        for path in [
+            "source/youtube/c/TVHTML5/oad/1",
+            "oad/0/c/TVHTML5/x/y/source/youtube",
+            "source/youtube/c/TVHTML5?oad=1",
+        ] {
+            let url = format!("https://rr1.googlevideo.com/initplayback/{path}");
+            assert!(page_blocks(handle, &url, ""), "{url}");
+        }
+        for path in [
+            "source/youtube/c/TVHTML5/notoad/1",
+            "source/youtube/c/TVHTML5/x/oad",
+            "source/youtube/c/WEB/oad/1",
+            "c/TVHTML5/oad/1",
+        ] {
+            let url = format!("https://rr1.googlevideo.com/initplayback/{path}");
+            assert!(!page_blocks(handle, &url, ""), "{url}");
         }
         // Malformed options enable nothing.
         assert!(!page_blocks(handle, start, "ads.block-stream-start,=="));
@@ -2153,6 +2192,47 @@ mod tests {
         assert_eq!(status, VireoplayResponseStatus::BufferTooSmall);
         assert_eq!(needed, out.len());
         assert!(vireoplay_request_max_bytes() >= 64 * 1024);
+    }
+
+    /// An ad joined to the stream brings no wait: only the page can tell that the form failed.
+    #[test]
+    fn ads_seen_by_the_page_change_the_request_form() {
+        let handle = default_handle();
+        let player = CString::new("https://www.youtube.com/youtubei/v1/player").unwrap();
+        let body = br#"{"playbackContext":{"contentPlaybackContext":{"lactMilliseconds":"-1"}}}"#;
+        let mark = r#""isInlinePlaybackNoAd":true"#;
+        let idle = r#""lactMilliseconds":"1798"#;
+        for (options, form) in [
+            ("feed.shorts,ads.seen-marked=2", mark), // Kept from the last session.
+            ("feed.shorts", mark),
+            ("ads.seen-marked=1,feed.shorts", idle),
+            ("ads.seen-marked=1", idle),
+            ("ads.seen-marked=2", mark), // Every form failed: the first one stays.
+            ("ads.seen-marked=3", mark),
+        ] {
+            let options = CString::new(options).unwrap();
+            let mut out = vec![0u8; body.len() + vireoplay_request_max_growth()];
+            let mut out_len = 0;
+            // SAFETY: Live handle, NUL-terminated strings, readable body, writable and
+            // non-overlapping output.
+            let status = unsafe {
+                vireoplay_content_filter_rewrite_request(
+                    handle,
+                    player.as_ptr(),
+                    options.as_ptr(),
+                    body.as_ptr(),
+                    body.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &raw mut out_len,
+                )
+            };
+            assert_eq!(status, VireoplayResponseStatus::Pruned);
+            let sent = std::str::from_utf8(&out[..out_len]).unwrap();
+            assert!(sent.contains(form), "{options:?}: {sent}");
+        }
+        // SAFETY: This is the only owner.
+        unsafe { vireoplay_content_filter_destroy(handle) };
     }
 
     #[test]

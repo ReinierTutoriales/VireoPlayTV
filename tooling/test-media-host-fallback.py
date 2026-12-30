@@ -484,7 +484,9 @@ struct ContentEngineService {
   bool enabled = true;
   bool IsEnabled() const { return enabled; }
   size_t JsonBufferLimit(const GURL&) const { return 0; }
-  bool ShouldBlock(const GURL&, const std::string&, const std::string&, const std::string&) const { return false; }
+  bool ShouldBlock(const GURL& url, const std::string& source, const std::string&, const std::string&) const {
+    return url.spec().starts_with("https://ads.test/") && source == "https://www.youtube.com/";
+  }
   std::string PruneResponse(const std::string&, std::string b) const { return b; }
   mutable std::vector<uint8_t> seen;
   mutable bool compressed = false;
@@ -551,7 +553,8 @@ struct Test {
   mojo::Remote<mojom::URLLoaderFactory> factory;
   Page page;
   explicit Test(const std::string& url = kFirst, bool replayable = true, bool keep_hosts = false,
-                std::vector<DataElement> parts = {}, const char* encoding = nullptr) {
+                std::vector<DataElement> parts = {}, const char* encoding = nullptr,
+                const std::string& frame = "https://www.youtube.com/", const std::string& top = "") {
     host_changes = 0;
     if (!keep_hosts) ResetMediaHostsForTesting();
     URLLoaderFactoryBuilder builder;
@@ -559,7 +562,8 @@ struct Test {
     network.receivers.Add(&network, target.BindNewPipeAndPassReceiver());
     builder.target = {std::move(target.end)};
     builder.receiver = factory.BindNewPipeAndPassReceiver();
-    MaybeInterceptURLLoaderFactory(builder, url::Origin{GURL("https://www.youtube.com/")}, false);
+    MaybeInterceptURLLoaderFactory(builder, url::Origin{GURL(frame)}, false,
+                                   top.empty() ? std::nullopt : std::optional(url::Origin{GURL(top)}));
     ResourceRequest request;
     request.url = GURL(url);
     request.method = "POST";
@@ -591,6 +595,17 @@ int main() {
     Test(player, true, false, {bytes, bytes}, "br");
     Test(player, true, false, {bytes, bytes}, "gzip, deflate");
     CHECK(service->seen.empty());
+  }
+  // A frame of another origin follows the network rules only inside the TV page.
+  for (const auto& [url, top, refused] : std::initializer_list<std::tuple<const char*, const char*, bool>>{
+           {"https://ads.test/a", "https://www.youtube.com/", true},
+           {"https://ads.test/a", "https://other.test/", false},
+           {"https://ads.test/a", "", false},
+           {"https://fine.test/a", "https://www.youtube.com/", false}}) {
+    Test framed(url, true, false, {}, nullptr, "https://frame.test/", top);
+    CHECK(framed.page.completions == (refused ? 1 : 0));
+    CHECK(framed.network.sent.size() == (refused ? 0 : 1));
+    CHECK(!refused || framed.page.error == net::ERR_BLOCKED_BY_CLIENT);
   }
   // The second host comes from the URL itself; everything else stays as it is.
   CHECK(MediaHostFallbackUrl(GURL(kFirst))->spec() == kSecond);

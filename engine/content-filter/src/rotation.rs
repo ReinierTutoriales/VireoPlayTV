@@ -8,6 +8,8 @@
 //!   ordinary pacing. [`MAX_HELD_STARTS`] such starts reject the form.
 //! - With a form other than the first, the video is refused. That rejects the form at once, so it
 //!   costs one failed start and not every one after it.
+//! - The page reports ads on screen in videos asked for with the mark. An ad joined to the stream
+//!   brings no wait, so the signs above never show it. Each new report rejects one form.
 //!
 //! After the last form the first one returns and stays until the app restarts or new rules load:
 //! playback never depends on finding a form that works.
@@ -43,6 +45,8 @@ struct State {
     held_starts: u8,
     /// Forms rejected so far. All of them rejected means the first one is back for good.
     rejected: usize,
+    /// Last total of the page. The first one read may belong to an earlier session or other rules.
+    ad_reports: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -59,6 +63,7 @@ impl Rotation {
                 playback: Playback::Idle,
                 held_starts: 0,
                 rejected: 0,
+                ad_reports: None,
             }),
         }
     }
@@ -117,6 +122,15 @@ impl Rotation {
         }
     }
 
+    /// Takes the page's total of ad reports, which starts again at zero with each page.
+    pub(crate) fn ads_reported(&self, total: u32) {
+        let mut state = self.state();
+        let known = state.ad_reports.replace(total);
+        if known.is_some_and(|known| total > known) && self.is_open(&state) {
+            self.reject(&mut state);
+        }
+    }
+
     /// Whether a rejection can still lead to another form.
     fn is_open(&self, state: &State) -> bool {
         self.forms > 1 && state.rejected < self.forms
@@ -165,6 +179,25 @@ mod tests {
         // The count starts again for the new form.
         start(&rotation, WithAds, SOON);
         assert_eq!(rotation.active(), 1);
+    }
+
+    #[test]
+    fn each_new_ad_report_rejects_one_form_until_the_first_returns() {
+        let rotation = Rotation::new(2);
+        // Kept from the last session: says nothing about these forms.
+        rotation.ads_reported(3);
+        rotation.ads_reported(3);
+        rotation.ads_reported(0);
+        assert_eq!(rotation.active(), 0);
+        for (total, active, rejected) in [(1, 1, 1), (1, 1, 1), (2, 0, 2), (3, 0, 2)] {
+            rotation.ads_reported(total);
+            assert_eq!((rotation.active(), rotation.rejected()), (active, rejected));
+        }
+        // A lone form has nothing to change to.
+        let single = Rotation::new(1);
+        single.ads_reported(0);
+        single.ads_reported(1);
+        assert_eq!(single.rejected(), 0);
     }
 
     #[test]

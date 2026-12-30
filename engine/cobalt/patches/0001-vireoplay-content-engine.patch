@@ -884,13 +884,14 @@ index 7326022..0c1cb4c 100644
  #endif  // BUILDFLAG(IS_ANDROID)
  
  std::string GetCobaltUserAgent() {
-@@ -800,6 +901,9 @@ void CobaltContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -800,6 +901,10 @@ void CobaltContentBrowserClient::WillCreateURLLoaderFactory(
      bool* disable_secure_dns,
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner) {
 +  vireoplay::MaybeInterceptURLLoaderFactory(
 +      factory_builder, request_initiator,
-+      type == URLLoaderFactoryType::kNavigation);
++      type == URLLoaderFactoryType::kNavigation,
++      isolation_info.top_frame_origin());
    if (base::FeatureList::IsEnabled(features::kCobaltSkipTrustedHeaderClient)) {
      // With kCobaltSkipTrustedHeaderClient, the network service adds the client
      // hint headers itself (see ConfigureNetworkContextParams()).
@@ -2084,7 +2085,7 @@ new file mode 100644
 index 0000000..bb2deb4
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc
-@@ -0,0 +1,1119 @@
+@@ -0,0 +1,1137 @@
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
@@ -2423,11 +2424,12 @@ index 0000000..bb2deb4
 +
 +  scoped_refptr<network::SharedURLLoaderFactory> BuildInterceptedFactory(
 +      FakeTerminalURLLoaderFactory* terminal,
-+      const char* initiator = kTvOrigin) {
++      const char* initiator = kTvOrigin,
++      const std::optional<url::Origin>& top_frame = std::nullopt) {
 +    network::URLLoaderFactoryBuilder builder;
 +    MaybeInterceptURLLoaderFactory(
 +        builder, url::Origin::Create(GURL(initiator)),
-+        /*is_navigation=*/false);
++        /*is_navigation=*/false, top_frame);
 +    return std::move(builder).Finish(terminal->BindNewRemote());
 +  }
 +
@@ -2790,6 +2792,23 @@ index 0000000..bb2deb4
 +      BuildInterceptedFactory(&terminal, "https://app.example.com");
 +  EXPECT_EQ(ExecuteRequest(external_factory.get(), blocked, Dest::kScript,
 +                           nullptr, nullptr), net::OK);
++
++  // The same foreign and opaque frames inside the TV page follow its rules.
++  for (const char* frame : {"https://app.example.com", "data:text/html,a"}) {
++    auto framed = BuildInterceptedFactory(&terminal, frame,
++                                          url::Origin::Create(GURL(kTvOrigin)));
++    EXPECT_EQ(ExecuteRequest(framed.get(), blocked, Dest::kScript, nullptr,
++                             frame),
++              net::ERR_BLOCKED_BY_CLIENT);
++    EXPECT_EQ(ExecuteRequest(framed.get(), GURL("https://app.example.com/a.js"),
++                             Dest::kScript, nullptr, frame),
++              net::OK);
++    auto elsewhere = BuildInterceptedFactory(
++        &terminal, frame, url::Origin::Create(GURL("https://app.example.com")));
++    EXPECT_EQ(ExecuteRequest(elsewhere.get(), blocked, Dest::kScript, nullptr,
++                             frame),
++              net::OK);
++  }
 +}
 +
 +TEST_F(ContentEngineEndToEndTest, LeavesResponsesOutsidePrunerScopeUnchanged) {
@@ -3209,7 +3228,7 @@ new file mode 100644
 index 0000000..0348ca8
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc
-@@ -0,0 +1,826 @@
+@@ -0,0 +1,854 @@
 +#include "cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h"
 +
 +#include <algorithm>
@@ -3283,6 +3302,9 @@ index 0000000..0348ca8
 +}
 +
 +constexpr char kContentEncoding[] = "Content-Encoding";
++
++// The page the rules see for a frame of another origin inside the TV page.
++constexpr char kTvPageUrl[] = "https://www.youtube.com/";
 +
 +// Downstream pipe for rewritten or re-streamed player responses.
 +constexpr uint32_t kDownstreamPipeCapacityBytes = 256 * 1024;
@@ -3789,8 +3811,10 @@ index 0000000..0348ca8
 +      mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver,
 +      mojo::PendingRemote<network::mojom::URLLoaderFactory> target_factory,
 +      std::string factory_initiator_url,
-+      bool is_navigation)
-+      : target_factory_(std::move(target_factory)),
++      bool is_navigation,
++      bool in_tv_page)
++      : in_tv_page_(in_tv_page),
++        target_factory_(std::move(target_factory)),
 +        factory_initiator_url_(std::move(factory_initiator_url)),
 +        is_navigation_(is_navigation) {
 +    target_factory_.set_disconnect_handler(base::BindOnce(
@@ -3809,6 +3833,16 @@ index 0000000..0348ca8
 + private:
 +  ~FilteringURLLoaderFactory() override = default;
 +
++  static void RefuseRequest(
++      mojo::PendingRemote<network::mojom::URLLoaderClient> client) {
++    mojo::Remote<network::mojom::URLLoaderClient> client_remote(
++        std::move(client));
++    if (client_remote.is_bound()) {
++      client_remote->OnComplete(
++          network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
++    }
++  }
++
 +  void CreateLoaderAndStart(
 +      mojo::PendingReceiver<network::mojom::URLLoader> loader,
 +      int32_t request_id,
@@ -3820,8 +3854,21 @@ index 0000000..0348ca8
 +    auto* service = ContentEngineService::GetInstance();
 +    // Keep Settings and manual video preference available with ad rules off.
 +    std::string source_url = ResolveSourceUrl(request, factory_initiator_url_);
++    const bool from_tv = IsAuthorizedTvInitiator(source_url);
++    if (!from_tv && in_tv_page_) {
++      // A sandboxed or foreign frame inside the TV page. The network rules hold
++      // for it as part of that page; its requests and answers are never edited.
++      if (service->ShouldBlock(
++              request.url, kTvPageUrl,
++              std::string(
++                  MapToAdblockResourceType(request.destination, is_navigation_)),
++              request.method)) {
++        RefuseRequest(std::move(client));
++        return;
++      }
++    }
 +    if (!request.url.is_valid() || !request.url.SchemeIsHTTPOrHTTPS() ||
-+        !IsAuthorizedTvInitiator(source_url) ||
++        !from_tv ||
 +        (!service->IsEnabled() && !service->JsonBufferLimit(request.url))) {
 +      target_factory_->CreateLoaderAndStart(std::move(loader), request_id,
 +                                            options, request, std::move(client),
@@ -3834,12 +3881,7 @@ index 0000000..0348ca8
 +
 +    if (service->ShouldBlock(request.url, source_url, resource_type,
 +                             request.method)) {
-+      mojo::Remote<network::mojom::URLLoaderClient> client_remote(
-+          std::move(client));
-+      if (client_remote.is_bound()) {
-+        client_remote->OnComplete(
-+            network::URLLoaderCompletionStatus(net::ERR_BLOCKED_BY_CLIENT));
-+      }
++      RefuseRequest(std::move(client));
 +      return;
 +    }
 +
@@ -3947,6 +3989,8 @@ index 0000000..0348ca8
 +
 +  void OnTargetDisconnected() { delete this; }
 +
++  // Whether the frame that uses this factory is inside the TV page.
++  const bool in_tv_page_;
 +  mojo::ReceiverSet<network::mojom::URLLoaderFactory> receivers_;
 +  mojo::Remote<network::mojom::URLLoaderFactory> target_factory_;
 +  const std::string factory_initiator_url_;
@@ -4001,7 +4045,8 @@ index 0000000..0348ca8
 +void MaybeInterceptURLLoaderFactory(
 +    network::URLLoaderFactoryBuilder& factory_builder,
 +    const url::Origin& factory_initiator,
-+    bool is_navigation) {
++    bool is_navigation,
++    const std::optional<url::Origin>& top_frame) {
 +  std::string initiator_url;
 +  if (!factory_initiator.opaque()) {
 +    GURL parsed = factory_initiator.GetURL();
@@ -4009,6 +4054,8 @@ index 0000000..0348ca8
 +      initiator_url = parsed.spec();
 +    }
 +  }
++  const bool in_tv_page = top_frame && !top_frame->opaque() &&
++                          IsAuthorizedTvInitiator(top_frame->GetURL().spec());
 +  auto [receiver, target_factory] = factory_builder.Append();
 +  // Cobalt runs single-process on Android, so a factory bound here would put
 +  // every proxied request start and loader callback, media segments included,
@@ -4026,13 +4073,13 @@ index 0000000..0348ca8
 +          [](mojo::PendingReceiver<network::mojom::URLLoaderFactory>
 +                 factory_receiver,
 +             mojo::PendingRemote<network::mojom::URLLoaderFactory> target,
-+             std::string factory_initiator_url, bool navigation) {
++             std::string factory_initiator_url, bool navigation, bool in_tv) {
 +            new FilteringURLLoaderFactory(
 +                std::move(factory_receiver), std::move(target),
-+                std::move(factory_initiator_url), navigation);
++                std::move(factory_initiator_url), navigation, in_tv);
 +          },
 +          std::move(receiver), std::move(target_factory),
-+          std::move(initiator_url), is_navigation));
++          std::move(initiator_url), is_navigation, in_tv_page));
 +}
 +
 +}  // namespace cobalt::vireoplay
@@ -4041,10 +4088,11 @@ new file mode 100644
 index 0000000..528efb0
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,35 @@
 +#ifndef COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_FILTERING_URL_LOADER_FACTORY_H_
 +#define COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_FILTERING_URL_LOADER_FACTORY_H_
 +
++#include <optional>
 +#include <string>
 +#include <string_view>
 +
@@ -4064,11 +4112,14 @@ index 0000000..528efb0
 +// evaluates initial requests and every HTTP redirect hop against
 +// `ContentEngineService` without altering `TrustedURLLoaderHeaderClient`, CORS,
 +// CSP, TLS, or Widevine/Starboard DRM pipelines. The interceptor runs on its
-+// own sequence, never on the browser UI thread.
++// own sequence, never on the browser UI thread. `top_frame` is the origin of
++// the page that holds the frame: inside the TV page, frames of other origins
++// follow the network rules too. Absent for navigations.
 +void MaybeInterceptURLLoaderFactory(
 +    network::URLLoaderFactoryBuilder& factory_builder,
 +    const url::Origin& factory_initiator,
-+    bool is_navigation);
++    bool is_navigation,
++    const std::optional<url::Origin>& top_frame = std::nullopt);
 +
 +}  // namespace cobalt::vireoplay
 +

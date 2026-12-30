@@ -731,6 +731,7 @@ export class VireoPlayRuntime {
             if (!count) return this.ui.text('shield.unavailable');
             const skipped = SKIP_REASONS.filter((name) => count(name) > 0)
               .map((name) => this.ui.text(`shield.${name}`, { count: count(name) }));
+            const inside = this.stitchedAds.adBreaksInsideVideo;
             const waits = count('streamWaitsCapped');
             const servers = count('mediaHostChanges');
             return [this.ui.text('shield.activity', {
@@ -743,6 +744,7 @@ export class VireoPlayRuntime {
               ads: this.stitchedAds.adBreaksShown,
               passed: this.stitchedAds.adsPassed,
             }),
+            ...(inside > 0 ? [this.ui.text('shield.insideVideo', { count: inside })] : []),
             ...(waits > 0 ? [this.ui.text('shield.capped', { count: waits })] : []),
             ...(servers > 0 ? [this.ui.text('shield.servers', { count: servers })] : []),
             ...(skipped.length > 0 ? [this.ui.text('shield.skipped', { skipped: skipped.join(', ') })] : []),

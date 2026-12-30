@@ -1,6 +1,6 @@
 import { VIDEO_LEVELS, outputLevel } from '../configuration/video-quality.js';
 import { ChannelSequence, isNextButton, suggestedFrom, type SequenceVideo } from './channel-sequence.js';
-import { findAdStateElement, readStitchedAd, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
+import { findAdStateElement, readStitchedAd, showsAd, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
 import { CHANNEL_ID, isRecord, VIDEO_ID } from '../validation/media-input.js';
 import { CosmeticShield } from '../../modules/content/cosmetic-shield.js';
 import { brandingSourceChanged } from '../../modules/interface/clear-view.js';
@@ -100,7 +100,7 @@ function releaseDocument(doc: Document): void {
 }
 
 interface WindowWithNativeBridge extends Window {
-  readonly VireoPlayNativeBridge?: {
+  VireoPlayNativeBridge?: {
     getPlaybackOutputJson?: () => string;
     getDeviceCapabilitiesJson?: () => string;
     isContentEngineEnabled?: () => boolean;
@@ -125,6 +125,17 @@ interface WindowWithNativeBridge extends Window {
 }
 
 type NativeBridgeObject = NonNullable<WindowWithNativeBridge['VireoPlayNativeBridge']>;
+
+/**
+ * Keeps the native bridge for this bundle and takes it off the page, before any page script when the
+ * bundle runs at document start. It narrows who can turn FluxShield off; a frame of the same origin
+ * still gets its own bridge, so it is no security boundary.
+ */
+function takeNativeBridge(view: WindowWithNativeBridge): NativeBridgeObject | undefined {
+  const bridge = view.VireoPlayNativeBridge;
+  Reflect.deleteProperty(view, 'VireoPlayNativeBridge');
+  return bridge;
+}
 
 const SUPPORTED_ABIS: readonly SupportedAbi[] = ['arm64-v8a', 'armeabi-v7a', 'x86'];
 const HARDWARE_CODECS: readonly VideoCodecPreference[] = ['av1', 'vp9', 'avc'];
@@ -414,6 +425,9 @@ const FPS_PROBE_FRAMES = 12;
 /** Frame callbacks one measurement may use before it gives up. */
 const MAX_FPS_PROBE_CALLBACKS = 48;
 
+/** Until when the combined video start stays closed (StreamStartMemory). */
+const STREAM_START_KEY = 'vireoplay.stream-start.v1';
+
 /** Route video ids kept to recognize an element that still holds an earlier video. */
 const MAX_RECENT_ROUTE_IDS = 8;
 
@@ -441,6 +455,7 @@ export function activateTvDocument(view: Window): void {
 
   const doc = view.document;
   if (!claimDocument(doc)) return;
+  const nativeBridge = takeNativeBridge(view);
   try {
     holdAccountQuestion(view.localStorage);
   } catch {
@@ -452,13 +467,13 @@ export function activateTvDocument(view: Window): void {
     const hooked = disablePlayerResizeAnimation(view, (flag) => {
       serverFlag = flag;
     });
-    doc.addEventListener('DOMContentLoaded', () => startTvRuntime(view, doc, {
+    doc.addEventListener('DOMContentLoaded', () => startTvRuntime(view, doc, nativeBridge, {
       injection: 'document-start',
       resizeFlagFromServer: () => (hooked ? serverFlag : 'set-before-hook'),
     }), { once: true });
     return;
   }
-  startTvRuntime(view, doc, { injection: 'late', resizeFlagFromServer: () => 'not-hooked' });
+  startTvRuntime(view, doc, nativeBridge, { injection: 'late', resizeFlagFromServer: () => 'not-hooked' });
 }
 
 /** How the bundle reached this document, for the start diagnostic line. */
@@ -473,9 +488,14 @@ function nativeDiagnosticLog(bridge: NativeBridgeObject | undefined): Diagnostic
   return createDiagnosticLog(typeof write === 'function' ? (line) => write.call(bridge, line) : undefined);
 }
 
-function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): void {
-
-  const nativeBridge = (view as WindowWithNativeBridge).VireoPlayNativeBridge;
+function startTvRuntime(
+  view: Window,
+  doc: Document,
+  earlyBridge: NativeBridgeObject | undefined,
+  arrival: DocumentArrival,
+): void {
+  // The engine can add it after the document-start scripts ran.
+  const nativeBridge = earlyBridge ?? takeNativeBridge(view);
   const log = nativeDiagnosticLog(nativeBridge);
   const bridgeContext = (): {
     readonly origin: string;
@@ -803,11 +823,22 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       return isRecord(status) && typeof status['status'] === 'string' && status['status'] !== 'OK';
     },
     canStart: canLoad,
+    memory: {
+      read: () => {
+        try { return Number(view.localStorage.getItem(STREAM_START_KEY)); } catch { return 0; }
+      },
+      write: (until) => {
+        try {
+          if (until > 0) view.localStorage.setItem(STREAM_START_KEY, String(until));
+          else view.localStorage.removeItem(STREAM_START_KEY);
+        } catch { /* Without storage it is learned again. */ }
+      },
+    },
   });
   const stall = new StallWatch({
     canRecover: (video) => currentTitle !== null && protectedTitle === null && !video.mediaKeys && video.isConnected &&
       !video.paused && !video.ended && video.error === null && doc.visibilityState !== 'hidden' &&
-      view.navigator?.onLine !== false && !findAdStateElement(video)?.classList.contains('ad-showing') &&
+      view.navigator?.onLine !== false && !showsAd(findAdStateElement(video)) &&
       (runtime.player.getActiveVideo() === video || (video.readyState === 0 && playsTitle(video) === true)),
     seek: (video) => {
       const player = findPlayer(video, 'seekTo');
@@ -1458,6 +1489,8 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     log('runtime.stop', { persisted: event.persisted });
     flushSettingsCopy();
     releaseDocument(doc);
+    // A document that comes back starts again from the same bridge.
+    if (nativeBridge) (view as WindowWithNativeBridge).VireoPlayNativeBridge = nativeBridge;
     if (event.persisted) {
       view.addEventListener('pageshow', () => activateTvDocument(view), { once: true });
     }
@@ -1527,7 +1560,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     const noSync = (): Promise<void> => Promise.resolve();
     syncResponseOptions = nativeBridge
       ? latestValueSync(
-          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed'),
+          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports),
           async (options) => {
             const result = await runtime.bridge.setResponseOptions(bridgeContext(), options);
             return result.ok && result.data === true;
@@ -1697,7 +1730,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
           // Only a title that fails before its metadata says how it starts: not a preview, an ad, a lost
           // connection or a fault in the middle of a video.
           if (target.error && target.readyState === 0 && canLoad() &&
-              !findAdStateElement(target)?.classList?.contains('ad-showing') &&
+              !showsAd(findAdStateElement(target)) &&
               playsTitle(target) === true) streamStart.noteError();
         }
       },

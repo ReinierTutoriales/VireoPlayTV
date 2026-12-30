@@ -617,6 +617,24 @@ export const scenarios = [
     expect: { pages: 17, faults: [] },
   }))),
   {
+    name: 'bridge: scripts of the page do not find it, and the menu still reads it',
+    native: true,
+    page: { lengths: { requested00: 600 } },
+    run: `
+      const found = 'VireoPlayNativeBridge' in window;
+      await host.playing('requested00');
+      host.send('flux.ui.toggleSettings');
+      await host.wait(80);
+      document.querySelector('[data-page="Ads"]').click();
+      await host.wait(80);
+      document.querySelector('[data-id="page.Activity"]').click();
+      await host.wait(80);
+      document.querySelector('[data-id="contentFilter.activity"]').click();
+      await host.wait(150);
+      return { found, reads: /1[.,]?234/.test(document.body.textContent) };`,
+    expect: { found: false, reads: true },
+  },
+  {
     name: 'menu: an open page follows what changes behind it',
     page: { author: 'Mine', lengths: { requested00: 600 } },
     run: `
