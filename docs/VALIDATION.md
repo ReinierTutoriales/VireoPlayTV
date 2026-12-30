@@ -2,6 +2,14 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## FluxShield joined ad regression after 71f8500
+
+On the host, a stale named ad triggered a second jump at 16 s to 30 s. The regression now stays at 16 s and requires new evidence. Tests also cover anonymous streams, inconsistent marks, a refused seek and a return after landing. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md) and the [media seeking algorithm](https://html.spec.whatwg.org/multipage/media.html#seeking).
+
+- `npm run check` passed with 560 tests and a 375376-byte bundle on Node 24.22.3 and npm 11.19.1. The host differs from the pinned CI runtime.
+- Java logic and media host fallback scripts passed. Locked Rust tests passed 119/119. The release archive passed all eight constructed embedded sessions in Chromium with `tooling/test-embedded-ads.sh`. The declared joined ad browser session also passed.
+- Still needed on Cobalt and physical TV: compare real breaks and observed landings, verify anonymous stream coverage, measure 4K playback cost and investigate unknown parts only with captures. The native forwarding path and 30-day maximum remain unchanged.
+
 ## Integrated build validation
 
 The 0.1.5 release locked Cobalt `27.lts.22` at `5b112bd0155049c22771f98910d8c207dc94cd18` (2026-12-06; previously `27.lts.21` at `a71a19c62e537baf44ed606dc2d71d9865c05e9d`). The two native jobs on `6d087651` ended in failure in the [Content Engine test stage](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/46975989093) and the [full APK build stage](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/46975994665). [PR #62](https://github.com/ReinierTutoriales/VireoPlayTV/pull/62) subsequently corrected the GN assets target name and updated the series baseline comment. The earlier jobs predate those changes.

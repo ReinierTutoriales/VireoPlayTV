@@ -42,10 +42,17 @@ describe('the videos a stream declares', () => {
       const old = `videoA00001:600000:3200:${before}`;
       const title = `requested00:600000:200:${now}`;
       // An old mark beside the new one, an old mark alone, and a short video before this one.
-      expect(find(`${old},${title},+0:30000:3200:${before},+0:15000:200:${now}`)).toEqual({ start: 0, length: 15 });
+      expect(find(`${old},${title},+0:30000:3200:${before},+0:15000:200:${now}`)).toEqual(now === '0' ? undefined : { start: 0, length: 15 });
       expect(find(`${old},${title},+0:30000:3200:${before}`)).toBeUndefined();
       expect(find(`shortA00001:30000:200:${before},${title}`)).toBeUndefined();
     });
+
+  it('requires the player to name the ad on an anonymous stream even with matching totals', () => {
+    const media = read('requested00:600000:200:0,+0:15040:100:0,adAAAAAAAAA:15040:100:0');
+    const at = { ...start, extra: 15 };
+    expect(findStreamedAd(media, video.id, null, at)).toBeUndefined();
+    expect(findStreamedAd(media, video.id, one.id, at)?.length).toBe(one.length);
+  });
 
   it('takes the ad the player names', () => {
     expect(streamedAdLength([video, one, two], video.id, two.id, { extra: 21, ...middle })).toBe(6);
@@ -84,7 +91,8 @@ describe('the videos a stream declares', () => {
     it('finds the one on screen, entered by a seek or not', () => {
       expect([at(110), at(100), at(129.9), at(207)]).toEqual([first, first, first, second]);
       expect([at(99.9), at(130), at(215)]).toEqual([undefined, undefined, undefined]);
-      expect([at(101, 99), at(207, 130, 1)]).toEqual([first, second]);
+      expect([at(101, 99), at(207, 130, 1)]).toEqual([first, undefined]);
+      expect(at(201, 199, 1)).toEqual(second);
     });
 
     it('does not use a mark away from the break, or longer than the time added', () => {
@@ -101,7 +109,7 @@ describe('the videos a stream declares', () => {
       const media = { videos: [video, { id: 'adAAAAAAAAA', length: 45 }], breaks };
       const now = { extra: 45, passed: 0, atStart: false, start: 100 };
       expect(findStreamedAd(media, video.id, null, { ...now, time: 101 })).toEqual(first);
-      expect(findStreamedAd(media, video.id, null, { ...now, time: 131 })).toEqual({ length: 45 });
+      expect(findStreamedAd(media, video.id, null, { ...now, time: 131 })).toEqual({ length: 45, id: 'adAAAAAAAAA' });
     });
   });
 

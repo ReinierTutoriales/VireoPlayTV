@@ -122,12 +122,14 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 
 | Paso | Qué ocurre | Dónde |
 |---|---|---|
-| 1. Activar | Si la respuesta del reproductor anuncia anuncios cosidos por el servidor (`daiConfig.enableServerStitchedDai`), la opción `ads.read-stream` se activa en ese momento, antes del primero. Sin ese aviso, la activa el primer anuncio embebido que el reproductor no declara, durante 30 días que se renuevan con cada uno. En títulos protegidos se apaga: nunca se saltan. | [streamed-ads.ts](../modules/playback/streamed-ads.ts) |
+| 1. Activar | Si la respuesta del reproductor anuncia anuncios cosidos por el servidor (`daiConfig.enableServerStitchedDai`), la opción `ads.read-stream` se activa en ese momento, antes del primero. Sin ese aviso, la activa el primer anuncio embebido que el reproductor no declara, si la duración es finita y sobran al menos 3 segundos. El plazo de 30 días se renueva con cada detección válida. En títulos protegidos se apaga: nunca se saltan. | [streamed-ads.ts](../modules/playback/streamed-ads.ts) |
 | 2. Leer | El motor recorre las cabeceras del flujo según pasa. Salta los datos de vídeo por su tamaño, sin analizarlos, y no cambia un solo byte. Guarda en memoria los últimos 32 vídeos descritos y las últimas 16 pausas marcadas, cada uno con una clave de su flujo. | [stream_videos.rs](../engine/content-filter/src/stream_videos.rs), regla `!vf-stream-videos` |
-| 3. Emparejar | Solo cuenta el flujo que trajo el vídeo en pantalla: nada de lo del vídeo anterior o el siguiente. Con el anuncio en pantalla se busca cuál es: la pausa que el servidor marcó en ese punto, entera; si no hay marca, el que nombra el reproductor o, si no lo nombra, aquel cuya duración explica por sí sola todo lo que la fuente dura de más. Con varios anuncios se usa el orden del flujo, solo si la pausa abre el vídeo. | `findStreamedAd` |
+| 3. Emparejar | Solo cuenta el flujo que trajo el vídeo en pantalla: nada de lo del vídeo anterior o el siguiente. Con el anuncio en pantalla se busca cuál es: la pausa que el servidor marcó en ese punto, entera; si no hay marca, el que nombra el reproductor o, si no lo nombra, aquel cuya duración explica por sí sola todo lo que la fuente dura de más. Sin clave de flujo se exige que el reproductor nombre el anuncio y se descartan las marcas anónimas. El orden de varios anuncios solo sirve al inicio, en un flujo identificado y sin un salto previo por nombre en esa pausa. | `findStreamedAd` |
 | 4. Saltar | Se avanza desde el inicio de la pausa la duración del anuncio. Con la marca del servidor vale también para una pausa en la que se entra con un salto y para varias en un mismo vídeo. Sin ella, ese inicio se toma algo antes, nunca después, para no perder vídeo: puede quedar hasta medio segundo de anuncio. | [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts) |
 
-**Coste.** Sin anuncios embebidos, ninguno: el vídeo conserva su canal original. Con la opción activa, el proceso nativo copia el vídeo que pasa, como ya hace con las respuestas pequeñas.
+**Evitar un segundo salto.** Si el reproductor mantiene el mismo identificador tras el salto, se deja pasar el tiempo hasta tener datos nuevos. Cada identificador del flujo se usa una vez por pausa. Incluso después de saltar, una marca debe quedar a 2,5 segundos o menos del inicio estimado cuando se conoce. Cambiar de título borra el historial de la pausa aunque se reutilice el elemento de vídeo.
+
+**Coste.** Con la lectura apagada: el vídeo conserva su canal original. Con la opción activa, el proceso nativo copia el vídeo que pasa, como ya hace con las respuestas pequeñas.
 
 **Qué sigue sin saltarse.** Los títulos protegidos y los directos. Si el servidor no marca la pausa: un anuncio en el que se entra a mitad con un salto y, si el reproductor no nombra el anuncio, varias pausas en un mismo vídeo. Si no avisa antes: el primero que llega a la TV.
 
@@ -138,6 +140,7 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 Con el APK que lleve este cambio, durante un anuncio dentro del vídeo:
 
 1. `adb logcat -s VireoPlay` y buscar `ads.inside`. Sale una línea por pausa, tras un segundo de anuncio.
+   La línea muestra los acumulados hasta ese momento. `attempts` cuenta solicitudes, `confirmed` llegadas entre 0,5 s antes y 1 s después del destino con la misma duración, `unconfirmed` intentos sin esa confirmación y `returns` retrocesos de más de 1 s durante la pausa. Un retroceso manual también puede contar. El salto de esta pausa puede ocurrir después de la línea.
 2. En FluxShield, «Actividad desde el inicio»: anotar «Pausas dentro del propio video» y «Anuncios saltados».
 3. Guardar la línea entera, la versión y si había sesión iniciada. No contiene direcciones, títulos ni identificadores.
 
@@ -297,7 +300,7 @@ Está en FluxShield, bajo «Versión de reglas». Suma lo ocurrido desde que se 
 | Formas de pedir vídeo sin anuncios rechazadas | Con 1 está en uso la forma 2 y con 2 la forma 3. Con 3 se agotaron y volvió la primera. Si aparece a menudo, anotar el número y revisar el orden de las reglas. |
 | Respuestas de vídeo sin longitud | Respuestas SABR que no declaran su tamaño. Desde 0.1.27 se comprueba la espera en las 32 primeras de cada reproducción; las demás pasan sin comprobar. |
 | Pausas publicitarias en pantalla | Veces que el reproductor activó `ad-showing` o `ad-interrupting` durante la reproducción, con la aceleración encendida o apagada. Varios anuncios seguidos cuentan como una. Es el dato que confirma que un anuncio escapó. |
-| Anuncios saltados | Veces que se llevó un anuncio a su final. Si hay pausas en pantalla y este número no sube, el salto no actuó. |
+| Anuncios saltados | Saltos cuyo destino se observó en la primera actualización fuera de búsqueda, descontando retornos observados durante la pausa. Una pausa completa puede contar como un salto. |
 | Excepción antigua de filtrado | Debe valer cero desde 0.1.24. En clientes anteriores indicaba una excepción aplicable a la ruta, sin confirmar que hubiera publicidad. |
 | Con error del servidor, en otro formato, demasiado grandes o ilegibles | Respuestas que una regla nombra y pasaron intactas. El motivo indica la ruta del código que hay que revisar. |
 

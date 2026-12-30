@@ -64,6 +64,8 @@ export interface StitchedAdProgress {
   readonly length: number;
   /** The server marked it as a whole break, with every ad in it. */
   readonly marked?: boolean;
+  readonly id?: string;
+  readonly named?: boolean;
 }
 
 /** What the skipper knows about a break inside the video's own source. */
@@ -82,6 +84,8 @@ export interface JoinedBreak {
 
 /** What a stream declares about the ad on screen, in seconds. */
 export interface StreamedAd {
+  readonly id?: string;
+  readonly named?: boolean;
   readonly length: number;
   /** Where the server marked the whole break; without it, `length` is one ad that began where it was seen. */
   readonly start?: number;
@@ -119,7 +123,7 @@ const MAX_AD_JUMPS = 6;
 const STITCHED_CONFIRM_SEC = 1;
 const STITCHED_DRIFT_SEC = 0.5;
 /** Shortest addition to the timeline taken for a joined ad; lengths are rounded to seconds. */
-const MIN_JOINED_SEC = 3;
+export const MIN_JOINED_SEC = 3;
 /** Longest step between two time updates that still shows where a break began. */
 const MAX_STEP_SEC = 1;
 
@@ -144,7 +148,7 @@ export class StitchedAdSkipper {
   private countedRoot: Element | null = null;
   private countedVideo: HTMLVideoElement | null = null;
   private jumps = 0;
-  private stitched: { start: number; length: number; seenAt: number } | null = null;
+  private stitched: { id: string | undefined; start: number; length: number; seenAt: number } | null = null;
   // A visible break can span bindings, but its timeline belongs to one session.
   private adOnScreen = false;
   private adDuration: number | null = null;
@@ -169,7 +173,14 @@ export class StitchedAdSkipper {
   /** Seconds of ads passed in this break, and whether the server marked the last ones as all of it. */
   private joinedSeconds = 0;
   private markedPassed = false;
+  private namedPassed = false;
+  private readonly consumed = new Set<string>();
+  private pending: { end: number; duration: number } | null = null;
   private passed = 0;
+  private attempted = 0;
+  private missed = 0;
+  private reverted = 0;
+  private landing: number | null = null;
   private saved: { muted: boolean; rate: number; applied?: number } | null = null;
 
   public constructor(private readonly deps: StitchedAdSkipperDeps) {}
@@ -219,13 +230,25 @@ export class StitchedAdSkipper {
     this.forgetSession();
   }
 
+  public changeTitle(): void {
+    this.adOnScreen = false;
+    this.insideFrom = null;
+    this.insideCounted = false;
+    this.forgetSession();
+  }
+
   private forgetSession(): void {
+    if (this.pending) this.missed += 1;
+    this.pending = null;
     this.videoDuration = null;
     this.lastPlain = null;
     this.resetBreak();
   }
 
   private resetBreak(): void {
+    this.landing = null;
+    this.namedPassed = false;
+    this.consumed.clear();
     this.adDuration = null;
     this.jumps = 0;
     this.stitched = null;
@@ -279,6 +302,7 @@ export class StitchedAdSkipper {
   public onTimeUpdate(): void {
     const video = this.countedVideo;
     const showing = showsAd(this.countedRoot);
+    if (video && !video.seeking) this.checkLanding(video, showing);
     // The last timeupdate can follow removal of the mark but precede seeked and ended.
     // Keep the break through that update only on the same separate ad timeline.
     if (!showing && video && !this.joined && this.adDuration === video.duration &&
@@ -331,9 +355,44 @@ export class StitchedAdSkipper {
     }
     this.joined = false;
     if (duration - currentTime < 1) return;
+    this.jump(video, duration);
+  }
+
+  private jump(video: HTMLVideoElement, end: number): boolean {
     this.jumps += 1;
-    this.passed += 1;
-    video.currentTime = duration;
+    this.attempted += 1;
+    this.pending = { end, duration: video.duration };
+    try {
+      video.currentTime = end;
+      return true;
+    } catch {
+      this.pending = null;
+      this.missed += 1;
+      return false;
+    }
+  }
+
+  /** A seek request alone says nothing about where playback resumed. */
+  private checkLanding(video: HTMLVideoElement, showing: boolean): void {
+    const pending = this.pending;
+    if (pending) {
+      this.pending = null;
+      if (video.duration === pending.duration && video.currentTime >= pending.end - STITCHED_DRIFT_SEC &&
+          video.currentTime <= pending.end + MAX_STEP_SEC) {
+        this.passed += 1;
+        this.landing = pending.end;
+      } else {
+        this.missed += 1;
+      }
+    } else if (showing && this.landing !== null && video.duration === this.adDuration &&
+               video.currentTime < this.landing - MAX_STEP_SEC) {
+      this.reverted += 1;
+      this.landing = null;
+    }
+  }
+
+  public get jumpStats() {
+    return { attempts: this.attempted, confirmed: this.passed, unconfirmed: this.missed, returns: this.reverted };
   }
 
   /** The mark can precede the ad's own source, so only a second of playback under it counts. */
@@ -388,13 +447,13 @@ export class StitchedAdSkipper {
     if (!from || !(contentLength > 0) || !(extra >= MIN_JOINED_SEC)) return undefined;
     const time = video.currentTime;
     const ad = this.deps.streamedAd?.(video, { extra, passed: this.joinedPassed, atStart: from.atStart, start: from.start, time });
-    if (!ad) return undefined;
+    if (!ad || (ad.id !== undefined && this.consumed.has(ad.id))) return undefined;
     const { length } = ad;
     const marked = ad.start !== undefined;
-    if (!marked && (this.markedPassed || this.joinedSeconds + length > extra + MIN_JOINED_SEC)) return undefined;
+    if (!marked && ((this.namedPassed && !ad.named) || this.markedPassed || this.joinedSeconds + length > extra + MIN_JOINED_SEC)) return undefined;
     const start = ad.start ?? from.start;
     if (start === null || time < start || time > start + length) return undefined;
-    return { position: time - start, length, marked };
+    return { position: time - start, length, marked, ...(ad.id ? { id: ad.id, named: Boolean(ad.named) } : {}) };
   }
 
   /**
@@ -415,22 +474,22 @@ export class StitchedAdSkipper {
     this.joined = true;
     const start = currentTime - ad.position;
     const known = this.stitched;
-    if (!known || known.length !== ad.length || Math.abs(known.start - start) > STITCHED_DRIFT_SEC ||
+    if (!known || known.id !== ad.id || known.length !== ad.length || Math.abs(known.start - start) > STITCHED_DRIFT_SEC ||
         currentTime < known.seenAt) {
-      this.stitched = { start, length: ad.length, seenAt: currentTime };
+      this.stitched = { id: ad.id, start, length: ad.length, seenAt: currentTime };
       return;
     }
     const end = Math.min(currentTime + ad.length - ad.position, duration);
     if (currentTime - known.seenAt < STITCHED_CONFIRM_SEC || end - currentTime < 1) return;
     this.stitched = null;
-    this.jumps += 1;
-    this.passed += 1;
+    if (!this.jump(video, end)) return;
+    if (ad.id) this.consumed.add(ad.id);
+    if (ad.named) this.namedPassed = true;
     this.joinedPassed += 1;
     this.joinedSeconds += ad.length;
     this.markedPassed = ad.marked ?? false;
     // The next ad of the break starts where this one ends.
     if (this.joinedFrom) Object.assign(this.joinedFrom, { start: end, floor: currentTime });
-    video.currentTime = end;
   }
 
   /** The declared ad, when the video's timeline is long enough to hold both. */
@@ -454,7 +513,7 @@ export class StitchedAdSkipper {
 
   /** Jumps over an ad since the app started. With `adBreaksShown`, it tells ads passed from ads left. */
   public get adsPassed(): number {
-    return this.passed;
+    return this.passed - this.reverted;
   }
 
   /** True during a detected residual ad, including protected mute-only playback. */

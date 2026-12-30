@@ -3,6 +3,8 @@ import {
   type JoinedBreak, StitchedAdSkipper, findAdStateElement, readAdClock, readStitchedAd, type StitchedAdProgress,
 } from '../../modules/playback/stitched-ad-skipper.js';
 
+import { findStreamedAd } from '../../modules/playback/streamed-ads.js';
+
 class FakeRoot {
   public readonly classes = new Set<string>();
   public readonly classList = { contains: (name: string): boolean => this.classes.has(name) };
@@ -209,16 +211,40 @@ describe('ads with a source of their own', () => {
     h.skipper.onTimeUpdate();
     expect(h.video.currentTime).toBe(30);
     expect(h.skipper.deferContentActions()).toBe(true);
+    h.skipper.onTimeUpdate();
     Object.assign(h.video, { duration: 15, currentTime: 0 });
     h.skipper.onTimeUpdate();
     expect(h.video.currentTime).toBe(15);
     expect(h.skipper.adBreaksShown).toBe(1);
+    expect(h.skipper.adsPassed).toBe(1);
+    h.skipper.onTimeUpdate();
     expect(h.skipper.adsPassed).toBe(2);
     h.root.classes.delete('ad-showing');
     Object.assign(h.video, { duration: 600, currentTime: 4 });
     h.skipper.onTimeUpdate();
     expect(h.video.currentTime).toBe(4);
     expect(h.skipper.deferContentActions()).toBe(false);
+  });
+
+  it('records a refused assignment and a return after landing separately', () => {
+    const h = player({});
+    let time = 0;
+    Object.defineProperty(h.video, 'currentTime', {
+      get: () => time,
+      set: (value: number) => {
+        if (!time) throw new Error('seek refused');
+        time = value;
+      },
+    });
+    h.skipper.onTimeUpdate();
+    time = 1;
+    h.skipper.onTimeUpdate();
+    h.skipper.onTimeUpdate();
+    time = 2;
+    h.protect();
+    h.skipper.onTimeUpdate();
+    expect(h.skipper.jumpStats).toEqual({ attempts: 2, confirmed: 1, unconfirmed: 1, returns: 1 });
+    expect(h.skipper.adsPassed).toBe(0);
   });
 
   it('never jumps where the source can be the video', () => {
@@ -252,6 +278,7 @@ describe('ads with a source of their own', () => {
       if (h.video.currentTime === 30) jumps += 1;
     }
     expect(jumps).toBe(6);
+    expect(h.skipper.adsPassed).toBe(0);
   });
 });
 
@@ -386,6 +413,32 @@ describe('ads that only the stream declares', () => {
     };
     return { video, jumps, asked, play, skipper, end: at + total };
   }
+
+  it('requires a fresh identity after landing even with another 15 seconds elsewhere', () => {
+    const root = new FakeRoot();
+    root.classes.add('ad-showing');
+    const video = { duration: 630, currentTime: 0, closest: () => root };
+    let playing = 'A';
+    const media = { videos: ['A', 'B'].map((id) => ({ id, length: 15 })), breaks: [] };
+    const skipper = new StitchedAdSkipper({
+      isEnabled: () => false, isCounting: () => true, contentLength: () => 600,
+      streamedAd: (_, at) => findStreamedAd(media, 'title', playing, at),
+      holdSpeed: () => undefined,
+    });
+    skipper.syncVideo(video as unknown as HTMLVideoElement);
+    const tick = (time: number) => {
+      video.currentTime = time;
+      skipper.onTimeUpdate();
+      return video.currentTime;
+    };
+    expect([tick(0), tick(1), tick(15), tick(16)]).toEqual([0, 15, 15, 16]);
+    playing = 'title';
+    expect([tick(17), tick(18)]).toEqual([17, 18]);
+    playing = 'B';
+    expect([tick(19), tick(20)]).toEqual([19, 30]);
+    tick(30);
+    expect(skipper.adsPassed).toBe(2);
+  });
 
   it('passes over an ad in the middle and never lands past its end', () => {
     for (const late of [0, 0.25]) {

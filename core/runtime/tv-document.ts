@@ -1,6 +1,6 @@
 import { VIDEO_LEVELS, outputLevel } from '../configuration/video-quality.js';
 import { ChannelSequence, isNextButton, suggestedFrom, type SequenceVideo } from './channel-sequence.js';
-import { findAdStateElement, readAdClock, readStitchedAd, showsAd, type StitchedAdProgress, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
+import { MIN_JOINED_SEC, findAdStateElement, readAdClock, readStitchedAd, showsAd, type StitchedAdProgress, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
 import { CHANNEL_ID, isRecord, VIDEO_ID } from '../validation/media-input.js';
 import { CosmeticShield } from '../../modules/content/cosmetic-shield.js';
 import { brandingSourceChanged } from '../../modules/interface/clear-view.js';
@@ -693,8 +693,10 @@ function startTvRuntime(
     onAdBreak: () => streamStart.noteAdBreak(),
     // What the player tells about this ad, to know which condition of the jump it misses.
     onInsideBreak: (video, length) => {
-      if (!video.mediaKeys && protectedTitle === null && !declaredAd(video)) askForStreams();
+      if (!video.mediaKeys && protectedTitle === null && Number.isFinite(video.duration) &&
+          video.duration - length >= MIN_JOINED_SEC && !declaredAd(video)) askForStreams();
       log('ads.inside', {
+        ...runtime.stitchedAds.jumpStats,
         protected: Boolean(video.mediaKeys) || protectedTitle !== null,
         ...readPlayer(video, 'getStatsForNerds', (player) => ({ mark: adMark(player.getStatsForNerds?.()?.debug_info) })),
         ...readPlayer(video, 'getProgressState', (player) => {
@@ -901,9 +903,11 @@ function startTvRuntime(
   } catch { /* Without storage it is learned again. */ }
   /** Reads every stream for 30 days: an ad came inside a video and the player did not tell where. */
   const askForStreams = (): void => {
-    readStreamsUntil = Date.now() + READ_STREAM_MS;
+    const now = Date.now();
+    const active = readStreamsUntil > now;
+    readStreamsUntil = now + READ_STREAM_MS;
     try { view.localStorage.setItem(READ_STREAM_KEY, String(readStreamsUntil)); } catch { /* As above. */ }
-    void syncResponseOptions();
+    if (!active && !joinedAds.announced) void syncResponseOptions();
   };
   /** Whether the last title that answered was announced with joined ads. */
   let joinedAds = { title: '', announced: false };
@@ -1431,6 +1435,7 @@ function startTvRuntime(
     }
     if (currentTitle !== id) {
       currentTitle = id;
+      runtime.stitchedAds.changeTitle();
       titleSince = Date.now();
       streamed = { at: -Infinity, media: { videos: [], breaks: [] } };
       streamStart.watch(id);

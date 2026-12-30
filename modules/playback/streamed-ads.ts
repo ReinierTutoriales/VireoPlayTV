@@ -41,6 +41,7 @@ export interface OpenTitle {
 }
 
 export interface StreamedMedia {
+  readonly anonymous?: boolean;
   readonly videos: readonly StreamedVideo[];
   readonly breaks: readonly MarkedBreak[];
 }
@@ -79,17 +80,20 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
   if (typeof list !== 'string') return { videos, breaks };
   const entries = [...list.matchAll(/(?:^|,)(?:\+(\d{1,8})|([\w-]{1,64})):(\d{1,8}):(\d{1,15}):([\da-f]{1,8})(?=,|$)/g)]
     .map(([, mark, id, ms, age, stream]) => ({ mark, id, length: Number(ms) / 1000, age: Number(age), stream }));
-  const [own] = entries.filter(({ id, age }) => id === title.id && age <= title.openMs + STREAM_LEAD_MS)
-    .sort((a, b) => a.age - b.age);
+  let own: typeof entries[number] | undefined;
+  for (const entry of entries) {
+    if (entry.id === title.id && entry.age <= title.openMs + STREAM_LEAD_MS && (!own || entry.age < own.age)) own = entry;
+  }
   if (!own) return { videos, breaks };
   for (const { mark, id, length, age, stream } of entries) {
     // A length of 0 is a video of which only media was seen.
     if (stream !== own.stream || length === 0) continue;
-    if (stream === '0' && id !== title.id && (age > title.openMs || (id !== undefined && title.recent.includes(id)))) continue;
+    // Without a stream key even a fresh mark might belong to the preload.
+    if (stream === '0' && (id === undefined || age > title.openMs || (id !== title.id && title.recent.includes(id)))) continue;
     if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length });
     else if (id !== undefined) videos.push({ id, length });
   }
-  return { videos, breaks };
+  return own.stream === '0' ? { videos, breaks, anonymous: true } : { videos, breaks };
 }
 
 /**
@@ -105,24 +109,28 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
  *   order in a break that opens the timeline; in a later break it is not known which one is on.
  */
 export function findStreamedAd(
-  { videos, breaks }: StreamedMedia,
+  { videos, breaks, anonymous }: StreamedMedia,
   title: string,
   playing: string | null,
   { extra, passed, atStart, start: seen, time }: JoinedBreak,
 ): StreamedAd | undefined {
-  const [marked] = breaks.filter(({ start, length }) =>
-    time >= start && time < start + length && length <= Math.min(MAX_AD_SEC, extra + TOTAL_MARGIN_SEC) &&
-    (seen === null || passed > 0 || Math.abs(start - seen) <= MARK_MARGIN_SEC))
-    .sort((a, b) => a.start + a.length - b.start - b.length);
+  let marked: MarkedBreak | undefined;
+  for (const mark of breaks) {
+    const { start, length } = mark;
+    if (time >= start && time < start + length && length <= Math.min(MAX_AD_SEC, extra + TOTAL_MARGIN_SEC) &&
+        (seen === null || Math.abs(start - seen) <= MARK_MARGIN_SEC) &&
+        (!marked || start + length < marked.start + marked.length)) marked = mark;
+  }
   if (marked) return marked;
   const ads = videos.filter(({ id, length }) => id !== title && length <= MAX_AD_SEC);
   if (playing !== null && playing !== title) {
-    const lengths = ads.filter(({ id }) => id === playing).map(({ length }) => length);
-    const shortest = Math.min(...lengths);
-    return shortest <= extra + TOTAL_MARGIN_SEC ? { length: shortest } : undefined;
+    let shortest = Infinity;
+    for (const ad of ads) if (ad.id === playing) shortest = Math.min(shortest, ad.length);
+    return shortest <= extra + TOTAL_MARGIN_SEC ? { length: shortest, id: playing, named: true } : undefined;
   }
+  if (anonymous) return undefined;
   const total = ads.reduce((sum, { length }) => sum + length, 0);
   if (Math.abs(total - extra) > TOTAL_MARGIN_SEC || (ads.length > 1 && !atStart)) return undefined;
   const next = ads[passed];
-  return next && { length: next.length };
+  return next && { length: next.length, id: next.id };
 }
