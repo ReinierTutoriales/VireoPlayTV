@@ -2870,7 +2870,7 @@ Owner request: close in the branch the gaps that external reviews propose, after
 - **Fewer client hints.** Needs a TV comparison of sign-in and formats.
 - **Bridge token.** In the same script world it is not an isolation boundary.
 
-**Checks.** 107 Rust tests in debug and release, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 whole sessions in Chromium (a new one confirms that page scripts do not find the bridge and Activity still reads it), the loader, service, codec and Java host tests, and the 34 patches in order over the pinned Cobalt. The ARMv7 archive was not built: no NDK here.
+**Checks.** 107 Rust tests in debug and release, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 whole sessions in Chromium (a new one confirms that page scripts do not find the bridge and Activity still reads it), the loader, service, codec and Java host tests, and the 34 patches in order over the pinned Cobalt. The ARMv7 and ARM64 modules were linked and checked later, in [CI run 52736822759](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52736822759), which passed every job, the Rust advisory audit included.
 
 **Not verified.** No Cobalt build, so the changed C++ was checked only by the host loader test with stand-ins and the updated GTest has not run. No TV. The rules reach installed apps only through the signed channel after merge and owner approval; the rest needs a new APK.
 
