@@ -63,6 +63,7 @@ const isModuleOn = (settings: VireoPlaySettings, key: FeatureKey): boolean =>
 /** Native counters of work FluxShield left out, in the order the activity row names them. */
 const SKIP_REASONS = [
   'requestsBeforeRules',
+  'browseBeforeRules',
   'keptByOption',
   'skippedStatus',
   'skippedType',

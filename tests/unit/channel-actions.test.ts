@@ -225,14 +225,14 @@ describe('FluxShield activity row', () => {
 
   it('shows the native totals and names only the reasons that happened', async () => {
     const text = await show(JSON.stringify({
-      requestsExamined: 120, requestsBlocked: 9, requestsMarked: 3, responsesCleaned: 5,
+      browseBeforeRules: 2, requestsExamined: 120, requestsBlocked: 9, requestsMarked: 3, responsesCleaned: 5,
       playerResponsesCleaned: 2, responsesUnmatched: 4, keptByOption: 1, skippedType: 0, skippedUnreadable: 6,
       streamWaitsCapped: 7, mediaHostChanges: 3, streamStartsAllowed: 8, unmarkedForm: 0,
     }));
     expect(text).toBe(
       'Requests: 120 checked, 9 blocked, 3 changed\nResponses: 5 cleaned (2 from the player), 4 with nothing to remove\n' +
         'Ad breaks on screen: 0\nAds jumped over: 0\nWaits shortened: 7\nVideo servers replaced: 3\n' +
-        'Skipped: 1 with legacy ad filtering exception, 6 unreadable, 8 stream starts allowed',
+        'Skipped: 2 browse responses before the rules loaded, 1 with legacy ad filtering exception, 6 unreadable, 8 stream starts allowed',
     );
     // What did not happen takes no line, except the ads, whose zero is the news.
     expect((await show('{}'))?.split('\n')).toHaveLength(4);
@@ -246,10 +246,10 @@ describe('FluxShield activity row', () => {
     const patch = readFileSync('engine/cobalt/patches/0001-vireoplay-content-engine.patch', 'utf8');
     const names = [...(/kNames = \{([^}]+)\}/.exec(patch)?.[1] ?? '').matchAll(/"(\w+)"/g)].map((match) => match[1]);
     const runtime = readFileSync('core/runtime/vireoplay-runtime.ts', 'utf8');
-    expect(names).toHaveLength(17);
+    expect(names).toHaveLength(18);
     const hosts = readFileSync('engine/cobalt/patches/0033-second-media-host.patch', 'utf8');
     names.push(/^\+ +"(\w+)"\};$/m.exec(hosts)?.[1]);
-    expect(names[17]).toBe('mediaHostChanges');
+    expect(names.at(-1)).toBe('mediaHostChanges');
     for (const name of names) expect(runtime, name).toContain(`'${name}'`);
   });
 });

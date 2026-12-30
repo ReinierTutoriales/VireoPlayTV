@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "reviewed": "2026-12-26",
+  "reviewed": "2026-12-30",
   "rules": {
     "*_ad_$media,domain=youtube.com,3p": {
       "source": "ubo/filters.txt",
@@ -580,5 +580,14 @@
     "reel_watch_sequence",
     "resolve_url",
     "watch"
-  ]
+  ],
+  "scriptletDigests": {
+    "ubo/filters.txt [TVHTML5]": "4edb5cbd736e19e741e301b81ab95eff9f383485ba8e7a848ee9df3654133d2e",
+    "ubo/filters.txt [other]": "c5c76f5a3b2d22e588b84077ed75cc3bc55261a828b6b2339417b7a47e4d9cf8",
+    "ubo/filters.txt [mobile]": "a6a0c464956acc70b43ea5aab45853c1b8724ddf91a96c4903f4d418bf17a913",
+    "ubo/quick-fixes.txt [other]": "b371d618e6345e9a247a2c083797a1753ca3930b6613174635227b21237f2953",
+    "ubo/quick-fixes.txt [TVHTML5]": "a617707f0e38650b944fef9de9d1cb9e526f126415a38dc54aeea472db03fd01",
+    "ubo/quick-fixes.txt [mobile]": "f1b448f45f66b1a69a8784503153fdc431c53224065b293a891b5699853e6282",
+    "ubo/privacy.txt [other]": "cc7692aeb6239c12117264ed720d17cc76abcbcb604cd84ad027246c8d44abea"
+  }
 }

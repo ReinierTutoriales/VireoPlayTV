@@ -109,6 +109,10 @@ struct GURL {
   explicit GURL(std::string v) : value(std::move(v)) {}
   bool is_valid() const { return !value.empty(); }
   bool SchemeIsHTTPOrHTTPS() const { return value.starts_with("http"); }
+  std::string_view path_piece() const {
+    const auto path = std::string_view(value).substr(value.find('/', value.find("://") + 3));
+    return path.substr(0, path.find_first_of("?#"));
+  }
   const std::string& spec() const { return value; }
 };
 """
@@ -158,7 +162,7 @@ bool vireoplay_content_filter_blocks(const VireoplayContentFilter*, const char* 
   return std::strstr(url, "ad_break");
 }
 bool vireoplay_content_filter_response_applies(const VireoplayContentFilter*, const char* url, const char*) {
-  return std::strstr(url, "/player");
+  return std::strstr(url, "/player") || std::strstr(url, "/browse?");
 }
 bool vireoplay_settings_entry_applies(const char* url) { return std::strstr(url, "get_setting"); }
 size_t vireoplay_response_max_bytes(void) { return 8; }
@@ -193,7 +197,14 @@ template <typename F> auto RacingLoad(F late) {
   decltype(late()) result{};
   std::thread thread([&] { result = late(); });
   { std::unique_lock lock(mutex); changed.wait(lock, [] { return reading; }); }
+  // Hold the load across a real buffering decision, then repeat it after activation.
+  const GURL home("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false");
+  assert(service->JsonBufferLimit(home) == 0);
+  service->RecordSkippedResponse(home, kSkippedSize);
+  assert(service->JsonBufferLimit(GURL("https://www.youtube.com/youtubei/v1/browse_extra")) == 0);
   assert(service->EnsureBundledRulesLoaded());
+  assert(service->JsonBufferLimit(home) == vireoplay_response_max_bytes());
+  assert(service->GetCountersJson() == "browseBeforeRules=1 ");
   { std::lock_guard lock(mutex); released = true; }
   changed.notify_all();
   thread.join();

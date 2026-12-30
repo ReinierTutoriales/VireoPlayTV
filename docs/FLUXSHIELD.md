@@ -269,6 +269,9 @@ Las versiones siguientes corresponden a la revisión de la rama sobre 0.1.23. Pa
 - Para cada cambio relevante registrar repositorio, rama, SHA, ruta, problema, evidencia y decisión en [VALIDATION.md](VALIDATION.md). Revisar el diff completo desde el último punto verificado. Una alerta automática solo identifica candidatos. Dejar constancia de fuentes inaccesibles y de revisiones parciales.
 - Contrastar con las peticiones de TV y registrar cada decisión en el [inventario de reglas](../engine/content-filter/upstream/youtube-rules.lock.json). Una entrada marcada como cubierta necesita una prueba sobre la ruta exacta. Una regla de navegador de escritorio puede romper el inicio de sesión, las miniaturas o la reproducción en TV.
 
+- El vigilante compara también huellas SHA-256 del texto ordenado por archivo y señal de cliente. Un cambio de parámetros puede activar la alerta aunque las claves y rutas coincidan. Las etiquetas TVHTML5, mobile y other son indicios, incluso una exclusión puede mencionar TVHTML5. Revisar el diff antes de actualizar el inventario. El APK no recibe esos scripts.
+- En «Actividad desde el inicio», `browseBeforeRules` cuenta respuestas de navegación que llegaron a la decisión de reservar búfer antes de disponer de reglas. Incluye otras páginas además de Inicio. Comparar tras arranque en frío y al volver a Inicio, con la misma generación. El contador no identifica anuncios ni guarda direcciones. Evitar recargas o esperas forzadas sin reproducir el fallo en la TV.
+
 ## Cómo aislar una regresión
 
 1. Conserva los ajustes. Anota el paquete instalado, SHA del APK, versión, generación activa, equipo, salida HDMI, sesión, región y modo de FluxShield. El cambio del identificador anterior a `com.reiniertutoriales.vireoplaytv` creó dos instalaciones independientes. Iguala manualmente los ajustes antes de comparar.

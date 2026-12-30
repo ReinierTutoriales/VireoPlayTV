@@ -79,12 +79,27 @@ describe('FluxShield upstream watch: classification', () => {
 
 describe('FluxShield upstream watch: review workflow', () => {
   const sources = [{ id: 'ubo/filters.txt', text: UBO }];
-  const base: UpstreamLock = { schema: 1, reviewed: '2026-12-05', rules: {}, pruneKeys: {}, scriptletEndpoints: [] };
+  const base: UpstreamLock = { schema: 1, reviewed: '2026-12-05', rules: {}, pruneKeys: {}, scriptletEndpoints: [], scriptletDigests: {} };
   const lock = updateLock(base, extract(sources), '2026-12-05');
 
-  it('ignores scriptlet text churn that keeps the same keys and endpoints', () => {
-    const churned = UBO.replace('/gms, $1,', '/gms, $1 ,').replace('important)', 'legacyImportant)');
-    expect(hasChanges(diff(lock, extract([{ id: 'ubo/filters.txt', text: churned }])))).toBe(false);
+  it('flags a changed TV parameter with identical keys and routes, without printing the script', () => {
+    const snapshot = (value: string) => extract([{
+      id: 'ubo/filters.txt',
+      text: `youtube.com##+js(set, TVHTML5.player, ${value})`,
+    }]);
+    const before = updateLock(base, snapshot('one'), '2026-12-05');
+    const after = snapshot('private-value');
+    const changes = diff(before, after);
+    expect(hasChanges(changes)).toBe(true);
+    expect(report(changes, after)).toContain('TVHTML5');
+    expect(JSON.stringify(after) + report(changes, after)).not.toContain('private-value');
+    expect(hasChanges(diff(updateLock(before, after, '2026-12-06'), after))).toBe(false);
+    expect(hasChanges(diff(before, extract([])))).toBe(true);
+  });
+
+  it('ignores comments and line ending changes', () => {
+    const text = '! unrelated\n' + UBO.replaceAll('\n', '\r\n');
+    expect(hasChanges(diff(lock, extract([{ id: 'ubo/filters.txt', text }])))).toBe(false);
   });
 
   it('reports a new rule or key and records it as pending until a decision is made', () => {
