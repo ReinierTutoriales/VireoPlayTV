@@ -770,7 +770,7 @@ index 7326022..0c1cb4c 100644
  
  #include "base/base_switches.h"
  #include "base/command_line.h"
-@@ -55,6 +56,10 @@
+@@ -55,6 +56,11 @@
  #include "cobalt/browser/mojom/h5vcc_settings.mojom.h"
  #include "cobalt/browser/switches.h"
  #include "cobalt/browser/user_agent/user_agent_platform_info.h"
@@ -778,10 +778,11 @@ index 7326022..0c1cb4c 100644
 +#include "base/android/jni_string.h"
 +#include "cobalt/browser/vireoplay_content_engine/content_engine_service.h"
 +#include "cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h"
++#include "net/base/isolation_info.h"
  #include "cobalt/build/configs/buildflags.h"
  #include "cobalt/common/features/starboard_features_initialization.h"
  #include "cobalt/media/service/platform_window_provider_service.h"
-@@ -238,6 +243,102 @@ static jint JNI_CobaltContentBrowserClient_GetFreezeOnBackgroundDelayMs(
+@@ -238,6 +244,102 @@ static jint JNI_CobaltContentBrowserClient_GetFreezeOnBackgroundDelayMs(
      JNIEnv*) {
    return std::max(0, features::kCobaltFreezeOnBackgroundDelayMs.Get());
  }
@@ -884,7 +885,7 @@ index 7326022..0c1cb4c 100644
  #endif  // BUILDFLAG(IS_ANDROID)
  
  std::string GetCobaltUserAgent() {
-@@ -800,6 +901,10 @@ void CobaltContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -800,6 +902,10 @@ void CobaltContentBrowserClient::WillCreateURLLoaderFactory(
      bool* disable_secure_dns,
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner) {

@@ -2873,3 +2873,11 @@ Owner request: close in the branch the gaps that external reviews propose, after
 **Checks.** 107 Rust tests in debug and release, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 whole sessions in Chromium (a new one confirms that page scripts do not find the bridge and Activity still reads it), the loader, service, codec and Java host tests, and the 34 patches in order over the pinned Cobalt. The ARMv7 archive was not built: no NDK here.
 
 **Not verified.** No Cobalt build, so the changed C++ was checked only by the host loader test with stand-ins and the updated GTest has not run. No TV. The rules reach installed apps only through the signed channel after merge and owner approval; the rest needs a new APK.
+
+### Second audit of the same change, and dependencies · 2026-12-30
+
+- **Native code.** The changed C++ was read against the pinned Cobalt. `isolation_info` is set for the subresource factories of pages and frames and empty for navigations, as the change assumes. Its header was only included through others; the browser client now includes it itself.
+- **Cost.** Host, release build, best of 15 rounds, against `a740ba7`: a media request check goes from 8.6 to 9.0–9.2 µs, a thumbnail from 1.23 to 1.39 µs and an API request from 1.65 to 1.73 µs. A shortcut for media requests was rejected: it would stop a signed rule from ever acting on them. The TV was not measured.
+- **Reference lists.** One change since the last review, in a script that leaves the TV client out: another attempt value for embedded players. Nothing to take; the lock records it.
+- **Cobalt.** `main`, `27.lts` and the latest tag `27.lts.30` have not moved. Proposals #14941 (a test) and #14942 (build helpers) do not apply. The `staging` branch was read by title only.
+- **Development dependencies.** npm packages, Node 26.15.1, Rust 1.101.0, the direct crates and adblock-rust 0.14.0 are at their latest stable versions. `npm audit` reports none. Pinned: Android NDK r28 and sccache 0.21.0, tied to the pinned Cobalt.
