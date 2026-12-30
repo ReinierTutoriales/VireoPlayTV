@@ -711,7 +711,7 @@ function startTvRuntime(
           ...streamedMedia().videos.map(({ id, length }) => `${id === currentTitle ? 'video' : 'other'}:${tenths(length)}`),
           ...streamedMedia().breaks.map(({ start, length }) => `break:${tenths(start)}+${tenths(length)}`),
         ].join(' '),
-        announced: joinedAdsAnnounced,
+        announced: announcedTitle !== null && announcedTitle === currentTitle,
       });
     },
     getContentLength: () => contentLength(),
@@ -892,7 +892,7 @@ function startTvRuntime(
     if (now - streamed.at >= STREAMED_VIDEOS_MS || now < streamed.at) {
       let counters: string | undefined;
       try { counters = nativeBridge?.getContentEngineCounters?.(); } catch { /* The ad plays. */ }
-      streamed = { at: now, media: readStreamedMedia(counters, now - titleSince + STREAMED_LEAD_MS) };
+      streamed = { at: now, media: readStreamedMedia(counters, now - titleSince, STREAMED_LEAD_MS) };
     }
     return streamed.media;
   };
@@ -907,12 +907,14 @@ function startTvRuntime(
     try { view.localStorage.setItem(READ_STREAM_KEY, String(readStreamsUntil)); } catch { /* As above. */ }
     void syncResponseOptions();
   };
-  let joinedAdsAnnounced = false;
+  /** The last title announced with joined ads. */
+  let announcedTitle: string | null = null;
   /** Reads every stream until the app closes: a video came announced with ads joined to it. */
-  const noteJoinedAds = (response: Readonly<Record<string, unknown>>): void => {
-    if (joinedAdsAnnounced || !announcesJoinedAds(response)) return;
-    joinedAdsAnnounced = true;
-    void syncResponseOptions();
+  const noteJoinedAds = (title: string, response: Readonly<Record<string, unknown>>): void => {
+    if (announcedTitle === title || !announcesJoinedAds(response)) return;
+    const first = announcedTitle === null;
+    announcedTitle = title;
+    if (first) void syncResponseOptions();
   };
   const stall = new StallWatch({
     canRecover: (video) => currentTitle !== null && protectedTitle === null && !video.mediaKeys && video.isConnected &&
@@ -1332,7 +1334,7 @@ function startTvRuntime(
     if (!id || protectedTitle === id) return;
     const response = readPlayerMetadata(doc, id)?.response;
     if (!response) return;
-    noteJoinedAds(response);
+    noteJoinedAds(id, response);
     contentLength(); // An ad's own response can replace this one before the first time update.
     if (protectedStreams(response['streamingData'])) {
       sync();
@@ -1442,7 +1444,7 @@ function startTvRuntime(
     if (id && video && holdsEarlierVideo(video, id)) video = null;
     // A route-matched response can disappear before the new element has metadata.
     const metadata = id ? readPlayerMetadata(doc, id) : null;
-    if (metadata) noteJoinedAds(metadata.response);
+    if (id && metadata) noteJoinedAds(id, metadata.response);
     const streams = metadata?.response['streamingData'];
     if (id && protectedTitle !== id && (video?.mediaKeys || (video && encryptedElements.get(video) === id) ||
         protectedStreams(streams))) {
@@ -1643,7 +1645,7 @@ function startTvRuntime(
     const noSync = (): Promise<void> => Promise.resolve();
     syncResponseOptions = nativeBridge
       ? latestValueSync(
-          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, joinedAdsAnnounced || readStreamsUntil > Date.now()),
+          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, announcedTitle !== null || readStreamsUntil > Date.now()),
           async (options) => {
             const result = await runtime.bridge.setResponseOptions(bridgeContext(), options);
             return result.ok && result.data === true;

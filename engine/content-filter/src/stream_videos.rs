@@ -123,6 +123,14 @@ impl VideoLog {
         breaks.push_back((found, Instant::now()));
     }
 
+    /// A break that stopped before its announced end is as long as it ran.
+    fn stop_break(&self, id: &[u8], ran_ms: u64) {
+        let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
+        if let Some((known, _)) = breaks.iter_mut().find(|(known, _)| known.id == id) {
+            known.length_ms = known.length_ms.min(ran_ms);
+        }
+    }
+
     /// `id:length:age` of each video and `+start:length:age` of each break, in milliseconds,
     /// separated by commas.
     pub(crate) fn describe(&self) -> String {
@@ -318,16 +326,27 @@ fn read_breaks(list: &[u8], log: &VideoLog) {
     let mut found = Vec::new();
     let read = for_each_field(list, |field, value| {
         if let (1, Value::Bytes(info)) = (field, value) {
-            found.extend(parse_break(info));
+            found.extend(parse_mark(info));
         }
         Some(())
     });
     if read.is_some() {
-        found.into_iter().for_each(|found| log.add_break(found));
+        for mark in found {
+            match mark {
+                Mark::Runs(found) => log.add_break(found),
+                Mark::Stops(id, ran_ms) => log.stop_break(&id, ran_ms),
+            }
+        }
     }
 }
 
-fn parse_break(info: &[u8]) -> Option<Break> {
+enum Mark {
+    Runs(Break),
+    /// The break of this name is over, and how long it ran.
+    Stops(Vec<u8>, u64),
+}
+
+fn parse_mark(info: &[u8]) -> Option<Mark> {
     let (mut cue, mut range) = (None, None);
     for_each_field(info, |field, value| {
         match (field, value) {
@@ -350,6 +369,13 @@ fn parse_break(info: &[u8]) -> Option<Break> {
         }
         Some(())
     })?;
+    if kind != 1 || id.is_empty() {
+        return None;
+    }
+    if event == 3 {
+        let ran_ms = to_ms(playhead).filter(|ran| *ran > 0)?;
+        return Some(Mark::Stops(id, ran_ms));
+    }
     let (mut ticks, mut timescale) = (0, 0);
     for_each_field(range?, |field, value| {
         match (field, value) {
@@ -361,17 +387,17 @@ fn parse_break(info: &[u8]) -> Option<Break> {
     })?;
     // An ad break that starts or goes on. A forecast is no break, and clients do not agree on the
     // unit of a range that names none.
-    if kind != 1 || !matches!(event, 1 | 2) || id.is_empty() || timescale == 0 {
+    if !matches!(event, 1 | 2) || timescale == 0 {
         return None;
     }
     // The mark can be sent with the break under way: `playhead` is how far into it.
     let start_ms = to_ms(ticks as f64 / timescale as f64 - playhead)?;
     let length_ms = to_ms(length).filter(|length| *length > 0)?;
-    Some(Break {
+    Some(Mark::Runs(Break {
         id,
         start_ms,
         length_ms,
-    })
+    }))
 }
 
 fn to_ms(seconds: f64) -> Option<u64> {
@@ -559,6 +585,20 @@ pub(crate) mod tests {
             reader.read(&cue(1, 1, &format!("b{i}"), 0, 6.0, 0.0));
         }
         assert_eq!(breaks(&log).len(), MAX_BREAKS);
+    }
+
+    #[test]
+    fn a_break_that_stops_early_is_as_long_as_it_ran() {
+        let log = VideoLog::default();
+        let mut reader = reader(&log);
+        reader.read(&cue(1, 1, "one", 9_000_000, 30.0, 0.0));
+        reader.read(&cue(1, 3, "other", 9_900_000, 30.0, 10.0));
+        reader.read(&cue(1, 3, "one", 9_000_000, 30.0, 0.0));
+        assert_eq!(breaks(&log), [(100_000, 30_000)]);
+        reader.read(&cue(1, 3, "one", 10_800_000, 30.0, 20.0));
+        assert_eq!(breaks(&log), [(100_000, 20_000)]);
+        reader.read(&cue(1, 3, "one", 13_500_000, 30.0, 50.0));
+        assert_eq!(breaks(&log), [(100_000, 20_000)]);
     }
 
     #[test]

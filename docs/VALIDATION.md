@@ -2928,3 +2928,14 @@ New sources and what changed: [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-s
 **Not verified.** The same as in the first round: no Cobalt build, no TV and no capture of a real embedded ad. The sources saw the marks of part 69 in a live stream and not in ordinary web videos; what the TV client gets is not known.
 
 **Documentation review, the same day.** The design record lacked what was read and not used, the assumptions, the order of the next research and the list of pieces; [FLUXSHIELD.md](FLUXSHIELD.md#cómo-leerlo-en-la-tv) lacked how to read a TV. Both have them now. Two rows of FLUXSHIELD.md still described the first round. No code changed.
+
+### Critical review of `35341b0` · 2026-12-30
+
+Own reading of the change, looking for a jump that could skip video. Four points, each corrected:
+
+- **A break that ends early.** The server can stop a break before its announced length. The mark kept the first length, so with several breaks in a video a jump could pass the end. A stop that tells how long the break ran now shortens it. What a real stop carries in that field was not seen.
+- **A mark of the title before.** Marks do not name their video, and those of the last five seconds before a title opens are kept, because a stream can start first. One of them could have matched an ad entered by a seek. It is now used only where the break was seen to begin.
+- **A mark away from the break.** One that began long before the break was seen to begin was accepted. Now 2.5 s either way is the limit. Of two marks around the same moment, the one that ends first counts.
+- **`announced` in the log.** Once a title was announced it said true for all later ones. It now refers to the title on screen.
+
+**Checks.** 118 Rust tests, Clippy, 553 TypeScript tests, types, lint, docs, 63 whole Chromium sessions, and the seven embedded-ad sessions with the x86-64 and the emulated ARMv7 module. **Not verified:** the same as above.

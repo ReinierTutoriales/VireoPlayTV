@@ -29,6 +29,8 @@ export interface StreamedVideo {
 export interface MarkedBreak {
   readonly start: number;
   readonly length: number;
+  /** It came before this title was opened, so it can belong to the one before. */
+  readonly early: boolean;
 }
 
 export interface StreamedMedia {
@@ -38,7 +40,7 @@ export interface StreamedMedia {
 
 /** How far the ads may add up from what the timeline has beyond the video: both ends are rounded. */
 const TOTAL_MARGIN_SEC = 2;
-/** How much later than the break was seen to begin its mark may be; that moment is up to two steps early. */
+/** How far the mark may be from where the break was seen to begin; that moment is up to two steps early. */
 const MARK_MARGIN_SEC = 2.5;
 
 /** Whether the player's response announces ads that the server joins to this video. */
@@ -48,8 +50,11 @@ export function announcesJoinedAds(response: Readonly<Record<string, unknown>>):
   return isRecord(joined) && joined['enableServerStitchedDai'] === true && joined['daiType'] !== 'DAI_TYPE_SS_DISABLED';
 }
 
-/** What the streams brought in the last `maxAgeMs`, in their order. */
-export function readStreamedMedia(countersJson: string | undefined, maxAgeMs: number): StreamedMedia {
+/**
+ * What the streams brought since the title was opened, `openMs` ago, and in the `leadMs` before it,
+ * because a stream can start first. In their order.
+ */
+export function readStreamedMedia(countersJson: string | undefined, openMs: number, leadMs: number): StreamedMedia {
   let counters: unknown;
   try {
     counters = JSON.parse(countersJson || '{}');
@@ -61,9 +66,9 @@ export function readStreamedMedia(countersJson: string | undefined, maxAgeMs: nu
   const breaks: MarkedBreak[] = [];
   if (typeof list !== 'string') return { videos, breaks };
   for (const [, mark, name, ms, age] of list.matchAll(/(?:^|,)(?:\+(\d{1,8})|([\w-]{1,64})):(\d{1,8}):(\d{1,15})(?=,|$)/g)) {
-    if (Number(age) > maxAgeMs) continue;
+    if (Number(age) > openMs + leadMs) continue;
     const length = Number(ms) / 1000;
-    if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length });
+    if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length, early: Number(age) > openMs });
     else if (name !== undefined) videos.push({ id: name, length });
   }
   return { videos, breaks };
@@ -73,8 +78,9 @@ export function readStreamedMedia(countersJson: string | undefined, maxAgeMs: nu
  * The ad on screen, or undefined when the stream does not settle it.
  *
  * - The server marked a break around this moment: all its ads, from where it starts. It holds too for
- *   a break entered by a seek and for one of several. A mark later than the break was seen to begin
- *   is on another timeline and is not used.
+ *   a break entered by a seek and for one of several. A mark away from where the break was seen to
+ *   begin is on another timeline or from another title, and is not used. One that came before the
+ *   title was opened needs that check. Of two around this moment, the one that ends first counts.
  * - The player names the video on screen, and it is not the requested one: that is the ad.
  * - It does not, but the other videos of the stream add up to exactly what the timeline has beyond
  *   the video: those are its ads, all of them. One alone is the ad on screen. Several play in stream
@@ -86,10 +92,11 @@ export function findStreamedAd(
   playing: string | null,
   { extra, passed, atStart, start: seen, time }: JoinedBreak,
 ): StreamedAd | undefined {
-  const marked = breaks.find(({ start, length }) =>
+  const [marked] = breaks.filter(({ start, length, early }) =>
     time >= start && time < start + length && length <= Math.min(MAX_AD_SEC, extra + TOTAL_MARGIN_SEC) &&
-    (seen === null || passed > 0 || start - seen <= MARK_MARGIN_SEC));
-  if (marked) return marked;
+    (seen === null || passed > 0 ? !early : Math.abs(start - seen) <= MARK_MARGIN_SEC))
+    .sort((a, b) => a.start + a.length - b.start - b.length);
+  if (marked) return { start: marked.start, length: marked.length };
   const ads = videos.filter(({ id, length }) => id !== title && length <= MAX_AD_SEC);
   if (playing !== null && playing !== title) {
     const lengths = ads.filter(({ id }) => id === playing).map(({ length }) => length);

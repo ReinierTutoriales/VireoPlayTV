@@ -47,10 +47,10 @@ The first round covered the first case on one timeline and only part of the seco
 
 ## Decision
 
-1. **Read, never rewrite.** `stream_videos.rs` walks the part headers as the bytes go by, in pieces of any size. It keeps the id, clip and length of the last 32 videos described, and the start and length of the last 16 ad breaks marked as started or going on. A forecast, a slate or a mark without a unit of time is left out. Media is passed over by its declared length. A broken sequence ends the reading of that response; the page always gets its bytes.
+1. **Read, never rewrite.** `stream_videos.rs` walks the part headers as the bytes go by, in pieces of any size. It keeps the id, clip and length of the last 32 videos described, and the start and length of the last 16 ad breaks marked as started or going on. A stop mark that tells how long the break ran shortens it. A forecast, a slate or a mark without a unit of time is left out. Media is passed over by its declared length. A broken sequence ends the reading of that response; the page always gets its bytes.
 2. **Only when it is needed.** Reading a large response means copying it through the loader. The signed rule `!vf-stream-videos read if ads.read-stream` turns it on, and the page asks for it in two cases. One is a player response that announces ads stitched by the server: the reading is on from that moment until the app closes, before the first such ad plays. The other is an ad that played inside a video without the player declaring it: it lasts 30 days from the last such ad, so a TV that gets them does not learn it again. Small responses that the loader already holds are read at no extra cost.
 3. **The page decides.** The list travels with the counters (`streamVideos`), is read only while an ad plays inside the video, and is never stored or sent. The ad on screen is:
-   - the break the server marked around the moment on screen, with all its ads. Its mark must not be later than the break was seen to begin, nor longer than the time the timeline has beyond the video; or
+   - the break the server marked around the moment on screen, with all its ads. Its mark must be within 2.5 s of where the break was seen to begin, and not longer than the time the timeline has beyond the video. A mark does not name its video, so one that came before the title was opened needs that check to be used at all. Of two around the same moment, the one that ends first counts; or
    - the video the player names, if it is not the requested one; or
    - the only other video, if its length accounts for all the time the timeline has beyond the video; or
    - the next one in stream order, if together they account for that time and the break opens the timeline.
@@ -82,7 +82,7 @@ The player's own clock for ads (`getCurrentTime(2)`, `getDuration(2)` while `get
 ## Assumptions not proved on a TV
 
 1. The TV player receives streams in this format.
-2. The start of a marked break is on the timeline of the video element. If earlier breaks were left out of it, the jump would fall short and part of the ad would play; it would not skip the video.
+2. The start of a marked break is on the timeline of the video element. If earlier breaks were left out of it, a break seen to begin is not matched, and one entered by a seek falls short; neither skips the video.
 3. The announcement has the same name on the TV. Its container, `daiConfig`, was seen in the TV response; the field was read in the web player.
 4. The player marks its root while such an ad plays. Without the mark nothing acts.
 5. Copying the media through the loader does not slow a TV down.
