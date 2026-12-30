@@ -2,6 +2,12 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## FluxShield timing and retry checks after 2aae34d
+
+Two TypeScript cases failed before the fix when a player ignored a seek, with and without a main timeline returned for the ad clock. Two Rust tests exposed conflicting stop times and invalid running offsets. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#clock-selection-and-confirmation).
+
+Host results with Node 24.22.3: `npm run check` passed (562 tests, 375547-byte bundle). Locked Rust tests passed 120/120, formatting and release build passed. Java logic, media host fallback, nine embedded Chromium sessions with the native module and one player-declared session passed. These synthetic cases do not measure real ad coverage or Cobalt performance. Device checks remain open.
+
 ## FluxShield joined ad regression after 71f8500
 
 On the host, a stale named ad triggered a second jump at 16 s to 30 s. The regression now stays at 16 s and requires new evidence. Tests also cover anonymous streams, inconsistent marks, a refused seek and a return after landing. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md) and the [media seeking algorithm](https://html.spec.whatwg.org/multipage/media.html#seeking).

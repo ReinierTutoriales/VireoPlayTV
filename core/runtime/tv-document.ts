@@ -1,6 +1,6 @@
 import { VIDEO_LEVELS, outputLevel } from '../configuration/video-quality.js';
 import { ChannelSequence, isNextButton, suggestedFrom, type SequenceVideo } from './channel-sequence.js';
-import { MIN_JOINED_SEC, findAdStateElement, readAdClock, readStitchedAd, showsAd, type StitchedAdProgress, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
+import { MIN_JOINED_SEC, usableAd, findAdStateElement, readAdClock, readStitchedAd, showsAd, type StitchedAdProgress, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
 import { CHANNEL_ID, isRecord, VIDEO_ID } from '../validation/media-input.js';
 import { CosmeticShield } from '../../modules/content/cosmetic-shield.js';
 import { brandingSourceChanged } from '../../modules/interface/clear-view.js';
@@ -694,7 +694,7 @@ function startTvRuntime(
     // What the player tells about this ad, to know which condition of the jump it misses.
     onInsideBreak: (video, length) => {
       if (!video.mediaKeys && protectedTitle === null && Number.isFinite(video.duration) &&
-          video.duration - length >= MIN_JOINED_SEC && !declaredAd(video)) askForStreams();
+          video.duration - length >= MIN_JOINED_SEC && !declaredAd(video, length)) askForStreams();
       log('ads.inside', {
         ...runtime.stitchedAds.jumpStats,
         protected: Boolean(video.mediaKeys) || protectedTitle !== null,
@@ -715,7 +715,7 @@ function startTvRuntime(
       });
     },
     getContentLength: () => contentLength(),
-    getStitchedAd: (video) => declaredAd(video),
+    getStitchedAd: (video, length) => declaredAd(video, length),
     getStreamedAd: (video, at) => currentTitle === null ? undefined
       : findStreamedAd(streamedMedia(), currentTitle, readPlayerVideoId(video), at),
     onOpenQueuedVideo: (item) => {
@@ -880,11 +880,11 @@ function startTvRuntime(
     },
   });
   /** The ad joined to the video, with where it is, when the player tells it. */
-  const declaredAd = (video: HTMLVideoElement): StitchedAdProgress | undefined =>
+  const declaredAd = (video: HTMLVideoElement, length: number): StitchedAdProgress | undefined =>
     readPlayer(video, 'getProgressState', (player) =>
-      readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.())) ??
+      usableAd(readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.()), video.duration, length)) ??
     readPlayer(video, 'getAdState', (player) =>
-      readAdClock(player.getAdState?.(), player.getCurrentTime?.(2), player.getDuration?.(2))) ?? undefined;
+      usableAd(readAdClock(player.getAdState?.(), player.getCurrentTime?.(2), player.getDuration?.(2)), video.duration, length)) ?? undefined;
   let streamed: { at: number; media: StreamedMedia } = { at: -Infinity, media: { videos: [], breaks: [] } };
   /** What the streams of this title carried, read only while an ad plays inside it. */
   const streamedMedia = (): StreamedMedia => {

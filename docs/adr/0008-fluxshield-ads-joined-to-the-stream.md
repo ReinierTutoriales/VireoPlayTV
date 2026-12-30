@@ -93,6 +93,12 @@ The player's own clock for ads (`getCurrentTime(2)`, `getDuration(2)` while `get
 
 Each one has a reading in [FLUXSHIELD.md, "Cómo leerlo en la TV"](../FLUXSHIELD.md#cómo-leerlo-en-la-tv), except the last, which needs a long 4K playback with the reading on.
 
+## Clock selection and confirmation
+
+[The Cuepoint schema](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/cuepoint.proto) distinguishes START, CONTINUE and STOP from forecasts. A running offset must be in the half-open interval from zero to the duration. For STOP, keep the shortest positive bound from elapsed time, timeline position and the previous end. This is a conservative local decision when clocks disagree. [The part enumeration](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/ump_part_id.proto) names 70 and 71 without enough timing information for another jump path. [Web observation 13](https://github.com/omniplay-player/omniplay/blob/df455aba35e30af7238de299f2d41d6ec475fb0f/docs/qa/Y-ADS-OBS13.md) distinguishes a banner from an in-stream ad. A banner alone cannot place a break on the TV timeline.
+
+Check each player report against the title and source before giving it precedence. A player returning the full duration for its ad clock must leave stream matching available. Commit the id and advance the order only after landing. An ignored seek still spends an attempt and requires a fresh second of confirmation.
+
 ## What to investigate next
 
 In this order, and only with a TV reading in hand:

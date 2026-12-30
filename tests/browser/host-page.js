@@ -166,6 +166,11 @@
       const { at, seconds } = scenario.joined;
       const inside = () => spots.some((spot) => video.currentTime >= spot.at && video.currentTime < spot.at + spot.seconds - 0.05);
       video.addEventListener('timeupdate', () => mark(inside()));
+      if (scenario.joined.videoClock) {
+        player.getAdState = () => inside() ? 1 : 0;
+        player.getCurrentTime = () => video.currentTime;
+        player.getDuration = () => video.duration;
+      }
       if (!scenario.joined.undeclared) player.getStatsForNerds = () => ({ debug_info: inside() ? 'SSAP, AD' : '' });
       if (!scenario.joined.undeclared) player.getProgressState = () => (inside() ? { current: video.currentTime - at, duration: seconds } : {});
     }

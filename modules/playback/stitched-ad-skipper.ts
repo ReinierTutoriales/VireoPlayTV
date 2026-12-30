@@ -50,7 +50,7 @@ export interface StitchedAdSkipperDeps {
   /** Seconds the requested video lasts, from its own metadata; undefined while unknown. */
   readonly contentLength?: () => number | undefined;
   /** The joined ad the player declares now; read only while an ad shows. */
-  readonly stitchedAd?: (video: HTMLVideoElement) => StitchedAdProgress | undefined;
+  readonly stitchedAd?: (video: HTMLVideoElement, contentLength: number) => StitchedAdProgress | undefined;
   /** The joined ad on screen, as the stream declares it; read only without `stitchedAd`. */
   readonly streamedAd?: (video: HTMLVideoElement, at: JoinedBreak) => StreamedAd | undefined;
   /** Asks FluxSpeed to stop managing the rate (true) or to reapply it (false). */
@@ -140,6 +140,12 @@ export function showsAd(root: Element | null | undefined): boolean {
   return (classes?.contains('ad-showing') || classes?.contains('ad-interrupting')) ?? false;
 }
 
+/** Some players answer an ad clock query with the main timeline. Keep other sources available. */
+export function usableAd(ad: StitchedAdProgress | undefined, duration: number, contentLength: number): StitchedAdProgress | undefined {
+  return ad && ad.length > 0 && ad.length <= MAX_AD_SEC && ad.length < contentLength - AD_LENGTH_MARGIN_SEC &&
+    duration >= contentLength + ad.length - AD_LENGTH_MARGIN_SEC ? ad : undefined;
+}
+
 export class StitchedAdSkipper {
   private media: StitchedAdMedia | null = null;
   private root: Element | null = null;
@@ -175,7 +181,7 @@ export class StitchedAdSkipper {
   private markedPassed = false;
   private namedPassed = false;
   private readonly consumed = new Set<string>();
-  private pending: { end: number; duration: number } | null = null;
+  private pending: { end: number; duration: number; from: number; ad: StitchedAdProgress | undefined } | null = null;
   private passed = 0;
   private attempted = 0;
   private missed = 0;
@@ -358,17 +364,15 @@ export class StitchedAdSkipper {
     this.jump(video, duration);
   }
 
-  private jump(video: HTMLVideoElement, end: number): boolean {
+  private jump(video: HTMLVideoElement, end: number, ad?: StitchedAdProgress): void {
     this.jumps += 1;
     this.attempted += 1;
-    this.pending = { end, duration: video.duration };
+    this.pending = { end, duration: video.duration, from: video.currentTime, ad };
     try {
       video.currentTime = end;
-      return true;
     } catch {
       this.pending = null;
       this.missed += 1;
-      return false;
     }
   }
 
@@ -381,6 +385,7 @@ export class StitchedAdSkipper {
           video.currentTime <= pending.end + MAX_STEP_SEC) {
         this.passed += 1;
         this.landing = pending.end;
+        if (pending.ad) this.acceptJoined(pending.ad, pending.end, pending.from);
       } else {
         this.missed += 1;
       }
@@ -482,23 +487,26 @@ export class StitchedAdSkipper {
     const end = Math.min(currentTime + ad.length - ad.position, duration);
     if (currentTime - known.seenAt < STITCHED_CONFIRM_SEC || end - currentTime < 1) return;
     this.stitched = null;
-    if (!this.jump(video, end)) return;
+    this.jump(video, end, ad);
+  }
+
+  /** Only advance the stream order once the element actually reached the destination. */
+  private acceptJoined(ad: StitchedAdProgress, end: number, floor: number): void {
     if (ad.id) this.consumed.add(ad.id);
     if (ad.named) this.namedPassed = true;
     this.joinedPassed += 1;
     this.joinedSeconds += ad.length;
     this.markedPassed = ad.marked ?? false;
     // The next ad of the break starts where this one ends.
-    if (this.joinedFrom) Object.assign(this.joinedFrom, { start: end, floor: currentTime });
+    if (this.joinedFrom) Object.assign(this.joinedFrom, { start: end, floor });
   }
 
   /** The declared ad, when the video's timeline is long enough to hold both. */
   private joinedAd(video: HTMLVideoElement, contentLength: number): StitchedAdProgress | undefined {
     const { duration } = video;
-    const ad = contentLength > 0 && Number.isFinite(duration)
-      ? this.deps.stitchedAd?.(video) ?? this.streamedAd(video, contentLength) : undefined;
-    return ad && ad.length <= MAX_AD_SEC && ad.length < contentLength - AD_LENGTH_MARGIN_SEC &&
-      duration >= contentLength + ad.length - AD_LENGTH_MARGIN_SEC ? ad : undefined;
+    if (!(contentLength > 0) || !Number.isFinite(duration)) return undefined;
+    return usableAd(this.deps.stitchedAd?.(video, contentLength), duration, contentLength) ??
+      usableAd(this.streamedAd(video, contentLength), duration, contentLength);
   }
 
   /** Ad breaks the player showed since the app started while FluxShield was on. */

@@ -516,6 +516,15 @@ export const scenarios = [
     expect: { onlyAd: true, adLeft: true, watchedAd: true },
   },
   {
+    name: 'embedded ad with the main clock returned for ad timing',
+    native: true,
+    stream: [['requested00', 40], ['adAAAAAAAAA', 15]],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true, videoClock: true } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
     name: 'embedded ads before the video: each one passed over, and none of the video',
     native: true,
     stream: [['adAAAAAAAAA', 15], ['adBBBBBBBBB', 6], ['requested00', 40]],

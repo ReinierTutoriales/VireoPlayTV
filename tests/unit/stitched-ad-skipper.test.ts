@@ -414,6 +414,28 @@ describe('ads that only the stream declares', () => {
     return { video, jumps, asked, play, skipper, end: at + total };
   }
 
+  it.each([true, false])('retries an ignored seek before consuming the id (video clock: %s)', (clock) => {
+    const root = new FakeRoot();
+    root.classes.add('ad-showing');
+    const video = { duration: 615, currentTime: 0, closest: () => root };
+    const skipper = new StitchedAdSkipper({
+      isEnabled: () => false, isCounting: () => true, contentLength: () => 600,
+      stitchedAd: () => clock ? { position: video.currentTime, length: video.duration } : undefined,
+      streamedAd: () => ({ id: 'A', named: true, length: 15 }),
+      holdSpeed: () => undefined,
+    });
+    skipper.syncVideo(video as unknown as HTMLVideoElement);
+    const tick = (time: number) => {
+      video.currentTime = time;
+      skipper.onTimeUpdate();
+      return video.currentTime;
+    };
+    expect([tick(0), tick(1)]).toEqual([0, 15]);
+    expect([tick(1.25), tick(2.25)]).toEqual([1.25, 15]);
+    tick(15);
+    expect(skipper.jumpStats).toEqual({ attempts: 2, confirmed: 1, unconfirmed: 1, returns: 0 });
+  });
+
   it('requires a fresh identity after landing even with another 15 seconds elsewhere', () => {
     const root = new FakeRoot();
     root.classes.add('ad-showing');

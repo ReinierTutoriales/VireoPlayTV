@@ -136,16 +136,17 @@ impl VideoLog {
         breaks.push_back((found, stream, Instant::now()));
     }
 
-    /// A break that stopped before its announced end is as long as it ran: `ran_ms`, or from its
-    /// start to `at_ms` when the mark does not tell.
+    /// A stop can only shorten the break. Prefer the earlier positive end when clocks disagree.
     fn stop_break(&self, stop: &Stop, stream: u32) {
         let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
         if let Some(at) = position(breaks, &stop.id, stream) {
             let known = &mut breaks[at].0;
             let ran_ms = stop
                 .ran_ms
-                .or_else(|| stop.at_ms?.checked_sub(known.start_ms))
-                .filter(|ran| *ran > 0);
+                .into_iter()
+                .chain(stop.at_ms.and_then(|at| at.checked_sub(known.start_ms)))
+                .filter(|ran| *ran > 0)
+                .min();
             known.length_ms = known.length_ms.min(ran_ms.unwrap_or(known.length_ms));
         }
     }
@@ -474,7 +475,7 @@ fn parse_mark(info: &[u8]) -> Option<Mark> {
     }
     // An ad break that starts or goes on. A forecast is no break, and clients do not agree on the
     // unit of a range that names none.
-    if !matches!(event, 1 | 2) {
+    if !matches!(event, 1 | 2) || !(0.0..length).contains(&playhead) {
         return None;
     }
     // The mark can be sent with the break under way: `playhead` is how far into it.
@@ -691,6 +692,15 @@ pub(crate) mod tests {
         assert_eq!(breaks(&log), [(100_000, 20_000)]);
     }
 
+    #[test]
+    fn a_stop_uses_the_earlier_of_two_positive_clocks() {
+        let log = VideoLog::default();
+        let mut reader = reader(&log);
+        reader.read(&cue(1, 1, "one", 9_000_000, 30.0, 0.0));
+        reader.read(&cue(1, 3, "one", 9_900_000, 30.0, 20.0));
+        assert_eq!(breaks(&log), [(100_000, 10_000)]);
+    }
+
     /// A media header that names its video.
     fn media(id: &str) -> Vec<u8> {
         let head = vec![1 << 3, 0, 2 << 3 | 2, id.len() as u8];
@@ -751,6 +761,9 @@ pub(crate) mod tests {
             reader.read(&cue(1, 1, "length", 90_000, length, 0.0));
         }
         reader.read(&cue(1, 1, "before the start", 90_000, 5.0, 3.0));
+        for offset in [-1.0, 5.0, 6.0] {
+            reader.read(&cue(1, 2, "invalid", 900_000, 5.0, offset));
+        }
         reader.read(&part(69, &[10, 9, 1]));
         assert_eq!(breaks(&log), []);
         assert_eq!(log.describe(), "");

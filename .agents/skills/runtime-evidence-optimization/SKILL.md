@@ -18,3 +18,4 @@ Sources: https://github.com/youtube/cobalt ; https://developers.google.com/youtu
 For VireoPlayTV ARMv7, record APK version, active generation, master switch and residual acceleration separately. Compare the same title on the same device. A 4× ad indicates playback handling, not a rules update. Preserve identical native filtering for protected and clear titles. Never send the legacy bypass from the residual toggle. See docs/FLUXSHIELD.md.
 
 For joined ads, replay the same id after a seek with time reserved for another break. Check a fresh id, a refused seek, a rollback and a reused player separately. Verify the first settled time update before crediting a jump. Keep the distinction between rebinding the same break and opening another title.
+When testing an ad clock, include a player returning the entire video duration and a setter that silently ignores the seek. Check both statistics and the next ad selected.

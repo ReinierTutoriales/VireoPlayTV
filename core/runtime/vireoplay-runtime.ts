@@ -143,7 +143,7 @@ export interface VireoPlayRuntimeOptions {
   /** Seconds the requested video lasts, by its own metadata, also while an ad is on screen. */
   readonly getContentLength?: () => number | undefined;
   /** The ad joined to the video that the player declares, with its position and length. */
-  readonly getStitchedAd?: (video: HTMLVideoElement) => StitchedAdProgress | undefined;
+  readonly getStitchedAd?: (video: HTMLVideoElement, contentLength: number) => StitchedAdProgress | undefined;
   /** Seconds the joined ad on screen lasts, by what its stream declares. */
   readonly getStreamedAd?: (video: HTMLVideoElement, at: JoinedBreak) => StreamedAd | undefined;
 }
