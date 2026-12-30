@@ -2926,3 +2926,5 @@ New sources and what changed: [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-s
 - **Checks.** 117 Rust tests, Clippy, formatting, 551 TypeScript tests, types, lint, docs and 63 whole sessions in Chromium.
 
 **Not verified.** The same as in the first round: no Cobalt build, no TV and no capture of a real embedded ad. The sources saw the marks of part 69 in a live stream and not in ordinary web videos; what the TV client gets is not known.
+
+**Documentation review, the same day.** The design record lacked what was read and not used, the assumptions, the order of the next research and the list of pieces; [FLUXSHIELD.md](FLUXSHIELD.md#cómo-leerlo-en-la-tv) lacked how to read a TV. Both have them now. Two rows of FLUXSHIELD.md still described the first round. No code changed.

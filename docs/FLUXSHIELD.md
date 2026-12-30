@@ -103,7 +103,7 @@ Si un anuncio escapa a las capas de red, se distinguen los casos por la duració
 |---|---|---|
 | Anuncio con fuente propia | `ad-showing`, fuente de 180 segundos o menos y al menos 5 segundos más corta que el vídeo, según los datos del propio vídeo | Se salta al final del anuncio. Hasta 6 saltos por pausa. |
 | Anuncio cosido por el servidor dentro del vídeo | `ad-showing`, el reproductor lo declara (`SSAP, AD`) con su posición y duración, y la fuente dura lo que el vídeo más el anuncio | Tras un segundo de comprobación se avanza justo lo que le queda al anuncio. Hasta 6 saltos por pausa. |
-| Anuncio cosido que el reproductor no declara | `ad-showing`, la pausa se vio empezar y el propio flujo de vídeo declara cuánto dura el anuncio | Tras un segundo se avanza hasta el final del anuncio, calculado desde donde empezó la pausa. Ver el apartado siguiente. |
+| Anuncio cosido que el reproductor no declara | `ad-showing` y el flujo marca la pausa, o declara cuánto dura el anuncio y la pausa se vio empezar | Tras un segundo se avanza hasta el final de la pausa marcada o del anuncio. Ver el apartado siguiente. |
 | Anuncio cosido sin ninguno de esos datos | `ad-showing` y ni el reproductor ni el flujo aclaran cuál es | No se salta: se podría perder vídeo. Queda la aceleración residual, si está encendida. |
 
 No se salta en contenido protegido, en directos ni cuando se desconoce la duración del vídeo. Un anuncio más largo que el vídeo tampoco se salta. El servidor puede contar el salto como anuncio no visto; no se ha medido si reacciona. Código: [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
@@ -132,6 +132,25 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 **Qué sigue sin saltarse.** Los títulos protegidos y los directos. Si el servidor no marca la pausa: un anuncio en el que se entra a mitad con un salto y, si el reproductor no nombra el anuncio, varias pausas en un mismo vídeo. Si no avisa antes: el primero que llega a la TV.
 
 **Sin confirmar en TV.** El formato sale de clientes que ya leen este flujo y las pruebas usan flujos construidos con él. No hay ninguna captura de un anuncio embebido en el cliente de TV. La línea `ads.inside` del registro muestra en `named` si el reproductor nombra el anuncio y en `streamed` qué duraciones y pausas (`break:inicio+duración`) declaró el flujo, sin identificadores; `announced`, si el reproductor avisó antes.
+
+#### Cómo leerlo en la TV
+
+Con el APK que lleve este cambio, durante un anuncio dentro del vídeo:
+
+1. `adb logcat -s VireoPlay` y buscar `ads.inside`. Sale una línea por pausa, tras un segundo de anuncio.
+2. En FluxShield, «Actividad desde el inicio»: anotar «Pausas dentro del propio video» y «Anuncios saltados».
+3. Guardar la línea entera, la versión y si había sesión iniciada. No contiene direcciones, títulos ni identificadores.
+
+| Lectura | Qué significa | Siguiente paso |
+|---|---|---|
+| No sale `ads.inside` y sube «Pausas publicitarias en pantalla» | El anuncio traía su propia fuente | No es embebido. Mirar las capas de red y el salto de fuente propia |
+| `mark="SSAP, AD"` con `position` y `adLength` | El reproductor declara el anuncio | Debe saltarse. Si no, revisar `extra` frente a `adLength` |
+| `streamed` con `break:inicio+duración` | El servidor marca la pausa | Debe saltarse. Si no, el inicio no cuadra con la línea de tiempo: comparar con el momento del anuncio |
+| `named=other` y una duración `other:` en `streamed` | El reproductor nombra el anuncio y el flujo lo describe | Debe saltarse si la pausa se vio empezar |
+| `named=none` o `video`, y las duraciones `other:` suman `extra` | Se reconoce por la suma | Debe saltarse si es un solo anuncio o la pausa abre el vídeo |
+| `streamed=""` en el primer anuncio | La lectura no estaba encendida | Normal si `announced=false`. Debe tener datos en el siguiente vídeo con anuncio |
+| `streamed=""` también después | El cliente de TV no recibe este formato, o la opción no llega al motor | Comprobar la generación de reglas y la versión. Si están bien, hace falta una captura del tipo de respuesta, sin contenido |
+| `extra` cerca de 0 | La duración de la fuente no incluye el anuncio | El diseño no cubre este caso. Volver a investigar con ese dato |
 
 ## Cierre del inicio combinado
 
@@ -241,7 +260,7 @@ Quedan fuera los directos, donde el servidor puede retener la respuesta hasta qu
 | Vídeos que no abren y aparecen formas rechazadas en Actividad | Retirar la forma de respaldo con una generación nueva de reglas | [Reglas](../engine/content-filter/lists/default-rules.txt) y [cambio de forma](../engine/content-filter/src/rotation.rs) |
 | Anuncio al avanzar o a mitad del vídeo | Comprobar el destino, tipo de recurso y parámetros de `initplayback`, `player/ad_break` y `get_midroll_info` | [Lista local](../engine/content-filter/lists/default-rules.txt) y [motor de red](../engine/content-filter/src/lib.rs) |
 | Tarjetas, promociones o anuncios en Inicio, búsqueda o Shorts | Identificar el elemento en la respuesta y distinguirlo de una tarjeta normal. Comprobar por separado el filtrado visual opcional | [Reglas](../engine/content-filter/lists/default-rules.txt) y [CosmeticShield](../modules/content/cosmetic-shield.ts) |
-| Anuncio integrado en el flujo de vídeo | Revisar el ajuste de aceleración residual y la clase `ad-showing` del reproductor asociado al vídeo | [Detección del anuncio](../modules/playback/stitched-ad-skipper.ts) y [sesión](../core/runtime/media-session-binding.ts) |
+| Anuncio integrado en el flujo de vídeo | Leer la línea `ads.inside` con la tabla de [Cómo leerlo en la TV](#cómo-leerlo-en-la-tv). Después, el ajuste de aceleración residual y la clase `ad-showing` | [Salto](../modules/playback/stitched-ad-skipper.ts), [emparejamiento](../modules/playback/streamed-ads.ts), [lector del flujo](../engine/content-filter/src/stream_videos.rs) y [sesión](../core/runtime/media-session-binding.ts) |
 | Espera o pantalla negra | Separar la espera del protocolo SABR de los reintentos del decodificador, las licencias y los cambios de formato | [Política SABR](../engine/content-filter/src/stream_policy.rs), [selección de formatos](../engine/content-filter/src/codec.rs) y [registro de validación](VALIDATION.md) |
 | El menú indica activo pero nada cambia | Leer la fila de actividad (sección siguiente). Revisar generación, carga de la lista, activación nativa y opciones enviadas por el menú | [Parche 0001](../engine/cobalt/patches/0001-vireoplay-content-engine.patch), [puente 0004](../engine/cobalt/patches/0004-vireoplay-runtime-bridge.patch) y [opciones](../modules/content/response-options.ts) |
 
@@ -334,6 +353,9 @@ npm run check
 python3 tooling/test-codec-preference.py
 python3 tooling/test-content-engine-service.py
 python3 tooling/test-media-host-fallback.py
+(cd engine/content-filter && cargo build --release --locked)
+node tests/browser/run-sessions.mjs
+bash tooling/test-embedded-ads.sh  # anuncios embebidos: módulo y bundle reales en Chromium
 bash tooling/check-content-filter-android.sh "$ANDROID_NDK_HOME" armeabi-v7a
 ```
 
