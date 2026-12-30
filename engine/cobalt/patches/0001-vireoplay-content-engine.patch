@@ -3301,7 +3301,7 @@ new file mode 100644
 index 0000000..0348ca8
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc
-@@ -0,0 +1,893 @@
+@@ -0,0 +1,923 @@
 +#include "cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h"
 +
 +#include <algorithm>
@@ -3332,9 +3332,7 @@ index 0000000..0348ca8
 +#include "mojo/public/cpp/bindings/receiver_set.h"
 +#include "mojo/public/cpp/bindings/remote.h"
 +#include "mojo/public/cpp/system/data_pipe.h"
-+#include "mojo/public/cpp/system/data_pipe_producer.h"
 +#include "mojo/public/cpp/system/simple_watcher.h"
-+#include "mojo/public/cpp/system/string_data_source.h"
 +#include "net/base/net_errors.h"
 +#include "net/base/request_priority.h"
 +#include "net/base/url_util.h"
@@ -3382,7 +3380,7 @@ index 0000000..0348ca8
 +// Downstream pipe for rewritten or re-streamed player responses.
 +constexpr uint32_t kDownstreamPipeCapacityBytes = 256 * 1024;
 +
-+// Once the prune budget is exceeded, write one bounded chunk at a time.
++// A streamed body moves in chunks of at most this size, one per turn.
 +constexpr size_t kStreamingChunkBytes = 64 * 1024;
 +
 +constexpr char kStreamMimeType[] = "application/vnd.yt-ump";
@@ -3652,7 +3650,7 @@ index 0000000..0348ca8
 +      }
 +
 +      // Leave the overflow bytes in the upstream pipe. Once the buffered
-+      // prefix reaches the downstream pipe, OnWriteComplete resumes reading.
++      // prefix reaches the downstream pipe, WriteHeld resumes reading.
 +      ContentEngineService::GetInstance()->RecordSkippedResponse(
 +          current_url_, ContentEngineCounter::kSkippedSize);
 +      body_consumer_->EndReadData(0);
@@ -3665,10 +3663,23 @@ index 0000000..0348ca8
 +      return;
 +    }
 +
-+    ReadStream(data);
-+    std::string chunk(reinterpret_cast<const char*>(data.data()), data.size());
-+    body_consumer_->EndReadData(data.size());
-+    WriteDownstream(std::move(chunk));
++    // Straight from one pipe to the other. What does not fit stays upstream.
++    size_t written = 0;
++    const MojoResult sent =
++        body_producer_->WriteData(data, MOJO_WRITE_DATA_FLAG_NONE, written);
++    if (sent != MOJO_RESULT_OK) {
++      body_consumer_->EndReadData(0);
++      if (sent == MOJO_RESULT_SHOULD_WAIT) {
++        producer_watcher_.ArmOrNotify();
++      } else {
++        Fail(net::ERR_FAILED);
++      }
++      return;
++    }
++    ReadStream(data.first(written));
++    body_consumer_->EndReadData(written);
++    delivered_bytes_ += static_cast<int64_t>(written);
++    body_watcher_.ArmOrNotify();
 +  }
 +
 +  // The videos of a stream are read from the bytes as they go by.
@@ -3776,50 +3787,51 @@ index 0000000..0348ca8
 +
 +  // Sends the held response head with a new pipe that this loader produces.
 +  bool StartDownstreamBody() {
-+    mojo::ScopedDataPipeProducerHandle producer;
 +    mojo::ScopedDataPipeConsumerHandle consumer;
-+    if (mojo::CreateDataPipe(kDownstreamPipeCapacityBytes, producer,
-+                             consumer) != MOJO_RESULT_OK) {
++    if (mojo::CreateDataPipe(kDownstreamPipeCapacityBytes, body_producer_,
++                             consumer) != MOJO_RESULT_OK ||
++        producer_watcher_.Watch(
++            body_producer_.get(), MOJO_HANDLE_SIGNAL_WRITABLE,
++            MOJO_WATCH_CONDITION_SATISFIED,
++            base::BindRepeating(&RedirectFilteringURLLoader::OnBodyWritable,
++                                weak_factory_.GetWeakPtr())) !=
++            MOJO_RESULT_OK) {
 +      return false;
 +    }
-+    body_producer_ =
-+        std::make_unique<mojo::DataPipeProducer>(std::move(producer));
 +    downstream_client_->OnReceiveResponse(std::move(pending_head_),
 +                                          std::move(consumer),
 +                                          std::move(pending_cached_metadata_));
 +    return true;
 +  }
 +
-+  // Keep at most one pending write. The upstream watch stays disarmed until
-+  // that write completes, letting Mojo propagate downstream backpressure.
-+  void WriteDownstream(std::string chunk) {
-+    if (chunk.empty()) {
-+      // Nothing to wait for: resume the upstream body if it is still open,
-+      // for example when the first chunk already exceeds the buffer limit.
-+      if (body_consumer_.is_valid()) {
-+        body_watcher_.ArmOrNotify();
-+        return;
-+      }
-+      MaybeCompleteDownstream();
-+      return;
-+    }
-+    current_write_ = std::move(chunk);
-+    body_producer_->Write(
-+        std::make_unique<mojo::StringDataSource>(
-+            base::span<const char>(current_write_),
-+            mojo::StringDataSource::AsyncWritingMode::
-+                STRING_STAYS_VALID_UNTIL_COMPLETION),
-+        base::BindOnce(&RedirectFilteringURLLoader::OnWriteComplete,
-+                       weak_factory_.GetWeakPtr()));
++  // Sends a held body. The upstream watch stays disarmed until all of it is
++  // in the downstream pipe, letting Mojo propagate downstream backpressure.
++  void WriteDownstream(std::string body) {
++    held_write_ = std::move(body);
++    held_written_ = 0;
++    WriteHeld();
 +  }
 +
-+  void OnWriteComplete(MojoResult result) {
-+    if (result != MOJO_RESULT_OK) {
-+      Fail(net::ERR_FAILED);
-+      return;
++  void WriteHeld() {
++    while (held_written_ < held_write_.size()) {
++      size_t written = 0;
++      const MojoResult result = body_producer_->WriteData(
++          base::as_byte_span(held_write_).subspan(held_written_),
++          MOJO_WRITE_DATA_FLAG_NONE, written);
++      if (result == MOJO_RESULT_SHOULD_WAIT) {
++        producer_watcher_.ArmOrNotify();
++        return;
++      }
++      if (result != MOJO_RESULT_OK) {
++        Fail(net::ERR_FAILED);
++        return;
++      }
++      held_written_ += written;
++      delivered_bytes_ += static_cast<int64_t>(written);
 +    }
-+    delivered_bytes_ += static_cast<int64_t>(current_write_.size());
-+    current_write_.clear();
++    held_write_ = std::string();
++    // The upstream body can still be open, for example when its first chunk
++    // already exceeded the buffer limit.
 +    if (body_consumer_.is_valid()) {
 +      body_watcher_.ArmOrNotify();
 +      return;
@@ -3827,12 +3839,26 @@ index 0000000..0348ca8
 +    MaybeCompleteDownstream();
 +  }
 +
++  void OnBodyWritable(MojoResult result, const mojo::HandleSignalsState&) {
++    if (result != MOJO_RESULT_OK) {
++      Fail(net::ERR_FAILED);
++      return;
++    }
++    // With nothing held, the bytes that wait are in the upstream pipe.
++    if (held_write_.empty()) {
++      body_watcher_.ArmOrNotify();
++    } else {
++      WriteHeld();
++    }
++  }
++
 +  void MaybeCompleteDownstream() {
 +    if (body_mode_ != BodyMode::kStreaming || !body_complete_ ||
-+        !upstream_status_.has_value() || !current_write_.empty()) {
++        !upstream_status_.has_value() || !held_write_.empty()) {
 +      return;
 +    }
 +    // Closing the producer signals end of body before completion.
++    producer_watcher_.Cancel();
 +    body_producer_.reset();
 +    network::URLLoaderCompletionStatus status = *upstream_status_;
 +    status.decoded_body_length = delivered_bytes_;
@@ -3847,6 +3873,7 @@ index 0000000..0348ca8
 +    completed_ = true;
 +    body_watcher_.Cancel();
 +    body_consumer_.reset();
++    producer_watcher_.Cancel();
 +    body_producer_.reset();
 +    if (downstream_client_.is_bound()) {
 +      downstream_client_->OnComplete(status);
@@ -3904,8 +3931,11 @@ index 0000000..0348ca8
 +  std::unique_ptr<VireoplayStreamReader, StreamReaderDeleter> stream_reader_;
 +  bool body_complete_ = false;
 +  std::optional<network::URLLoaderCompletionStatus> upstream_status_;
-+  std::string current_write_;
-+  std::unique_ptr<mojo::DataPipeProducer> body_producer_;
++  std::string held_write_;
++  size_t held_written_ = 0;
++  mojo::ScopedDataPipeProducerHandle body_producer_;
++  mojo::SimpleWatcher producer_watcher_{
++      FROM_HERE, mojo::SimpleWatcher::ArmingPolicy::MANUAL};
 +  int64_t delivered_bytes_ = 0;
 +
 +  mojo::Receiver<network::mojom::URLLoader> loader_receiver_{this};

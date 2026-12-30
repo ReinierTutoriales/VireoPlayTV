@@ -1678,6 +1678,79 @@ mod tests {
         (status, out)
     }
 
+    /// A response of random shape keeps everything but its ads, whatever is around them, and one that
+    /// is damaged never brings the filter down.
+    #[test]
+    fn random_responses_lose_only_their_ads() {
+        use serde_json::{Map, Value, json};
+        const ADS: [&str; 3] = ["adPlacements", "adSlots", "playerAds"];
+        fn next(seed: &mut u32, below: usize) -> usize {
+            *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (*seed >> 8) as usize % below
+        }
+        fn random(seed: &mut u32, depth: usize) -> Value {
+            const NAMES: [&str; 6] = ["contents", "é\"\\", "", "adPlacement", "items", "text"];
+            let kinds = if depth == 0 { 4 } else { 7 };
+            match next(seed, kinds) {
+                0 => json!(next(seed, 9999)),
+                1 => json!("{\"adPlacements\":[1]},\\\"\u{1F600}"),
+                2 => json!(null),
+                3 => json!({}),
+                4 => (0..next(seed, 5))
+                    .map(|_| random(seed, depth - 1))
+                    .collect(),
+                _ => {
+                    let mut object = Map::new();
+                    for _ in 0..next(seed, 6) {
+                        let name = match next(seed, 9) {
+                            i @ 0..=2 => ADS[i],
+                            i => NAMES[i - 3],
+                        };
+                        object.insert(name.to_owned(), random(seed, depth - 1));
+                    }
+                    Value::Object(object)
+                }
+            }
+        }
+        fn without_ads(value: &mut Value) {
+            match value {
+                Value::Array(items) => items.iter_mut().for_each(without_ads),
+                Value::Object(members) => {
+                    members.retain(|name, _| !ADS.contains(&name.as_str()));
+                    members.values_mut().for_each(without_ads);
+                }
+                _ => {}
+            }
+        }
+        let handle = default_handle();
+        let url = "https://www.youtube.com/youtubei/v1/player";
+        let mut seed = 11;
+        for round in 0..4000 {
+            let mut value = json!({ "a": random(&mut seed, 5), "b": random(&mut seed, 4) });
+            let mut body = if round % 2 == 0 {
+                serde_json::to_vec(&value).unwrap()
+            } else {
+                serde_json::to_vec_pretty(&value).unwrap()
+            };
+            let before = value.clone();
+            without_ads(&mut value);
+            let (status, out) = prune(handle, url, "", &body);
+            if status == VireoplayResponseStatus::Pruned {
+                let out: Value = serde_json::from_slice(&out).expect("still JSON");
+                assert_eq!(out, value);
+            } else {
+                assert_eq!(before, value);
+            }
+            let at = next(&mut seed, body.len());
+            body[at] = next(&mut seed, 256) as u8;
+            prune(handle, url, "", &body);
+            body.truncate(at);
+            prune(handle, url, "", &body);
+        }
+        // SAFETY: Created above and not used again.
+        unsafe { vireoplay_content_filter_destroy(handle) };
+    }
+
     /// Whether the packaged rules block `url`, asked for by the TV page with these `options`.
     fn page_blocks(handle: *const VireoplayContentFilter, url: &str, options: &str) -> bool {
         let (url, options) = (CString::new(url).unwrap(), CString::new(options).unwrap());

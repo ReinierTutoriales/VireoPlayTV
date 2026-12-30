@@ -19,7 +19,8 @@ A streaming response (`videoplayback?sabr=1`, `application/vnd.yt-ump`) is a seq
 | 20, `MEDIA_HEADER` | Video id, segment number, start, duration | Identifies the title and supplies the clock for EMSG. |
 | 21 and 22, media and end | Header key followed by media, then the closing key | Inspect the prefix and commit only on a matching end. |
 | 57, `SABR_CONTEXT_UPDATE`, scope 4 | Opaque ad context, to be echoed by the client | Not touched. Dropping it can stop the stream. |
-| 70 and 71, stitched regions and segments | No verified TV timing contract | Not read. |
+| 71, `STITCHED_SEGMENTS_METADATA_LIST` | For each ad: where it plays, which stretch of the ad that is, its expected length and whether it ends there | **Used** (fourth round). It places every ad by itself, from its first segment. |
+| 70, `STITCHED_REGIONS_OF_INTEREST` | By its name and the `region` of part 71 (x, y, width, height), areas of the picture | Not read. The web player ignores it too. |
 
 googlevideo checks the video id of parts 20 and 42 and warns when it is not the requested one, which supports that media of another video can come in the same stream. Desktop filter lists show the timeline from the other side: the player keeps `ssap` ranges in which `video.duration` is the ads plus the video ([AdGuard, `specific.txt`](https://github.com/AdguardTeam/AdguardFilters/blob/master/BaseFilter/sections/specific.txt), read on 2026-12-30).
 
@@ -72,7 +73,7 @@ The player's own clock for ads (`getCurrentTime(2)`, `getDuration(2)` while `get
 - **Declaring to the server that ads are limited by the client.** It means rewriting each streaming request.
 - **Replacing page functions to read the `ssap` ranges.** [ADR 0005](0005-fluxshield-document-start-injection-and-prune-rules.md) forbids it.
 - **Reading every stream from the start.** It would copy all media on every TV for ads that may never come. The announcement in the player response tells when it is worth it.
-- **Scanning samples for text.** Only structured top-level EMSG before the first movie fragment or media data box is eligible.
+- **Scanning samples for text.** Only the structured text before the first media is eligible: `emsg` boxes in MP4, tags in WebM.
 - **Reading the first 32 responses of each video at any size.** They would be copied on every TV, and the announcement does the same job at no cost.
 - **Placing breaks by `adPlacements`.** The filter removes that field from the player response, and it describes ads with their own source.
 - **Asking the server to skip segments** (`skip_sequence` of the request). It means rewriting each streaming request.
@@ -98,15 +99,36 @@ Each one has a reading in [FLUXSHIELD.md, "Cómo leerlo en la TV"](../FLUXSHIELD
 
 Read start and duration in milliseconds from fields 11 and 12 of UMP part 20. Match the first byte of each part 21 and the closing part 22 to the header id in field 1. The FluxShield segment reader keeps up to four prefixes of at most 4096 bytes per response. It stops collecting at the first complete eight-byte `moof` or `mdat` header and continues counting the remaining bytes for size validation. A matching end and any declared size must agree. Initialization and partial segments are excluded.
 
-A distinct stitched video id identifies a candidate segment. An explicit finished flag or a declared ad duration shorter than that segment vetoes it. Only touching or overlapping intervals for the same playback key, title and stitched id merge. The last 16 ranges share the existing 4096-byte output budget after the older records. The page checks title, stream, age and cue overlap before applying the existing player, timing and protection checks. The TV timeline relationship remains a device hypothesis. Disable via the existing stream rule if that relationship fails.
+The text before the media has one list per field, with an entry for each piece of the segment in playing order and a comma after every entry, also the last:
 
-See the [EMSG maintenance procedure](../FLUXSHIELD.md#mantenimiento-de-emsg) for diagnostics, regression tests and rollback.
+| Field | Each entry |
+|---|---|
+| `Stitched-Video-Id`, `Stitched-Video-Cpn` | The video of the piece and its playback. The requested video is one more entry |
+| `Stitched-Video-Duration-Us` | How long the piece lasts from here |
+| `Stitched-Video-Start-Time-Within-Ad-Us` | How much of that ad played before this segment |
+
+So one segment gives where its ad began, even when playback enters in the middle, and a segment shared by an ad and the video keeps the part of the video. The requested video is told by its id in the media header or by the `cpn` of the address. Lists of different lengths, without durations or without a way to tell the video leave the segment out. No piece counts past the end of its segment. Intervals of the same ad merge when they touch, within 50 ms for the rounding of two segments. `Is-Ad-Break-Finished` says how the break goes on and does not decide.
+
+The last 16 ranges share the existing 4096-byte output budget after the older records. The page checks title, stream, age and cue overlap before applying the existing player, timing and protection checks. Disable via the existing stream rule if the timeline of the TV turns out to be another.
+
+## What the official player reads
+
+The first rounds took the format from other clients. The web player of YouTube itself settles it: version `c271e571`, modified 2026-10-15, kept as a test recording in [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor/tree/def45736808393c2fd9bef01377c9fd6749ead47/extractor/src/test/resources/mocks/v1/org/schabi/newpipe/extractor/services/youtube/youtubejavascriptextractor) and read on 2026-12-30. Its names are shortened in every version, so search for the texts:
+
+- `Stitched-Video-Id`: each list is split by commas and its last entry dropped. The ranges are then laid out one after another from the start of the segment, less the time played before, and the requested playback only advances the clock.
+- `307544935` (the WebM `Tags` element): a WebM segment gives the same text in `Segment > Tags > Tag > SimpleTag > TagString`. [Mozilla's bug 1362440](https://bugzilla.mozilla.org/show_bug.cgi?id=1362440) shows such a tag in a VP9 live stream of YouTube.
+- `case 71`: a list of ads for each track (field 1, then 1) and the track (2; the picture is 2). In each ad, the stretch of the timeline (2) and of the ad (7) as start, length and timescale, the playback (5), its expected length in ms (8) and whether it ends here (9). The ad starts at the first start less the second. It lasts what has played, or the expected length if that is longer and it does not end here. The player skips the entry of the requested playback; without `cpn` in the address this cannot be told, and the part is not used.
+- Part 70 has no case. It is dropped.
+
+The TV client is another program of the same service. That it reads the same format is likely, not seen.
+
+See the [EMSG maintenance procedure](../FLUXSHIELD.md#mantenimiento-de-emsg-y-webm) for diagnostics, regression tests and rollback.
 
 ## Clock selection and confirmation
 
-[The Cuepoint schema](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/cuepoint.proto) distinguishes START, CONTINUE and STOP from forecasts. A running offset must be in the half-open interval from zero to the duration. For STOP, keep the shortest positive bound from elapsed time, timeline position and the previous end. This is a conservative local decision when clocks disagree. [The part enumeration](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/ump_part_id.proto) names 70 and 71 without enough timing information for another jump path. [Web observation 13](https://github.com/omniplay-player/omniplay/blob/df455aba35e30af7238de299f2d41d6ec475fb0f/docs/qa/Y-ADS-OBS13.md) distinguishes a banner from an in-stream ad. A banner alone cannot place a break on the TV timeline.
+[The Cuepoint schema](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/cuepoint.proto) distinguishes START, CONTINUE and STOP from forecasts. A running offset must be in the half-open interval from zero to the duration. For STOP, keep the shortest positive bound from elapsed time, timeline position and the previous end. This is a conservative local decision when clocks disagree. [The part enumeration](https://github.com/LuanRT/googlevideo/blob/407a418cf23d2a17fb82d32ca3b04a8bc0521bb0/protos/video_streaming/ump_part_id.proto) names 70 and 71; the contents of 71 come from the player itself, below. [Web observation 13](https://github.com/omniplay-player/omniplay/blob/df455aba35e30af7238de299f2d41d6ec475fb0f/docs/qa/Y-ADS-OBS13.md) distinguishes a banner from an in-stream ad. A banner alone cannot place a break on the TV timeline.
 
-Check each player report against the title and source before giving it precedence. A player returning the full duration for its ad clock must leave stream matching available. Commit the id and advance the order only after landing. An ignored seek still spends an attempt and requires a fresh second of confirmation.
+Check each player report against the title and source before giving it precedence. A player returning the full duration for its ad clock must leave stream matching available. Commit the id and advance the order only after landing. An ignored seek still spends an attempt and requires a fresh second of confirmation. A jump that reaches further than any before gives the attempts back.
 
 ## What to investigate next
 
@@ -114,7 +136,7 @@ In this order, and only with a TV reading in hand:
 
 1. Whether embedded ads reach the TV client and which case of the table they are. The `ads.inside` line answers it.
 2. If a break is marked but not passed over, how its start relates to the timeline.
-3. If the stream describes nothing, the types of its parts, starting with 70 and 71. Types and sizes are enough; no content or address.
+3. If the stream describes nothing, the types of its parts, starting with 71, and whether the address carries `cpn`. Types and sizes are enough; no content or address.
 4. Whether refusing `player/ad_break` already keeps stitched ads out: with the rule on, `break:` in `ads.inside` would never come with an ad on screen.
 5. The server's reaction to the jump, by comparing breaks per hour with and without it.
 
@@ -122,7 +144,7 @@ In this order, and only with a TV reading in hand:
 
 | Piece | What it does here | Reaches the TV by |
 |---|---|---|
-| `stream_videos.rs` and four functions of `content_filter.h` | Reads parts 20–22, 42 and 69 with `stream_videos/fluxshield_segments.rs` | APK |
+| `stream_videos.rs` and four functions of `content_filter.h` | Reads parts 20–22, 42, 69 and 71 with `stream_videos/fluxshield_segments.rs` | APK |
 | Patch 0001: `CreateStreamReader`, `ReadStream`, `streamVideos` in the counters | Hands the bytes to the reader without changing them | APK |
 | Patch 0004: `ads.read-stream` among the accepted options | Lets the page ask for the reading | APK |
 | Rule `!vf-stream-videos read if ads.read-stream` | Turns the reading on; removing it turns everything off without a new APK | Signed channel |

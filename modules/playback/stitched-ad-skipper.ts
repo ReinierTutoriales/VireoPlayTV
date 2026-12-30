@@ -80,6 +80,8 @@ export interface JoinedBreak {
   readonly start: number | null;
   /** The moment on screen, on the same timeline. */
   readonly time: number;
+  /** The last ad passed in this break was where the server marked it. */
+  readonly marked?: boolean;
 }
 
 /** What a stream declares about the ad on screen, in seconds. */
@@ -117,7 +119,7 @@ export function readAdClock(state: unknown, current: unknown, duration: unknown)
 export const MAX_AD_SEC = 180;
 /** How much shorter than the video a source must be to be an ad; lengths are rounded to seconds. */
 const AD_LENGTH_MARGIN_SEC = 5;
-/** Jumps in one break. A player that refuses them keeps its ad instead of a loop. */
+/** Jumps in one break that take it no further. A player that refuses them keeps its ad instead of a loop. */
 const MAX_AD_JUMPS = 6;
 /** Playback that must confirm where a joined ad starts, and how far its two readings may differ. */
 const STITCHED_CONFIRM_SEC = 1;
@@ -156,6 +158,8 @@ export class StitchedAdSkipper {
   private countedRoot: Element | null = null;
   private countedVideo: HTMLVideoElement | null = null;
   private jumps = 0;
+  /** The furthest place a jump of this break reached. */
+  private furthest = 0;
   private stitched: { id: string | undefined; start: number; length: number; seenAt: number } | null = null;
   // A visible break can span bindings, but its timeline belongs to one session.
   private adOnScreen = false;
@@ -259,6 +263,7 @@ export class StitchedAdSkipper {
     this.consumed.clear();
     this.adDuration = null;
     this.jumps = 0;
+    this.furthest = 0;
     this.stitched = null;
     this.joined = false;
     this.joinedFrom = null;
@@ -394,6 +399,11 @@ export class StitchedAdSkipper {
         this.passed += 1;
         this.landing = Math.min(time, pending.end);
         if (pending.ad) this.acceptJoined(pending.ad, pending.end, pending.from);
+        // A long break told piece by piece needs many jumps; only those that gain nothing are limited.
+        if (pending.end > this.furthest) {
+          this.furthest = pending.end;
+          this.jumps = 1;
+        }
       } else {
         this.missed += 1;
       }
@@ -459,7 +469,7 @@ export class StitchedAdSkipper {
     const extra = video.duration - contentLength;
     if (!from || !(contentLength > 0) || !(extra >= MIN_JOINED_SEC)) return undefined;
     const time = video.currentTime;
-    const ad = this.deps.streamedAd?.(video, { extra, passed: this.joinedPassed, atStart: from.atStart, start: from.start, time });
+    const ad = this.deps.streamedAd?.(video, { extra, passed: this.joinedPassed, atStart: from.atStart, start: from.start, time, marked: this.markedPassed });
     if (!ad || (ad.id !== undefined && this.consumed.has(ad.id))) return undefined;
     const { length } = ad;
     const marked = ad.start !== undefined;
@@ -493,7 +503,9 @@ export class StitchedAdSkipper {
       return;
     }
     const end = Math.min(currentTime + ad.length - ad.position, duration);
-    if (currentTime - known.seenAt < STITCHED_CONFIRM_SEC || end - currentTime < 1) return;
+    // The server's own mark, in a break where one was already confirmed, needs no second of its own.
+    const confirm = ad.marked && this.joinedPassed > 0 ? 0 : STITCHED_CONFIRM_SEC;
+    if (currentTime - known.seenAt < confirm || end - currentTime < 1) return;
     this.stitched = null;
     this.jump(video, end, ad);
   }

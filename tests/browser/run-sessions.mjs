@@ -62,6 +62,14 @@ function breakMark({ at, seconds }) {
   return field(1, Buffer.concat([field(1, cue), field(4, range)]));
 }
 
+/** Where the server places one ad (part 71), told from its first five seconds. */
+function adPlace({ playback, at, seconds }) {
+  const field = (number, payload) => Buffer.concat([Buffer.from([number * 8 + 2, ...varint(payload.length)]), payload]);
+  const range = (start, length) => Buffer.from([8, ...varint(start * 1000), 16, ...varint(length * 1000), 24, ...varint(1000)]);
+  const ad = Buffer.concat([field(2, range(at, 5)), field(5, Buffer.from(playback)), field(7, range(0, 5)), Buffer.from([64, ...varint(seconds * 1000)])]);
+  return Buffer.concat([field(1, field(1, ad)), Buffer.from([16, 2])]);
+}
+
 /**
  * A response as the server sends it: each video described (part 42), then its media (20, 21, 22).
  * A marked break comes as its cue point alone, because its ads are segments of the video.
@@ -79,18 +87,43 @@ function streamBytes(entries) {
     part(21, Buffer.alloc(300_000, part(42, Buffer.from([10, 1, 65, 24, 1])))),
     part(22, Buffer.from([0])),
   ];
-  const segment = ({ title, ad, at, seconds }) => {
-    const body = Buffer.concat([Buffer.alloc(4), Buffer.from('urn:test\0\0'), Buffer.from([0, 0, 3, 232]), Buffer.alloc(12),
-      Buffer.from(`Stitched-Video-Id: ${ad}\r\n\r\n`)]);
+  const element = (id, payload) => {
+    const size = Buffer.alloc(2);
+    size.writeUInt16BE(0x4000 + payload.length);
+    return Buffer.concat([Buffer.from(id), size, payload]);
+  };
+  // What a segment says of itself, before its media: in MP4 an event, in WebM a tag.
+  const segmentBytes = (text, webm) => {
+    const scheme = 'http://youtube.com/streaming/metadata/segment/102015';
+    if (webm) {
+      const tag = Buffer.concat([element([0x45, 0xa3], Buffer.from(scheme)), element([0x44, 0x87], Buffer.from(text))]);
+      return Buffer.concat([element([0x1a, 0x45, 0xdf, 0xa3], Buffer.from([0x42, 0x86, 0x81, 1])),
+        Buffer.from([0x18, 0x53, 0x80, 0x67, 1, 255, 255, 255, 255, 255, 255, 255]),
+        element([0x12, 0x54, 0xc3, 0x67], element([0x73, 0x73], element([0x67, 0xc8], tag))),
+        element([0x1f, 0x43, 0xb6, 0x75], Buffer.alloc(9000, 0x44))]);
+    }
+    const body = Buffer.concat([Buffer.alloc(4), Buffer.from(`${scheme}\0\0`), Buffer.from([0, 0, 3, 232]), Buffer.alloc(12), Buffer.from(text)]);
     const size = Buffer.alloc(4);
     size.writeUInt32BE(body.length + 8);
-    const data = Buffer.concat([size, Buffer.from('emsg'), body, Buffer.from([0, 0, 0, 8]), Buffer.from('moof')]);
+    return Buffer.concat([size, Buffer.from('emsg'), body, Buffer.from([0, 0, 0, 8]), Buffer.from('moof')]);
+  };
+  // `pieces` are the videos a segment holds in order, as [id, seconds, seconds of it before].
+  const segment = ({ title, pieces, at, seconds, webm }) => {
+    const list = (name, values) => `${name}: ${values.map((value) => `${value},`).join('')}\r\n`;
+    const data = segmentBytes([list('Stitched-Video-Id', pieces.map(([id]) => id)),
+      list('Stitched-Video-Duration-Us', pieces.map(([, length]) => length * 1e6)),
+      list('Stitched-Video-Start-Time-Within-Ad-Us', pieces.map(([, , before]) => before * 1e6)), '\r\n'].join(''), webm);
     return [
       part(20, Buffer.from([8, 3, 18, title.length, ...Buffer.from(title), 88, ...varint(at * 1000), 96, ...varint(seconds * 1000), 112, ...varint(data.length)])),
       part(21, Buffer.from([3, ...data])), part(22, Buffer.from([3])),
     ];
   };
-  return Buffer.concat(entries.flatMap((entry) => (Array.isArray(entry) ? describe(entry) : entry.ad ? segment(entry) : [part(69, breakMark(entry))])));
+  const entryParts = (entry) => {
+    if (Array.isArray(entry)) return describe(entry);
+    if (entry.pieces) return segment(entry);
+    return [entry.playback ? part(71, adPlace(entry)) : part(69, breakMark(entry))];
+  };
+  return Buffer.concat(entries.flatMap(entryParts));
 }
 
 function streamVideos(entries, simulated) {

@@ -709,7 +709,7 @@ function startTvRuntime(
         named: ((id) => id === null ? 'none' : id === currentTitle ? 'video' : 'other')(readPlayerVideoId(video)),
         streamed: [
           ...streamedMedia().videos.map(({ id, length }) => `${id === currentTitle ? 'video' : 'other'}:${tenths(length)}`),
-          ...streamedMedia().breaks.map(({ start, length, emsg }) => `${emsg ? 'emsg' : 'break'}:${tenths(start)}+${tenths(length)}`),
+          ...streamedMedia().breaks.map(({ start, length, exact }) => `${exact ? 'ad' : 'break'}:${tenths(start)}+${tenths(length)}`),
         ].join(' '),
         announced: joinedAds.announced && joinedAds.title === currentTitle,
       });

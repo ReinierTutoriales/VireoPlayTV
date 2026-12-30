@@ -27,7 +27,8 @@ export interface StreamedVideo {
 
 /** An ad break the server marked on the timeline, with all its ads. In seconds. */
 export interface MarkedBreak {
-  readonly emsg?: boolean;
+  /** Told on the clock of the media, by its segments or ad by ad; not only by a break mark. */
+  readonly exact?: boolean;
   readonly start: number;
   readonly length: number;
 }
@@ -79,19 +80,19 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
   }
   const list = isRecord(counters) ? counters['streamVideos'] : undefined;
   if (typeof list !== 'string') return { videos, breaks };
-  const entries = [...list.matchAll(/(?:^|,)(?:\+(\d{1,8})|([\w-]{1,64})):(\d{1,8}):(\d{1,15}):([\da-f]{1,8})(?=,|$)/g)]
-    .map(([, mark, id, ms, age, stream]) => ({ mark, id, length: Number(ms) / 1000, age: Number(age), stream }));
+  const entries = [...list.matchAll(/(?:^|,)(?:([+=])(\d{1,8})|([\w-]{1,64})):(\d{1,8}):(\d{1,15}):([\da-f]{1,8})(?=,|$)/g)]
+    .map(([, kind, mark, id, ms, age, stream]) => ({ kind, mark, id, length: Number(ms) / 1000, age: Number(age), stream }));
   let own: typeof entries[number] | undefined;
   for (const entry of entries) {
     if (entry.id === title.id && entry.age <= title.openMs + STREAM_LEAD_MS && (!own || entry.age < own.age)) own = entry;
   }
   if (!own) return { videos, breaks };
-  for (const { mark, id, length, age, stream } of entries) {
+  for (const { kind, mark, id, length, age, stream } of entries) {
     // A length of 0 is a video of which only media was seen.
     if (stream !== own.stream || length === 0) continue;
     // Without a stream key even a fresh mark might belong to the preload.
     if (stream === '0' && (id === undefined || age > title.openMs || (id !== title.id && title.recent.includes(id)))) continue;
-    if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length });
+    if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length, ...(kind === '=' ? { exact: true } : {}) });
     else if (id !== undefined) videos.push({ id, length });
   }
   // A segment range is bound to both the header's title and the playback key.
@@ -101,8 +102,8 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
       if (id !== title.id || stream !== own.stream || Number(age) > title.openMs + STREAM_LEAD_MS) continue;
       const start = Number(ms) / 1000;
       const length = Number(duration) / 1000;
-      if (length > 0 && !breaks.some((cue) => !cue.emsg && start < cue.start + cue.length && cue.start < start + length)) {
-        breaks.push({ start, length, emsg: true });
+      if (length > 0 && !breaks.some((cue) => !cue.exact && start < cue.start + cue.length && cue.start < start + length)) {
+        breaks.push({ start, length, exact: true });
       }
     }
   }
@@ -114,7 +115,9 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
  *
  * - The server marked a break around this moment: all its ads, from where it starts. It holds too for
  *   a break entered by a seek and for one of several. A mark away from where the break was seen to
- *   begin is on another timeline, and is not used. Of two around this moment, the one that ends first
+ *   begin is on another timeline, and is not used, unless a mark of this break was already right or
+ *   it was told on the clock of the media itself: part of the break can have played, and
+ *   an ad is told only as far as it arrived. Of two around this moment, the one that ends first
  *   counts.
  * - The player names the video on screen, and it is not the requested one: that is the ad.
  * - It does not, but the other videos of the stream add up to exactly what the timeline has beyond
@@ -125,14 +128,13 @@ export function findStreamedAd(
   { videos, breaks, anonymous }: StreamedMedia,
   title: string,
   playing: string | null,
-  { extra, passed, atStart, start: seen, time }: JoinedBreak,
+  { extra, passed, atStart, start: seen, time, marked: onTimeline }: JoinedBreak,
 ): StreamedAd | undefined {
   let marked: MarkedBreak | undefined;
   for (const mark of breaks) {
-    const { start, length, emsg } = mark;
+    const { start, length, exact } = mark;
     if (time >= start && time < start + length && length <= Math.min(MAX_AD_SEC, extra + TOTAL_MARGIN_SEC) &&
-        // Segments cover an ad only as far as they arrived, so after a jump the same ad can go on.
-        (seen === null || Math.abs(start - seen) <= MARK_MARGIN_SEC || (emsg && passed > 0 && start < seen)) &&
+        (exact || onTimeline || seen === null || Math.abs(start - seen) <= MARK_MARGIN_SEC) &&
         (!marked || start + length < marked.start + marked.length)) marked = mark;
   }
   if (marked) return marked;

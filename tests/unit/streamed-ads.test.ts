@@ -32,7 +32,7 @@ describe('the videos a stream declares', () => {
 
   it('binds EMSG to this title and stream without extending a shorter cue', () => {
     const list = 'requested00:0:20:a,!requested00:100000:15000:0:a';
-    expect(read(list).breaks).toEqual([{ start: 100, length: 15, emsg: true }]);
+    expect(read(list).breaks).toEqual([{ start: 100, length: 15, exact: true }]);
     expect(read(list + ',+100000:5000:0:a').breaks).toEqual([{ start: 100, length: 5 }]);
     for (const other of [list.replace('!requested00', '!another'), list + 'b', list.replace(':15000:0:', ':15000:9000:'), list.replaceAll(':a', ':0')]) {
       expect(read(other).breaks).toEqual([]);
@@ -110,10 +110,14 @@ describe('the videos a stream declares', () => {
     });
 
     it('goes on with an ad whose segments kept arriving after the first jump', () => {
-      const grown = [{ start: 100, length: 25, emsg: true }];
+      const grown = [{ start: 100, length: 25, exact: true }];
       expect(at(111, 110, 1, 45, grown)).toEqual(grown[0]);
-      // Of a break mark it says nothing new, and before any jump the start still has to match.
-      expect([at(111, 110, 1), at(111, 110, 0, 45, grown)]).toEqual([undefined, undefined]);
+      // Its clock is that of the media, so it holds too when the first ad was not told.
+      expect(at(111, 106, 0, 45, grown)).toEqual(grown[0]);
+      // A break mark away from where the ads began needs one of them to have been right before.
+      expect(at(111, 106)).toBeUndefined();
+      expect(findStreamedAd({ videos: [], breaks: [{ start: 100, length: 25 }] }, video.id, null,
+        { extra: 45, passed: 1, atStart: false, start: 106, time: 111, marked: true })).toEqual({ start: 100, length: 25 });
     });
 
     it('takes the one that ends first when two are around this moment', () => {

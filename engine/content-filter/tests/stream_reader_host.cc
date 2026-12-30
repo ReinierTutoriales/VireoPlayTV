@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
   }
   auto* filter = vireoplay_content_filter_create(
       reinterpret_cast<const uint8_t*>(rules.data()), rules.size(), digest.data());
-  constexpr char url[] = "https://rr1.googlevideo.com/videoplayback?id=o-1&sabr=1&rn=9";
+  constexpr char url[] = "https://rr1.googlevideo.com/videoplayback?id=o-1&sabr=1&cpn=own&rn=9";
   // Not asked for: the loader would leave this response alone.
   if (!filter || vireoplay_stream_reader_create(filter, url, "feed.shorts", false)) return 1;
   auto* reader = vireoplay_stream_reader_create(filter, url, "ads.read-stream", false);

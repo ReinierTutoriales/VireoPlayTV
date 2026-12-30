@@ -64,6 +64,8 @@ struct Location {};
 #define MOJO_HANDLE_SIGNAL_PEER_CLOSED 2
 #define MOJO_WATCH_CONDITION_SATISFIED 1
 #define MOJO_READ_DATA_FLAG_NONE 0
+#define MOJO_WRITE_DATA_FLAG_NONE 0
+#define MOJO_HANDLE_SIGNAL_WRITABLE 4
 using MojoResult = int;
 
 #include <strings.h>
@@ -72,6 +74,9 @@ inline bool EqualsCaseInsensitiveASCII(const std::string& a, const char* b) {
   return strcasecmp(a.c_str(), b) == 0;
 }
 template <typename T, size_t N = std::dynamic_extent> using span = std::span<T, N>;
+inline span<const uint8_t> as_byte_span(const std::string& s) {
+  return {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+}
 template <typename T> struct NoDestructor {
   T* value = new T();
   T& operator*() { return *value; }
@@ -316,13 +321,20 @@ template <typename T> struct ReceiverSet {
   template <typename F> void set_disconnect_handler(F f) { gone = f; }
   bool empty() const { return open == 0; }
 };
-// A body pipe: the bytes written and not read yet. Reads come in pieces of `kPieceBytes`.
+// A body pipe: the bytes written and not read yet. Reads come in pieces of `kPieceBytes`, and a pipe
+// made by the loader holds what it was made for.
 constexpr size_t kPieceBytes = 100000;
 struct Body {
   std::string bytes;
-  bool closed = false;
+  size_t capacity = SIZE_MAX;
+  bool closed = false, abandoned = false;
   std::function<void()> armed;
+  std::function<void(int)> writable;
   void Changed() { if (auto run = std::exchange(armed, nullptr)) queue.push_back(run); }
+  void Drained() {
+    if (!writable || (!abandoned && bytes.size() >= capacity)) return;
+    queue.push_back([run = std::exchange(writable, nullptr), result = abandoned ? 3 : 0] { run(result); });
+  }
 };
 struct Consumer {
   std::shared_ptr<Body> body;
@@ -334,47 +346,58 @@ struct Consumer {
     data = {reinterpret_cast<const uint8_t*>(body->bytes.data()), std::min(kPieceBytes, body->bytes.size())};
     return MOJO_RESULT_OK;
   }
-  void EndReadData(size_t size) { body->bytes.erase(0, size); }
+  void EndReadData(size_t size) { body->bytes.erase(0, size); body->Drained(); }
+  // The page takes what the pipe holds.
+  std::string Take() { std::string out = std::exchange(body->bytes, {}); body->Drained(); return out; }
+  void Abandon() { body->abandoned = true; body->Drained(); }
   Consumer* operator->() { return this; }
 };
 using ScopedDataPipeConsumerHandle = Consumer;
-using ScopedDataPipeProducerHandle = std::shared_ptr<Body>;
-inline int CreateDataPipe(uint32_t, ScopedDataPipeProducerHandle& producer, Consumer& consumer) {
-  producer = consumer.body = std::make_shared<Body>();
-  return MOJO_RESULT_OK;
-}
-struct StringDataSource {
-  enum class AsyncWritingMode { STRING_STAYS_VALID_UNTIL_COMPLETION };
-  base::span<const char> data;
-  StringDataSource(base::span<const char> d, AsyncWritingMode) : data(d) {}
-};
-struct DataPipeProducer {
-  ScopedDataPipeProducerHandle body;
-  explicit DataPipeProducer(ScopedDataPipeProducerHandle b) : body(std::move(b)) {}
-  ~DataPipeProducer() { body->closed = true; body->Changed(); }
-  template <typename F> void Write(std::unique_ptr<StringDataSource> source, F done) {
-    queue.push_back([body = body, source = std::move(source), done = std::move(done)]() mutable {
-      body->bytes.append(source->data.data(), source->data.size());
-      body->Changed();
-      done(MOJO_RESULT_OK);
-    });
+struct WriteEnd { Body* body; };
+struct ScopedDataPipeProducerHandle {
+  std::shared_ptr<Body> body;
+  ScopedDataPipeProducerHandle() = default;
+  ScopedDataPipeProducerHandle(ScopedDataPipeProducerHandle&&) = default;
+  ~ScopedDataPipeProducerHandle() { reset(); }
+  WriteEnd get() const { return {body.get()}; }
+  void reset() { if (body) { body->closed = true; body->Changed(); } body.reset(); }
+  ScopedDataPipeProducerHandle* operator->() { return this; }
+  int WriteData(base::span<const uint8_t> data, int, size_t& written) {
+    if (body->abandoned) return MOJO_RESULT_FAILED_PRECONDITION;
+    written = std::min(data.size(), body->capacity - body->bytes.size());
+    if (written == 0) return MOJO_RESULT_SHOULD_WAIT;
+    body->bytes.append(reinterpret_cast<const char*>(data.data()), written);
+    body->Changed();
+    return MOJO_RESULT_OK;
   }
 };
+inline int CreateDataPipe(uint32_t capacity, ScopedDataPipeProducerHandle& producer, Consumer& consumer) {
+  producer.body = consumer.body = std::make_shared<Body>();
+  producer.body->capacity = capacity;
+  return MOJO_RESULT_OK;
+}
 struct SimpleWatcher {
   enum class ArmingPolicy { MANUAL };
   Body* body = nullptr;
-  std::function<void()> notify;
+  bool writes = false;
+  std::function<void(int)> notify;
   SimpleWatcher(Location, ArmingPolicy) {}
   template <typename F> int Watch(Body* b, int, int, F f) {
     body = b;
-    notify = [f]() mutable { f(MOJO_RESULT_OK, HandleSignalsState()); };
+    notify = [f](int result) mutable { f(result, HandleSignalsState()); };
     return MOJO_RESULT_OK;
   }
+  template <typename F> int Watch(WriteEnd e, int a, int b, F f) { writes = true; return Watch(e.body, a, b, f); }
   void ArmOrNotify() {
-    body->armed = notify;
+    if (writes) {
+      body->writable = notify;
+      body->Drained();
+      return;
+    }
+    body->armed = [run = notify] { run(MOJO_RESULT_OK); };
     if (!body->bytes.empty() || body->closed) body->Changed();
   }
-  void Cancel() { if (body) body->armed = nullptr; body = nullptr; }
+  void Cancel() { if (body) { if (writes) body->writable = nullptr; else body->armed = nullptr; } body = nullptr; }
 };
 }  // namespace mojo
 
@@ -624,6 +647,15 @@ struct Page : mojom::URLLoaderClient {
   void OnUploadProgress(int64_t, int64_t, OnUploadProgressCallback) override {}
   void OnTransferSizeUpdated(int32_t) override {}
   void OnComplete(const URLLoaderCompletionStatus& s) override { ++completions; error = s.error_code; }
+  // Reads the body as the loader delivers it, never more than its pipe holds.
+  std::string Read() {
+    std::string all;
+    for (std::string piece = body.Take(); !piece.empty(); piece = body.Take()) {
+      all += piece;
+      Flush();
+    }
+    return all;
+  }
   void Leave() { loader.reset(); receiver.reset(); Flush(); }
 };
 struct Test {
@@ -810,11 +842,16 @@ int main() {
             Test t(kFirst + "&sabr=1&rn=1");
             const mojo::Consumer sent = t.network.sent[0].Stream(bytes, sized);
             t.network.sent[0].Done();
+            // A page that does not read holds the rest back in the pipe of the network.
+            const bool own = t.page.body.body != sent.body;
+            CHECK(!own || t.page.body.body->bytes.size() == std::min(size, size_t{256 * 1024}));
+            CHECK(!own || size <= 256 * 1024 || (t.page.completions == 0 && !sent.body->bytes.empty()));
+            const std::string got = t.page.Read();
             const bool held = caps && size > 0 && (!sized || size <= 4096);
             // Not asked for: the page keeps the pipe of the network.
             CHECK((t.page.body.body == sent.body) == (!held && !reads && !(caps && !sized)));
             CHECK(t.page.heads == 1 && t.page.completions == 1 && t.page.error == net::OK);
-            CHECK(t.page.body.body->bytes == bytes && t.page.body.body->closed);
+            CHECK(got == bytes && t.page.body.body->closed);
             CHECK(!sized || t.page.length == static_cast<int64_t>(size));
             CHECK(stream_read == (held || reads ? bytes : "") && stream_readers == 0);
             // Only a body held for a change can turn out too large for it.
@@ -824,10 +861,21 @@ int main() {
       }
     }
     // The page leaves in the middle.
+    service->reads = true;
     Test left(kFirst + "&sabr=1&rn=9");
     left.network.sent[0].Stream(std::string(300000, 'x'), true);
     left.page.Leave();
     CHECK(stream_readers == 0);
+    // It closes the body with bytes still to come: the request ends, and only once.
+    for (const bool caps : {true, false}) {
+      service->caps = caps;
+      Test closed(kFirst + "&sabr=1&rn=9");
+      closed.network.sent[0].Stream(std::string(300000, 'x'), false);
+      closed.page.body.Abandon();
+      Flush();
+      closed.network.sent[0].Done();
+      CHECK(closed.page.completions == 1 && closed.page.error == net::ERR_FAILED && stream_readers == 0);
+    }
     service->caps = service->reads = false;
   }
   {  // A body that cannot be read twice, a live stream and FluxShield off are left alone.

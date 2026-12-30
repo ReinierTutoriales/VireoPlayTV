@@ -8,7 +8,8 @@
 //!
 //! An ad stitched into the video's own segments has no description of its own. There the server marks
 //! the break with a cue point (type 69): where it starts on the timeline and how long all its ads
-//! last.
+//! last. It can also place each ad (type 71), and every segment starts with the ads it holds
+//! (`fluxshield_segments`).
 //!
 //! Responses of several videos can overlap, and a cue point does not name its video. The address of a
 //! stream does tell one playback from another (`id`), and each media header names its video, so
@@ -16,7 +17,7 @@
 //! of the video on screen.
 //!
 //! The reader walks the part headers as the bytes go by. Media is skipped by its declared length and
-//! only a bounded prefix of timed segments is inspected for EMSG. Bytes are never rewritten. Any part it cannot read is left out; a broken
+//! only the bounded start of timed segments is inspected. Bytes are never rewritten. Any part it cannot read is left out; a broken
 //! sequence ends the reading of that response.
 //!
 //! Enabled by one line, `!vf-stream-videos read if <option>`, which older engines read as a comment.
@@ -38,6 +39,10 @@ const VIDEO_PART: u64 = 42;
 const MEDIA_PART: u64 = 20;
 /// Part that marks ad breaks on the timeline (`CUEPOINT_LIST`).
 const BREAKS_PART: u64 = 69;
+/// Part with the place of each stitched ad (`STITCHED_SEGMENTS_METADATA_LIST`).
+const ADS_PART: u64 = 71;
+/// It carries data for the player's own reports with each ad.
+const MAX_ADS_BYTES: usize = 64 * 1024;
 /// Largest description read; real ones are a few hundred bytes.
 const MAX_PART_BYTES: usize = 4096;
 /// A part header: a type and a length of up to five bytes each.
@@ -81,6 +86,8 @@ struct Video {
 #[derive(Debug, PartialEq)]
 struct Break {
     id: Vec<u8>,
+    /// One ad the server placed, not a break mark.
+    placed: bool,
     start_ms: u64,
     length_ms: u64,
 }
@@ -125,7 +132,7 @@ impl VideoLog {
     /// mark counts, because a new playback can reuse the name; one close to it only trims the end.
     fn add_break(&self, mut found: Break, stream: u32) {
         let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
-        if let Some(at) = position(breaks, &found.id, stream) {
+        if let Some(at) = position(breaks, &found.id, false, stream) {
             let known = breaks.remove(at).map(|(known, ..)| known);
             if let Some(known) = known.filter(|k| k.start_ms.abs_diff(found.start_ms) <= 1000) {
                 let end = |b: &Break| b.start_ms + b.length_ms;
@@ -139,10 +146,20 @@ impl VideoLog {
         breaks.push_back((found, stream, Instant::now()));
     }
 
+    fn replace_break(&self, found: Break, stream: u32) {
+        let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
+        if let Some(at) = position(breaks, &found.id, true, stream) {
+            breaks.remove(at);
+        } else if breaks.len() == MAX_BREAKS {
+            breaks.pop_front();
+        }
+        breaks.push_back((found, stream, Instant::now()));
+    }
+
     /// A stop can only shorten the break. Prefer the earlier positive end when clocks disagree.
     fn stop_break(&self, stop: &Stop, stream: u32) {
         let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
-        if let Some(at) = position(breaks, &stop.id, stream) {
+        if let Some(at) = position(breaks, &stop.id, false, stream) {
             let known = &mut breaks[at].0;
             let ran_ms = stop
                 .ran_ms
@@ -154,7 +171,8 @@ impl VideoLog {
         }
     }
 
-    /// `id:length:age:stream` of each video and `+start:length:age:stream` of each break,
+    /// `id:length:age:stream` of each video, `+start:length:age:stream` of each marked break and
+    /// `=start:length:age:stream` of each ad the server placed,
     /// separated by commas. Times are milliseconds; a length of 0 is not known yet. The stream is
     /// a key in hexadecimal, 0 when its address does not tell it.
     pub(crate) fn describe(&self) -> String {
@@ -169,8 +187,10 @@ impl VideoLog {
             let age = at.elapsed().as_millis();
             let _ = write!(
                 text,
-                "+{}:{}:{age}:{stream:x},",
-                found.start_ms, found.length_ms
+                "{}{}:{}:{age}:{stream:x},",
+                if found.placed { '=' } else { '+' },
+                found.start_ms,
+                found.length_ms
             );
         }
         seen.ad_intervals.describe(&mut text);
@@ -179,17 +199,26 @@ impl VideoLog {
     }
 }
 
-fn position(breaks: &VecDeque<(Break, u32, Instant)>, id: &[u8], stream: u32) -> Option<usize> {
+fn position(
+    breaks: &VecDeque<(Break, u32, Instant)>,
+    id: &[u8],
+    placed: bool,
+    stream: u32,
+) -> Option<usize> {
     breaks
         .iter()
-        .position(|(known, of, _)| *of == stream && known.id == id)
+        .position(|(known, of, _)| *of == stream && known.placed == placed && known.id == id)
+}
+
+fn query_value<'a>(url: &'a str, name: &str) -> Option<&'a str> {
+    let query = url.split_once('?')?.1;
+    let value = query.split('&').find_map(|pair| pair.strip_prefix(name));
+    value.filter(|value| !value.is_empty())
 }
 
 /// A short key of the playback that `url` belongs to (FNV-1a of its `id`), or 0 without one.
 fn stream_key(url: &str) -> u32 {
-    let query = url.split_once('?').map_or("", |(_, query)| query);
-    let id = query.split('&').find_map(|pair| pair.strip_prefix("id="));
-    id.filter(|id| !id.is_empty()).map_or(0, |id| {
+    query_value(url, "id=").map_or(0, |id| {
         id.bytes()
             .fold(0x811c_9dc5_u32, |hash, byte| {
                 (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
@@ -216,6 +245,8 @@ enum State {
 pub struct StreamReader {
     log: VideoLog,
     stream: u32,
+    /// The playback the address names (`cpn`), to tell the video from its ads; empty without it.
+    playback: String,
     /// The video its last media header named, so each is noted once.
     media: String,
     segments: fluxshield_segments::SegmentReader,
@@ -236,6 +267,7 @@ impl StreamReader {
         (is_stream_url(url) && (held || Options::parse(options).has(option))).then(|| Self {
             log: log.clone(),
             stream: stream_key(url),
+            playback: query_value(url, "cpn=").unwrap_or_default().to_owned(),
             media: String::new(),
             segments: fluxshield_segments::SegmentReader::default(),
             state: State::Header,
@@ -288,8 +320,10 @@ impl StreamReader {
     fn read_part(&mut self, part: u64) {
         match part {
             BREAKS_PART => read_breaks(&self.held, &self.log, self.stream),
+            ADS_PART => read_ads(&self.held, &self.log, self.stream, &self.playback),
             22 => {
-                self.segments.finish(self.held[0], self.stream, &self.log);
+                self.segments
+                    .finish(self.held[0], self.stream, &self.playback, &self.log);
             }
             MEDIA_PART => {
                 if let Some(id) = self
@@ -341,8 +375,9 @@ impl StreamReader {
             Ok(_) if part == 21 && self.segments.active() => State::Media(None, size),
             Ok(0) => State::Header,
             Ok(size)
-                if matches!(part, MEDIA_PART | VIDEO_PART | BREAKS_PART)
-                    && size <= MAX_PART_BYTES =>
+                if (matches!(part, MEDIA_PART | VIDEO_PART | BREAKS_PART)
+                    && size <= MAX_PART_BYTES)
+                    || (part == ADS_PART && size <= MAX_ADS_BYTES) =>
             {
                 State::Read(part, size)
             }
@@ -438,6 +473,68 @@ fn read_breaks(list: &[u8], log: &VideoLog, stream: u32) {
     }
 }
 
+/// Notes where each stitched ad is. The player keeps the last word of the server on each ad, so a
+/// later one replaces it. Only the picture's list places them, and only when the address tells which
+/// playback is the video.
+fn read_ads(message: &[u8], log: &VideoLog, stream: u32, playback: &str) {
+    if playback.is_empty() {
+        return;
+    }
+    let (mut track, mut found) = (0, Vec::new());
+    let read = for_each_field(message, |field, value| {
+        match (field, value) {
+            (1, Value::Bytes(list)) => {
+                for_each_field(list, |field, value| {
+                    if let (1, Value::Bytes(ad)) = (field, value) {
+                        found.extend(parse_ad(ad, playback));
+                    }
+                    Some(())
+                })?;
+            }
+            (2, Value::Number(value)) => track = value,
+            _ => {}
+        }
+        Some(())
+    });
+    if read.is_some() && track == 2 {
+        for ad in found {
+            log.replace_break(ad, stream);
+        }
+    }
+}
+
+/// One entry: a stretch of the timeline (2) and the stretch of the ad that plays there (7), the
+/// playback of the ad (5), how long the ad is expected to last (8) and whether it ends here (9).
+fn parse_ad(message: &[u8], playback: &str) -> Option<Break> {
+    let (mut here, mut inside, mut id) = (None, None, None);
+    let (mut expected_ms, mut ends) = (None, false);
+    for_each_field(message, |field, value| {
+        match (field, value) {
+            (2, Value::Bytes(value)) => here = fluxshield_segments::TimeRange::read(value),
+            (5, Value::Bytes(value)) => id = Some(read_id(value)?),
+            (7, Value::Bytes(value)) => inside = fluxshield_segments::TimeRange::read(value),
+            (8, Value::Number(value)) => expected_ms = Some(value),
+            (9, Value::Number(value)) => ends = value != 0,
+            _ => {}
+        }
+        Some(())
+    })?;
+    let (inside, id, expected_ms) = (inside?, id?, expected_ms?);
+    let start_ms = here?.start_ms.checked_sub(inside.start_ms)?;
+    let so_far = inside.start_ms.checked_add(inside.length_ms)?;
+    let length_ms = if ends {
+        so_far
+    } else {
+        so_far.max(expected_ms)
+    };
+    (id != playback && start_ms <= MAX_MS && (1..=MAX_MS).contains(&length_ms)).then(|| Break {
+        id: id.into_bytes(),
+        placed: true,
+        start_ms,
+        length_ms,
+    })
+}
+
 enum Mark {
     Runs(Break),
     Stops(Stop),
@@ -504,6 +601,7 @@ fn parse_mark(info: &[u8]) -> Option<Mark> {
     let length_ms = to_ms(length).filter(|length| *length > 0)?;
     Some(Mark::Runs(Break {
         id,
+        placed: false,
         start_ms,
         length_ms,
     }))
@@ -722,23 +820,51 @@ pub(crate) mod tests {
         assert_eq!(breaks(&log), [(100_000, 10_000)]);
     }
 
-    fn timed(key: u8, start: u64, fields: &str) -> Vec<Vec<u8>> {
+    fn ebml(id: &[u8], payload: &[u8]) -> Vec<u8> {
+        let size = (payload.len() as u16 | 0x4000).to_be_bytes();
+        [id, &size, payload].concat()
+    }
+
+    /// The start of a segment with `text`, as MP4 and as WebM. The media itself is not told apart.
+    fn containers(text: &str) -> [Vec<u8>; 2] {
+        let text = format!("Sequence-Number: 7\r\n{text}\r\n\r\n");
+        let mut event = vec![0; 4];
+        event.extend(b"http://youtube.com/streaming/metadata/segment/102015\0\0");
+        event.extend([0; 16]);
+        event.extend(text.as_bytes());
+        let mut mp4 = b"\0\0\0\x10styp\0\0\0\0\0\0\0\0".to_vec();
+        mp4.extend(((event.len() + 8) as u32).to_be_bytes());
+        mp4.extend(b"emsg");
+        mp4.extend(event);
+        mp4.extend(b"\0\0\x10\0moof");
+        let tag = [
+            ebml(
+                &[0x45, 0xa3],
+                b"http://youtube.com/streaming/metadata/segment/102015",
+            ),
+            ebml(&[0x44, 0x87], text.as_bytes()),
+        ];
+        let tag = ebml(&[0x73, 0x73], &ebml(&[0x67, 0xc8], &tag.concat()));
+        let webm = [
+            ebml(&[0x1a, 0x45, 0xdf, 0xa3], b"\x42\x86\x81\x01"),
+            // The segment leaves its size open.
+            vec![0x18, 0x53, 0x80, 0x67, 1, 255, 255, 255, 255, 255, 255, 255],
+            ebml(&[0x12, 0x54, 0xc3, 0x67], &tag),
+            ebml(&[0x15, 0x49, 0xa9, 0x66], &[0; 40]),
+            vec![0x1f, 0x43, 0xb6, 0x75, 1, 255, 255, 255, 255, 255, 255, 255],
+            b"Stitched-Video-Id: fake,".to_vec(),
+        ];
+        [mp4, webm.concat()]
+    }
+
+    /// A segment of five seconds of the video `title`, in the four parts that carry it.
+    fn segment(key: u8, start: u64, bytes: &[u8]) -> Vec<Vec<u8>> {
         let mut header = vec![8, key, 18, 5];
         header.extend(b"title");
         header.push(88);
         header.extend(varint(start));
         header.push(96);
         header.extend(varint(5000));
-        let mut body = vec![0; 4];
-        body.extend(b"urn:test\0\0");
-        body.extend([0, 0, 3, 232]);
-        body.extend([0; 12]);
-        body.extend(fields.as_bytes());
-        body.extend(b"\r\n\r\n");
-        let mut bytes = ((body.len() + 8) as u32).to_be_bytes().to_vec();
-        bytes.extend(b"emsg");
-        bytes.extend(body);
-        bytes.extend(b"\0\0\0\x08moof");
         header.push(112);
         header.extend(varint(bytes.len() as u64));
         vec![
@@ -749,71 +875,264 @@ pub(crate) mod tests {
         ]
     }
 
-    #[test]
-    fn emsg_tracks_interleaved_segments_without_bridging_gaps() {
-        let a = timed(1, 0, "Stitched-Video-Id: other");
-        let b = timed(2, 5000, "Stitched-Video-Id: other");
-        let c = timed(3, 11000, "Stitched-Video-Id: other");
-        let data: Vec<_> = a
-            .iter()
-            .zip(&b)
-            .flat_map(|(x, y)| [x, y])
-            .chain(&c)
-            .flatten()
-            .copied()
-            .collect();
-        for size in [1, 7, data.len()] {
+    /// The ad intervals after segments `(start, text)` in each container.
+    fn intervals(segments: &[(u64, &str)]) -> String {
+        let [mp4, webm] = [0, 1].map(|container| {
             let log = VideoLog::default();
-            let mut reader =
-                StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
-            for chunk in data.chunks(size) {
-                reader.read(chunk);
+            let url = format!("{URL}&id=abc&cpn=own");
+            let mut reader = StreamReader::new("", &url, "", true, &log).unwrap();
+            for (start, text) in segments {
+                reader.read(&segment(1, *start, &containers(text)[container]).concat());
             }
-            let result = log.describe();
-            assert!(result.contains("!title:0:10000:"), "{result}");
-            assert!(result.contains("!title:11000:5000:"));
-            assert_eq!(result.matches('!').count(), 2);
+            let text = log.describe();
+            let found: Vec<_> = text.split(',').filter(|e| e.starts_with('!')).collect();
+            found
+                .iter()
+                .map(|e| e.split(':').skip(1).take(2).collect::<Vec<_>>().join("+"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        assert_eq!(mp4, webm);
+        mp4
+    }
+
+    const ONE_AD: &str = "Stitched-Video-Id: other,\r\nStitched-Video-Duration-Us: 5000000,";
+
+    #[test]
+    fn segments_tell_their_ads_however_they_interleave() {
+        for container in [0, 1] {
+            let bytes = &containers(ONE_AD)[container];
+            let (a, b, c) = (
+                segment(1, 0, bytes),
+                segment(2, 5001, bytes),
+                segment(3, 11_000, bytes),
+            );
+            let data: Vec<_> = a
+                .iter()
+                .zip(&b)
+                .flat_map(|(x, y)| [x, y])
+                .chain(&c)
+                .flatten()
+                .copied()
+                .collect();
+            for size in [1, 7, data.len()] {
+                let log = VideoLog::default();
+                let mut reader =
+                    StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+                for chunk in data.chunks(size) {
+                    reader.read(chunk);
+                }
+                let result = log.describe();
+                // Rounding between two segments is no gap; most of a second is.
+                assert!(result.contains("!title:0:10001:"), "{result}");
+                assert!(result.contains("!title:11000:5000:"));
+                assert_eq!(result.matches('!').count(), 2);
+            }
         }
     }
 
     #[test]
-    fn emsg_ends_where_the_ad_does_inside_its_last_segment() {
-        let log = VideoLog::default();
-        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
-        let ad = "Stitched-Video-Id: other\r\nStitched-Video-Duration-Us: 8000000";
-        for start in [0, 5000] {
-            reader.read(&timed(1, start, ad).concat());
+    fn a_segment_lists_its_pieces_in_playing_order() {
+        // The first of two ads began before this segment, the second goes on after it.
+        let two = "Stitched-Video-Id: one,two,\r\nStitched-Video-Cpn: a,b,\r\n\
+                   Stitched-Video-Duration-Us: 2000000,9000000,\r\n\
+                   Stitched-Video-Start-Time-Within-Ad-Us: 4000000,0,";
+        assert_eq!(intervals(&[(20_000, two)]), "22000+3000 16000+6000");
+        // The ad ends inside its last segment and the video follows, named by its id or playback.
+        let start = "Stitched-Video-Id: other,\r\nStitched-Video-Cpn: a,\r\n\
+                     Stitched-Video-Duration-Us: 5000000,\r\n\
+                     Stitched-Video-Start-Time-Within-Ad-Us: 0,";
+        for ids in ["Stitched-Video-Id: other,title,\r\n", ""] {
+            let end = format!(
+                "{ids}Stitched-Video-Cpn: a,own,\r\n\
+                 Stitched-Video-Duration-Us: 3000000,2000000,\r\n\
+                 Stitched-Video-Start-Time-Within-Ad-Us: 5000000,60000000,\r\n\
+                 Is-Ad-Break-Finished: true"
+            );
+            assert_eq!(intervals(&[(0, start), (5000, &end)]), "0+8000");
+            // Entered in the middle, its last segment alone still tells where it began.
+            assert_eq!(intervals(&[(5000, &end)]), "0+8000");
         }
-        assert!(
-            log.describe().contains("!title:0:8000:"),
-            "{}",
-            log.describe()
-        );
+        // The video first, then an ad.
+        let last =
+            "Stitched-Video-Id: title,other,\r\nStitched-Video-Duration-Us: 1500000,3500000,";
+        assert_eq!(intervals(&[(30_000, last)]), "31500+3500");
     }
 
     #[test]
-    fn emsg_ignores_ambiguous_unfinished_and_unrelated_data() {
-        let log = VideoLog::default();
-        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
-        for fields in [
-            "Stitched-Video-Id: title",
-            "Stitched-Video-Id: other\r\nIs-Ad-Break-Finished: true",
-            "Stitched-Video-Id: other\r\nStitched-Video-Id: conflict",
-            "Stitched-Video-Duration-Us: 5000000",
-            "Stitched-Video-Id: other\r\nStitched-Video-Duration-Us: 1000000",
+    fn a_segment_that_does_not_settle_its_ads_is_left_out() {
+        for text in [
+            "Stitched-Video-Id: title,\r\nStitched-Video-Duration-Us: 5000000,",
+            "Stitched-Video-Cpn: own,\r\nStitched-Video-Duration-Us: 5000000,",
+            "Stitched-Video-Id: other,",
+            "Stitched-Video-Duration-Us: 5000000,",
+            "Stitched-Video-Id: ,\r\nStitched-Video-Duration-Us: 5000000,",
+            "Stitched-Video-Id: other,\r\nStitched-Video-Duration-Us: x,",
+            "Stitched-Video-Id: other,\r\nStitched-Video-Duration-Us: 1,2,",
+            "Stitched-Video-Id: one,two,\r\nStitched-Video-Cpn: a,\r\nStitched-Video-Duration-Us: 1,2,",
+            "Stitched-Video-Id: other,\r\nStitched-Video-Duration-Us: 5000000,\r\n\
+             Stitched-Video-Start-Time-Within-Ad-Us: 9000000,",
+            "",
         ] {
-            reader.read(&timed(1, 0, fields).concat());
+            assert_eq!(intervals(&[(1000, text)]), "", "{text}");
         }
-        let parts = timed(1, 0, "Stitched-Video-Id: other");
-        reader.read(&parts[..3].concat());
-        reader.read(&part(22, &[2]));
-        assert!(!log.describe().contains('!'));
-        reader.read(&parts[0]);
-        reader.read(&parts[2..].concat());
-        let mut fake = parts.clone();
-        fake[1][11..15].copy_from_slice(b"mdat");
-        reader.read(&fake.concat());
-        assert!(!log.describe().contains('!'));
+        let log = VideoLog::default();
+        // Without the playback of the video, playbacks alone do not tell it from an ad.
+        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+        let playbacks = "Stitched-Video-Cpn: a,\r\nStitched-Video-Duration-Us: 5000000,";
+        for bytes in &containers(playbacks) {
+            reader.read(&segment(1, 0, bytes).concat());
+        }
+        for bytes in &containers(ONE_AD) {
+            // Another key closes, a piece is missing, or the media comes first.
+            let parts = segment(1, 0, bytes);
+            reader.read(&parts[..3].concat());
+            reader.read(&part(22, &[2]));
+            reader.read(&parts[0]);
+            reader.read(&parts[2..].concat());
+            let media_first = [b"\0\0\0\x08mdat", &bytes[..]].concat();
+            reader.read(&segment(1, 0, &media_first).concat());
+            // Cut before the first media.
+            reader.read(&segment(1, 0, &bytes[..60]).concat());
+        }
+        assert!(!log.describe().contains('!'), "{}", log.describe());
+    }
+
+    #[test]
+    fn the_first_segment_can_give_its_start_in_ticks_only() {
+        let bytes = &containers(ONE_AD)[0];
+        let range = [vec![2 << 3], varint(450_000), vec![3 << 3], varint(90_000)].concat();
+        let mut header = vec![8, 1, 18, 5];
+        header.extend(b"title");
+        header.extend([15 << 3 | 2, range.len() as u8]);
+        header.extend(range);
+        let log = VideoLog::default();
+        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+        reader.read(&part(20, &header));
+        reader.read(&part(21, &[&[1][..], bytes].concat()));
+        reader.read(&part(22, &[1]));
+        assert!(log.describe().contains("!title:0:5000:"));
+    }
+
+    #[test]
+    fn damaged_streams_read_the_same_however_they_are_cut() {
+        let mut seed = 7u32;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) as usize % below
+        };
+        let url = format!("{URL}&id=abc&cpn=own");
+        let whole = [
+            stream(),
+            cue(1, 1, "first", 9_000_000, 30.0, 0.0),
+            place(2, "a", 65_000, (5000, 5000), 15_000, false),
+            segment(1, 0, &containers(ONE_AD)[0]).concat(),
+            segment(2, 5000, &containers(ONE_AD)[1]).concat(),
+        ];
+        for _ in 0..3000 {
+            // Without the long media, so that the damage lands on what is read.
+            let mut bytes = whole[1..].concat();
+            for _ in 0..next(4) {
+                let at = next(bytes.len());
+                match next(3) {
+                    0 => bytes[at] = next(256) as u8,
+                    1 => drop(bytes.drain(at..(at + next(20)).min(bytes.len()))),
+                    _ => bytes.insert(at, next(256) as u8),
+                }
+            }
+            let mut read = |cut: usize| {
+                let log = VideoLog::default();
+                let mut reader = StreamReader::new("", &url, "", true, &log).unwrap();
+                let mut rest = &bytes[..];
+                while !rest.is_empty() {
+                    let (piece, after) = rest.split_at((1 + next(cut)).min(rest.len()));
+                    reader.read(piece);
+                    rest = after;
+                }
+                // Without the ages.
+                let text = log.describe();
+                text.split(',')
+                    .map(|entry| {
+                        let mut fields: Vec<_> = entry.split(':').collect();
+                        if fields.len() > 3 {
+                            fields.remove(fields.len() - 2);
+                        }
+                        fields.join(":")
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(read(1), read(200));
+        }
+    }
+
+    /// Part 71 with one ad: where it plays, which part of the ad that is, its expected length.
+    fn place(
+        track: u8,
+        playback: &str,
+        at: u64,
+        inside: (u64, u64),
+        expected: u64,
+        ends: bool,
+    ) -> Vec<u8> {
+        let range = |field: u8, start: u64, length: u64| {
+            let range = [
+                vec![1 << 3],
+                varint(start * 90),
+                vec![2 << 3],
+                varint(length * 90),
+                vec![3 << 3],
+                varint(90_000),
+            ]
+            .concat();
+            [vec![field << 3 | 2, range.len() as u8], range].concat()
+        };
+        let report = [vec![6 << 3 | 2], varint(9000), vec![7; 9000]].concat();
+        let ad = [
+            range(2, at, inside.1),
+            vec![5 << 3 | 2, playback.len() as u8],
+            playback.as_bytes().to_vec(),
+            report,
+            range(7, inside.0, inside.1),
+            vec![8 << 3],
+            varint(expected),
+            vec![9 << 3, u8::from(ends)],
+        ]
+        .concat();
+        let list = [vec![1 << 3 | 2], varint(ad.len() as u64), ad].concat();
+        let message = [
+            vec![1 << 3 | 2],
+            varint(list.len() as u64),
+            list,
+            vec![2 << 3, track],
+        ];
+        part(71, &message.concat())
+    }
+
+    #[test]
+    fn reads_where_the_server_places_each_ad() {
+        let log = VideoLog::default();
+        let url = format!("{URL}&id=abc&cpn=own");
+        let mut reader = StreamReader::new("", &url, "", true, &log).unwrap();
+        // The sound does not place it, and the video is no ad.
+        reader.read(&place(1, "a", 60_000, (0, 5000), 15_000, false));
+        reader.read(&place(2, "own", 60_000, (0, 5000), 15_000, false));
+        assert_eq!(breaks(&log), []);
+        // Told from its second segment.
+        reader.read(&place(2, "a", 65_000, (5000, 5000), 15_000, false));
+        reader.read(&place(2, "b", 75_000, (0, 5000), 6000, false));
+        assert_eq!(breaks(&log), [(60_000, 15_000), (75_000, 6000)]);
+        // It ends before it was expected to, or goes on for longer.
+        reader.read(&place(2, "a", 70_000, (10_000, 2500), 15_000, true));
+        reader.read(&place(2, "b", 80_000, (5000, 3000), 6000, false));
+        assert_eq!(breaks(&log), [(60_000, 12_500), (75_000, 8000)]);
+        reader.read(&place(2, "c", 1000, (5000, 3000), 6000, false));
+        reader.read(&place(2, "d", 1000, (0, 0), 0, true));
+        assert_eq!(breaks(&log).len(), 2);
+
+        let log = VideoLog::default();
+        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+        reader.read(&place(2, "a", 60_000, (0, 5000), 15_000, false));
+        assert_eq!(breaks(&log), []);
     }
 
     /// A media header that names its video.

@@ -2,6 +2,23 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## Real segment format, part 71, one copy and random playback after 8bea4e6
+
+The code of the official web player was read for the first time ([ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#what-the-official-player-reads)). It corrects this branch:
+
+- **The segment reader would have read nothing real.** Identifiers and durations are lists that end in a comma, and it took neither. Its tests used a format of their own.
+- **The limit added in `8bea4e6` was wrong.** The declared duration is that of the piece in the segment, not of the whole ad, so the limit would have cut a jump short. A segment that ends an ad and goes on with the video tells both pieces, and that is what is used now.
+- **WebM has the same text**, in a tag before the first cluster. VP9 and Opus are covered.
+- **Part 71 places each ad** from its first segment, and is read. Part 70 is not used by the player and is discarded.
+
+**Copies of the loader.** A stream that is read went from the network pipe to a string and from there, on another thread, to the pipe of the page. It now goes from one pipe to the other: one copy instead of two, no allocation and no change of thread for each chunk. One copy stays, because the bytes go through a pipe of our own; without it the reader would only see the start of the response. `tooling/test-media-host-fallback.py` now limits the pipe of the page to its real 256 KiB: a page that stops reading holds the rest back in the network, one that closes the body ends the request once, and every size arrives whole. The simulated pipe had no limit before.
+
+**Random playback.** `tests/unit/joined-ads-simulation.test.ts` plays 1500 random timelines of three to nine ads, with late marks, uneven updates, jumps that land early and ads left out. No video was lost in any. It found three faults, corrected: a long break told by segments ran out of attempts; once the start of an ad did not match, the rest of the break played; and an ad left out by the server did the same to those after it.
+
+**Random data.** 3000 damaged streams give the same result in any cut, and 4000 random player responses lose their ads and nothing else.
+
+**Checks.** 128 Rust tests, Clippy, 571 TypeScript tests, types, lint, docs, 68 whole Chromium sessions, 12 embedded-ad sessions with the x86-64 and the emulated ARMv7 module, the loader, service, codec and Java host tests, and all patches applied over 27.lts.30. **Not verified:** no Cobalt build, so the changed loader has only been compiled against stand-ins; no TV, no real response with stitched ads, and no measure of the time saved.
+
 ## Review of the segment reader and confirmed jumps after 8523794
 
 The five commits from `2aae34d` to `8523794` were read whole. Four faults were shown with a test that failed first, then corrected:
@@ -13,11 +30,11 @@ The five commits from `2aae34d` to `8523794` were read whole. Four faults were s
 
 **The copy claimed in `8523794`** is right for its case: 24 bytes instead of 4096 for a segment whose media starts after a 16-byte box. A 400 MB stream of 2 MB segments took 0.06 to 0.09 s more than an empty one on the host, nearly all of it reading the input. Only the prefix is spared; the loader still copies the media. TV not measured.
 
-**Checks.** 124 Rust tests, Clippy, 566 TypeScript tests, types, lint, docs, 66 whole Chromium sessions, ten embedded-ad sessions with the x86-64 and the emulated ARMv7 module. On `8523794` itself the loader, service, codec and Java host tests also passed; nothing they cover changed after it. **Not verified:** no Cobalt build, no TV, no real segment event. That the declared length is the whole ad is an assumption; it can only shorten a jump.
+**Checks.** 124 Rust tests, Clippy, 566 TypeScript tests, types, lint, docs, 66 whole Chromium sessions, ten embedded-ad sessions with the x86-64 and the emulated ARMv7 module. On `8523794` itself the loader, service, codec and Java host tests also passed; nothing they cover changed after it. **Not verified:** no Cobalt build, no TV, no real segment event. That the declared length is the whole ad was an assumption, and wrong: see the section above.
 
 ## FluxShield segment reader after 8ae65a5
 
-The [segment reader](FLUXSHIELD.md#mantenimiento-de-emsg) retained 24 prefix bytes for a synthetic 65536-byte segment with a 16-byte leading box and an 8-byte media header. The previous fixed prefix rule would copy 4096 bytes. Five chunk sizes preserved the full byte count. This measures copied prefix length only. TV memory use and CPU time remain unmeasured.
+The [segment reader](FLUXSHIELD.md#mantenimiento-de-emsg-y-webm) retained 24 prefix bytes for a synthetic 65536-byte segment with a 16-byte leading box and an 8-byte media header. The previous fixed prefix rule would copy 4096 bytes. Five chunk sizes preserved the full byte count. This measures copied prefix length only. TV memory use and CPU time remain unmeasured.
 
 Host checks passed with 123 Rust release tests, formatting, Clippy, 563 TypeScript tests, Java logic, media fallback and 10 embedded browser sessions. The JavaScript bundle digest was unchanged.
 
