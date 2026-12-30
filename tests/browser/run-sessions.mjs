@@ -2,7 +2,8 @@
 // Plays whole sessions in a real browser with the bundle that ships in the APK, so that the order
 // of the media events is the browser's own and not one a test wrote down.
 // Usage: node tests/browser/run-sessions.mjs [--bundle <file>] [--only <text>] [--stream-reader <file>]
-// A scenario with `stream` lists the videos its stream carries. With --stream-reader (built by
+// A scenario with `stream` lists the videos its stream carries, as [id, seconds], and the ad breaks
+// the server marks in it, as { at, seconds }. With --stream-reader (built by
 // tooling/test-embedded-ads.sh) that stream is written out as bytes and read by the native filter;
 // otherwise the page gets what the filter would answer.
 // The browser is CHROME_BIN, or the Chrome or Chromium installed here. Nothing reaches the network.
@@ -51,27 +52,44 @@ function varint(value) {
   }
 }
 
-/** A response as the server sends it: each video described (part 42), then its media (20, 21, 22). */
-function streamBytes(videos) {
+/** A mark of the server (part 69): an ad break that starts, its length and its place in 90 kHz ticks. */
+function breakMark({ at, seconds }) {
+  const field = (number, payload) => Buffer.concat([Buffer.from([number * 8 + 2, payload.length]), payload]);
+  const length = Buffer.alloc(8);
+  length.writeDoubleLE(seconds);
+  const cue = Buffer.concat([Buffer.from([8, 1, 16, 1, 25]), length, field(6, Buffer.from(`break-${at}`))]);
+  const range = Buffer.from([8, ...varint(at * 90_000), 24, ...varint(90_000)]);
+  return field(1, Buffer.concat([field(1, cue), field(4, range)]));
+}
+
+/**
+ * A response as the server sends it: each video described (part 42), then its media (20, 21, 22).
+ * A marked break comes as its cue point alone, because its ads are segments of the video.
+ */
+function streamBytes(entries) {
   const part = (type, payload) => {
     const size = Buffer.alloc(4);
     size.writeUInt32LE(payload.length);
     return Buffer.concat([Buffer.from([type, 0xf0]), size, payload]);
   };
-  return Buffer.concat(videos.flatMap(([id, seconds]) => [
+  const describe = ([id, seconds]) => [
     part(42, Buffer.from([10, id.length, ...Buffer.from(id), 24, ...varint(seconds * 1000)])),
     part(20, Buffer.from([8, 0])),
     // Media that looks like descriptions must not be read as one.
     part(21, Buffer.alloc(300_000, part(42, Buffer.from([10, 1, 65, 24, 1])))),
     part(22, Buffer.from([0])),
-  ]));
+  ];
+  return Buffer.concat(entries.flatMap((entry) => (Array.isArray(entry) ? describe(entry) : [part(69, breakMark(entry))])));
 }
 
-function streamVideos(videos) {
-  if (!videos) return undefined;
-  if (!values['stream-reader']) return videos.map(([id, seconds]) => `${id}:${seconds * 1000}:0`).join(',');
+function streamVideos(entries) {
+  if (!entries) return undefined;
+  if (!values['stream-reader']) {
+    return entries.map((entry) => (Array.isArray(entry) ? `${entry[0]}:${entry[1] * 1000}:0`
+      : `+${entry.at * 1000}:${entry.seconds * 1000}:0`)).join(',');
+  }
   return execFileSync(values['stream-reader'], [path.join(ROOT, 'engine/content-filter/lists/default-rules.txt')],
-    { input: streamBytes(videos), encoding: 'utf8' });
+    { input: streamBytes(entries), encoding: 'utf8' });
 }
 
 function findBrowser() {

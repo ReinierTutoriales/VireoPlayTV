@@ -38,6 +38,8 @@
 
   const lengthOf = (id) => lengths[id] ?? 40;
   const authorOf = (id) => scenario.suggested?.find(([known]) => known === id)?.[1] ?? scenario.author ?? '';
+  /** The breaks joined to the video: `joined` itself, or each of its `spots`. */
+  const spots = scenario.joined ? scenario.joined.spots ?? [scenario.joined] : [];
   const mark = (on) => player.classList.toggle('ad-showing', on);
 
   function play(seconds, at = 0) {
@@ -51,7 +53,7 @@
   function playVideo(id, at = 0) {
     ad = null;
     if (lengthOf(id) === 0) return; // An unavailable video: the error page, with no media at all.
-    play(lengthOf(id) + (scenario.joined?.seconds ?? 0), at);
+    play(lengthOf(id) + spots.reduce((sum, { seconds }) => sum + seconds, 0), at);
     if (scenario.staleMark) return;
     mark(false);
   }
@@ -150,6 +152,7 @@
     player.getPlayerResponse = () => (log.answersRead += 1, {
       videoDetails: { videoId: current, ...(scenario.live ? { isLive: true } : {}), ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
       playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
+      ...(scenario.playerConfig ? { playerConfig: scenario.playerConfig } : {}),
     });
     // The player can drop the mark before, with or after the end of the ad's source.
     for (const event of ['timeupdate', 'seeked', 'pause']) {
@@ -160,7 +163,7 @@
     if (scenario.joined) {
       // An ad inside the video's own source, which the player reports while it plays.
       const { at, seconds } = scenario.joined;
-      const inside = () => video.currentTime >= at && video.currentTime < at + seconds - 0.05;
+      const inside = () => spots.some((spot) => video.currentTime >= spot.at && video.currentTime < spot.at + spot.seconds - 0.05);
       video.addEventListener('timeupdate', () => mark(inside()));
       if (!scenario.joined.undeclared) player.getStatsForNerds = () => ({ debug_info: inside() ? 'SSAP, AD' : '' });
       if (!scenario.joined.undeclared) player.getProgressState = () => (inside() ? { current: video.currentTime - at, duration: seconds } : {});

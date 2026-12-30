@@ -40,7 +40,7 @@ import {
   type Scheduler,
 } from '../../modules/playback/smart-skip.js';
 import { SmartSpeedModule } from '../../modules/playback/smart-speed.js';
-import { type JoinedBreak, StitchedAdSkipper, type StitchedAdProgress } from '../../modules/playback/stitched-ad-skipper.js';
+import { type JoinedBreak, StitchedAdSkipper, type StitchedAdProgress, type StreamedAd } from '../../modules/playback/stitched-ad-skipper.js';
 import { FluxUpdateModule, type SupportedAbi } from '../../modules/update/flux-update.js';
 
 import { MediaSessionBinding } from './media-session-binding.js';
@@ -145,7 +145,7 @@ export interface VireoPlayRuntimeOptions {
   /** The ad joined to the video that the player declares, with its position and length. */
   readonly getStitchedAd?: (video: HTMLVideoElement) => StitchedAdProgress | undefined;
   /** Seconds the joined ad on screen lasts, by what its stream declares. */
-  readonly getStreamedAd?: (video: HTMLVideoElement, at: JoinedBreak) => number | undefined;
+  readonly getStreamedAd?: (video: HTMLVideoElement, at: JoinedBreak) => StreamedAd | undefined;
 }
 
 /**

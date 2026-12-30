@@ -19,7 +19,7 @@ import { DocumentCommandAdapter } from '../commands/document-command-adapter.js'
 import { TvCommandAdapter } from '../commands/tv-command-adapter.js';
 import { localizeSkipCategory } from '../../modules/interface/flux-strings.js';
 import { encodeResponseOptions } from '../../modules/content/response-options.js';
-import { READ_STREAM_MS, readStreamedVideos, type StreamedVideo, streamedAdLength } from '../../modules/playback/streamed-ads.js';
+import { announcesJoinedAds, findStreamedAd, READ_STREAM_MS, readStreamedMedia, type StreamedMedia } from '../../modules/playback/streamed-ads.js';
 import { StreamStartGuard } from '../../modules/content/stream-start-guard.js';
 import { effectiveVideoCodec, VireoPlayRuntime } from './vireoplay-runtime.js';
 import { alternateAudioRole, currentAudioTrackId, findPlayerApi, findPlayerWith } from './player-api.js';
@@ -707,13 +707,17 @@ function startTvRuntime(
         extra: tenths(video.duration - length),
         start: streamStart.state,
         named: ((id) => id === null ? 'none' : id === currentTitle ? 'video' : 'other')(readPlayerVideoId(video)),
-        streamed: streamedVideos().map(({ id, length }) => `${id === currentTitle ? 'video' : 'other'}:${tenths(length)}`).join(' '),
+        streamed: [
+          ...streamedMedia().videos.map(({ id, length }) => `${id === currentTitle ? 'video' : 'other'}:${tenths(length)}`),
+          ...streamedMedia().breaks.map(({ start, length }) => `break:${tenths(start)}+${tenths(length)}`),
+        ].join(' '),
+        announced: joinedAdsAnnounced,
       });
     },
     getContentLength: () => contentLength(),
     getStitchedAd: (video) => declaredAd(video),
     getStreamedAd: (video, at) => currentTitle === null ? undefined
-      : streamedAdLength(streamedVideos(), currentTitle, readPlayerVideoId(video), at),
+      : findStreamedAd(streamedMedia(), currentTitle, readPlayerVideoId(video), at),
     onOpenQueuedVideo: (item) => {
       const takeBack = channel.noteQueued(item.videoId);
       const opened = openVideo(item);
@@ -881,16 +885,16 @@ function startTvRuntime(
       readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.())) ??
     readPlayer(video, 'getAdState', (player) =>
       readAdClock(player.getAdState?.(), player.getCurrentTime?.(2), player.getDuration?.(2))) ?? undefined;
-  let streamed: { at: number; videos: StreamedVideo[] } = { at: -Infinity, videos: [] };
-  /** The videos the streams of this title carried, read only while an ad plays inside it. */
-  const streamedVideos = (): StreamedVideo[] => {
+  let streamed: { at: number; media: StreamedMedia } = { at: -Infinity, media: { videos: [], breaks: [] } };
+  /** What the streams of this title carried, read only while an ad plays inside it. */
+  const streamedMedia = (): StreamedMedia => {
     const now = Date.now();
     if (now - streamed.at >= STREAMED_VIDEOS_MS || now < streamed.at) {
       let counters: string | undefined;
       try { counters = nativeBridge?.getContentEngineCounters?.(); } catch { /* The ad plays. */ }
-      streamed = { at: now, videos: readStreamedVideos(counters, now - titleSince + STREAMED_LEAD_MS) };
+      streamed = { at: now, media: readStreamedMedia(counters, now - titleSince + STREAMED_LEAD_MS) };
     }
-    return streamed.videos;
+    return streamed.media;
   };
   let readStreamsUntil = 0;
   try {
@@ -901,6 +905,13 @@ function startTvRuntime(
   const askForStreams = (): void => {
     readStreamsUntil = Date.now() + READ_STREAM_MS;
     try { view.localStorage.setItem(READ_STREAM_KEY, String(readStreamsUntil)); } catch { /* As above. */ }
+    void syncResponseOptions();
+  };
+  let joinedAdsAnnounced = false;
+  /** Reads every stream until the app closes: a video came announced with ads joined to it. */
+  const noteJoinedAds = (response: Readonly<Record<string, unknown>>): void => {
+    if (joinedAdsAnnounced || !announcesJoinedAds(response)) return;
+    joinedAdsAnnounced = true;
     void syncResponseOptions();
   };
   const stall = new StallWatch({
@@ -1321,6 +1332,7 @@ function startTvRuntime(
     if (!id || protectedTitle === id) return;
     const response = readPlayerMetadata(doc, id)?.response;
     if (!response) return;
+    noteJoinedAds(response);
     contentLength(); // An ad's own response can replace this one before the first time update.
     if (protectedStreams(response['streamingData'])) {
       sync();
@@ -1413,7 +1425,7 @@ function startTvRuntime(
     if (currentTitle !== id) {
       currentTitle = id;
       titleSince = Date.now();
-      streamed = { at: -Infinity, videos: [] };
+      streamed = { at: -Infinity, media: { videos: [], breaks: [] } };
       streamStart.watch(id);
       stall.newTitle();
       adaptive = false;
@@ -1430,6 +1442,7 @@ function startTvRuntime(
     if (id && video && holdsEarlierVideo(video, id)) video = null;
     // A route-matched response can disappear before the new element has metadata.
     const metadata = id ? readPlayerMetadata(doc, id) : null;
+    if (metadata) noteJoinedAds(metadata.response);
     const streams = metadata?.response['streamingData'];
     if (id && protectedTitle !== id && (video?.mediaKeys || (video && encryptedElements.get(video) === id) ||
         protectedStreams(streams))) {
@@ -1630,7 +1643,7 @@ function startTvRuntime(
     const noSync = (): Promise<void> => Promise.resolve();
     syncResponseOptions = nativeBridge
       ? latestValueSync(
-          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, readStreamsUntil > Date.now()),
+          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, joinedAdsAnnounced || readStreamsUntil > Date.now()),
           async (options) => {
             const result = await runtime.bridge.setResponseOptions(bridgeContext(), options);
             return result.ok && result.data === true;

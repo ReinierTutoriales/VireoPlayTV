@@ -353,7 +353,7 @@ describe('ads joined to the video', () => {
 
 describe('ads that only the stream declares', () => {
   /** A 600 s video with `ads` joined at `at`; the player only marks them. */
-  function session(at: number, ads: number[], options: { from?: number; late?: number; protectedMedia?: boolean } = {}) {
+  function session(at: number, ads: number[], options: { from?: number; late?: number; protectedMedia?: boolean; marked?: boolean; keepsMark?: number } = {}) {
     const total = ads.reduce((sum, ad) => sum + ad, 0);
     const root = new FakeRoot();
     const video = {
@@ -366,13 +366,17 @@ describe('ads that only the stream declares', () => {
       isEnabled: () => false,
       isCounting: () => true,
       contentLength: () => 600,
-      streamedAd: (_, info) => { asked.push(info); return ads[info.passed]; },
+      streamedAd: (_, info) => { asked.push(info); 
+        if (options.marked) return info.time >= at && info.time < at + total ? { start: at, length: total } : ads[0] ? { length: ads[0] } : undefined;
+        const length = ads[options.keepsMark ? 0 : info.passed];
+        return length === undefined ? undefined : { length };
+      },
       holdSpeed: () => undefined,
     });
     skipper.syncVideo(video as unknown as HTMLVideoElement);
     const play = (seconds: number): void => {
       for (let i = 0; i < seconds * 4; i += 1) {
-        const marked = video.currentTime >= at + (options.late ?? 0) && video.currentTime < at + total;
+        const marked = video.currentTime >= at + (options.late ?? 0) && video.currentTime < at + total + (options.keepsMark ?? 0);
         if (marked) root.classes.add('ad-showing'); else root.classes.delete('ad-showing');
         const before = video.currentTime;
         skipper.onTimeUpdate();
@@ -390,7 +394,7 @@ describe('ads that only the stream declares', () => {
       expect(h.jumps).toHaveLength(1);
       expect(h.jumps[0]?.[1]).toBeLessThanOrEqual(h.end);
       expect(h.jumps[0]?.[1]).toBeGreaterThanOrEqual(h.end - 0.5);
-      expect(h.asked[0]).toEqual({ extra: 15, passed: 0, atStart: false });
+      expect(h.asked[0]).toMatchObject({ extra: 15, passed: 0, atStart: false, start: 99.5 + late });
       expect(h.skipper.adsPassed).toBe(1);
     }
   });
@@ -401,13 +405,30 @@ describe('ads that only the stream declares', () => {
     expect(h.jumps.map(([, to]) => to)).toEqual([15, 21]);
   });
 
-  it('leaves an ad entered by a seek, which does not show where it began', () => {
+  it('passes over a whole break the server marked, entered by a seek, and lands at its end', () => {
+    const h = session(100, [15, 20], { from: 90, marked: true });
+    h.play(1);
+    h.video.currentTime = 105;
+    h.play(20);
+    expect(h.jumps).toEqual([[106, 135]]);
+  });
+
+  it('jumps nothing of the video when the player keeps its mark after the ads', () => {
+    for (const marked of [true, false]) {
+      const h = session(100, [15], { marked, keepsMark: 10 });
+      h.play(20);
+      expect(h.jumps).toHaveLength(1);
+      expect(h.jumps[0]?.[1]).toBeLessThanOrEqual(h.end);
+    }
+  });
+
+  it('leaves an ad entered by a seek that nothing places on the timeline', () => {
     const h = session(100, [15], { from: 90 });
     h.play(1);
     h.video.currentTime = 105;
     h.play(20);
     expect(h.jumps).toEqual([]);
-    expect(h.asked).toEqual([]);
+    expect(h.asked.every(({ start }) => start === null)).toBe(true);
   });
 
   it('finds the start again when the viewer goes back before the ad', () => {

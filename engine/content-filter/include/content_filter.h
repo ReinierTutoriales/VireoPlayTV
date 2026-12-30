@@ -131,8 +131,9 @@ void vireoplay_stream_reader_read(VireoplayStreamReader* reader,
 // Frees a reader. NULL is valid.
 void vireoplay_stream_reader_destroy(VireoplayStreamReader* reader);
 
-// Writes the videos read lately as comma-separated `id:length:age` in milliseconds, oldest first, and
-// returns the bytes written: 0 when there are none or `out_cap` is too small (4096 always fits).
+// Writes the videos read lately as comma-separated `id:length:age` in milliseconds, oldest first,
+// then the ad breaks the server marked on the timeline as `+start:length:age`, and returns the bytes
+// written: 0 when there are none or `out_cap` is too small (4096 always fits).
 size_t vireoplay_content_filter_stream_videos(const VireoplayContentFilter* filter,
                                               uint8_t* out_buf,
                                               size_t out_cap);

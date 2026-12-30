@@ -2915,3 +2915,14 @@ Design, sources and rejected ways: [ADR 0008](adr/0008-fluxshield-ads-joined-to-
 - **An error found this way.** After the first of two ads, a landing a hair before its target lost the start of the second one, which then played. Fixed.
 
 **Not verified.** No Cobalt build, no integrated GTests, no TV and no capture of a real embedded ad. YouTube is out of reach from this environment.
+
+### Ads joined to the stream, second round · 2026-12-30
+
+New sources and what changed: [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md), "Second round". The rules and the patches do not change.
+
+- **The breaks the server marks.** The reader also takes part 69. Tests cover a list cut at one, three and 4096 bytes, both tracks, a break told while it plays, a name used again elsewhere, forecasts, ends, slates, and lengths that are zero, negative, infinite or not a number.
+- **From the stream to the screen.** `tooling/test-embedded-ads.sh`, seven sessions, with the x86-64 module and with the ARMv7 one under emulation. New: a break entered by a seek lands at its end; two breaks of one video are each passed over and the part between them plays; the first ad of a TV is passed over when the player response announces it.
+- **An error found this way.** When the player kept its mark on the video after the only ad, a second jump could skip as much of the video. The ads passed are now counted against the time added, and a marked break is passed once.
+- **Checks.** 117 Rust tests, Clippy, formatting, 551 TypeScript tests, types, lint, docs and 63 whole sessions in Chromium.
+
+**Not verified.** The same as in the first round: no Cobalt build, no TV and no capture of a real embedded ad. The sources saw the marks of part 69 in a live stream and not in ordinary web videos; what the TV client gets is not known.

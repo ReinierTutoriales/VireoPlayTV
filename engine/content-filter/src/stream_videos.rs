@@ -6,6 +6,10 @@
 //! joined to the stream by the server is a video of its own there, so this part gives its exact
 //! length, which a media header (type 20) does not: that one describes a single segment.
 //!
+//! An ad stitched into the video's own segments has no description of its own. There the server marks
+//! the break with a cue point (type 69): where it starts on the timeline and how long all its ads
+//! last.
+//!
 //! The reader walks the part headers as the bytes go by. Media is skipped by its declared length and
 //! never copied, and nothing in the stream is changed. Any part it cannot read is left out; a broken
 //! sequence ends the reading of that response.
@@ -23,13 +27,19 @@ use std::time::Instant;
 const RULE_PREFIX: &str = "!vf-stream-videos";
 /// Part that describes a video before its media (`FORMAT_INITIALIZATION_METADATA`).
 const VIDEO_PART: u64 = 42;
+/// Part that marks ad breaks on the timeline (`CUEPOINT_LIST`).
+const BREAKS_PART: u64 = 69;
 /// Largest description read; real ones are a few hundred bytes.
 const MAX_PART_BYTES: usize = 4096;
 /// A part header: a type and a length of up to five bytes each.
 const MAX_HEADER_BYTES: usize = 10;
 /// Videos remembered, oldest out first.
 const MAX_VIDEOS: usize = 32;
+/// Breaks remembered, oldest out first.
+const MAX_BREAKS: usize = 16;
 const MAX_ID_BYTES: usize = 64;
+/// A day bounds what is a time or a length; the page decides what is an ad.
+const MAX_MS: u64 = 86_400_000;
 
 /// Reads the optional line. The outer `None` means a malformed or repeated line, which rejects the
 /// release.
@@ -58,17 +68,30 @@ struct Video {
     length_ms: u64,
 }
 
-/// The videos seen lately, shared by the readers of one filter.
+#[derive(Debug, PartialEq)]
+struct Break {
+    id: Vec<u8>,
+    start_ms: u64,
+    length_ms: u64,
+}
+
+#[derive(Debug, Default)]
+struct Seen {
+    videos: VecDeque<(Video, Instant)>,
+    breaks: VecDeque<(Break, Instant)>,
+}
+
+/// What the streams carried lately, shared by the readers of one filter.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct VideoLog(Arc<Mutex<VecDeque<(Video, Instant)>>>);
+pub(crate) struct VideoLog(Arc<Mutex<Seen>>);
 
 impl VideoLog {
     fn add(&self, video: Video) {
-        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let videos = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).videos;
         let now = Instant::now();
         // The audio and the picture of a video come apart and can differ by a frame or two. The
         // shorter one never leads past its end.
-        if let Some((known, seen)) = log
+        if let Some((known, seen)) = videos
             .iter_mut()
             .find(|(known, _)| known.id == video.id && known.clip == video.clip)
         {
@@ -76,22 +99,50 @@ impl VideoLog {
             *seen = now;
             return;
         }
-        if log.len() == MAX_VIDEOS {
-            log.pop_front();
+        if videos.len() == MAX_VIDEOS {
+            videos.pop_front();
         }
-        log.push_back((video, now));
+        videos.push_back((video, now));
     }
 
-    /// `id:length:age` of each video, in milliseconds, separated by commas.
-    pub(crate) fn describe(&self) -> String {
-        let log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut text = String::new();
-        for (video, seen) in log.iter() {
-            let comma = if text.is_empty() { "" } else { "," };
-            let age = seen.elapsed().as_millis();
-            // Writing to a string cannot fail.
-            let _ = write!(text, "{comma}{}:{}:{age}", video.id, video.length_ms);
+    /// Audio and picture mark the same break, and the server repeats it while it goes on. The latest
+    /// mark counts, because a new playback can reuse the name; one close to it only trims the end.
+    fn add_break(&self, mut found: Break) {
+        let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
+        if let Some(at) = breaks.iter().position(|(known, _)| known.id == found.id) {
+            let known = breaks.remove(at).map(|(known, _)| known);
+            if let Some(known) = known.filter(|k| k.start_ms.abs_diff(found.start_ms) <= 1000) {
+                let end = |b: &Break| b.start_ms + b.length_ms;
+                let end = end(&known).min(end(&found));
+                found.start_ms = found.start_ms.min(known.start_ms);
+                found.length_ms = end - found.start_ms;
+            }
+        } else if breaks.len() == MAX_BREAKS {
+            breaks.pop_front();
         }
+        breaks.push_back((found, Instant::now()));
+    }
+
+    /// `id:length:age` of each video and `+start:length:age` of each break, in milliseconds,
+    /// separated by commas.
+    pub(crate) fn describe(&self) -> String {
+        let seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut text = String::new();
+        // Writing to a string cannot fail.
+        for (video, at) in &seen.videos {
+            let _ = write!(
+                text,
+                "{}:{}:{},",
+                video.id,
+                video.length_ms,
+                at.elapsed().as_millis()
+            );
+        }
+        for (found, at) in &seen.breaks {
+            let age = at.elapsed().as_millis();
+            let _ = write!(text, "+{}:{}:{age},", found.start_ms, found.length_ms);
+        }
+        text.pop();
         text
     }
 }
@@ -100,8 +151,8 @@ impl VideoLog {
 enum State {
     /// Collecting a part header.
     Header,
-    /// Collecting the description of a video: bytes still to come.
-    Video(usize),
+    /// Collecting a part that is read: its type and the bytes still to come.
+    Read(u64, usize),
     /// Passing over a part: bytes still to come.
     Skip(u64),
     /// The sequence broke. Nothing more is read.
@@ -145,13 +196,15 @@ impl StreamReader {
                         left => State::Skip(left),
                     };
                 }
-                State::Video(left) => {
+                State::Read(part, left) => {
                     let step = left.min(bytes.len());
                     self.held.extend_from_slice(&bytes[..step]);
                     bytes = &bytes[step..];
-                    self.state = State::Video(left - step);
+                    self.state = State::Read(part, left - step);
                     if left == step {
-                        if let Some(video) = parse_video(&self.held) {
+                        if part == BREAKS_PART {
+                            read_breaks(&self.held, &self.log);
+                        } else if let Some(video) = parse_video(&self.held) {
                             self.log.add(video);
                         }
                         self.next_part();
@@ -184,55 +237,147 @@ impl StreamReader {
         self.held.clear();
         self.state = match usize::try_from(size) {
             Ok(0) => State::Header,
-            Ok(size) if part == VIDEO_PART && size <= MAX_PART_BYTES => State::Video(size),
+            Ok(size) if matches!(part, VIDEO_PART | BREAKS_PART) && size <= MAX_PART_BYTES => {
+                State::Read(part, size)
+            }
             _ => State::Skip(size),
         };
     }
 }
 
-fn parse_video(message: &[u8]) -> Option<Video> {
-    let (mut id, mut clip) = (None, String::new());
-    let (mut end_ms, mut ticks, mut timescale) = (0, 0, 0);
+enum Value<'a> {
+    Number(u64),
+    Double(f64),
+    Bytes(&'a [u8]),
+}
+
+/// Reads each field of a message in order. `None` when it is malformed or `each` refuses one.
+fn for_each_field<'a>(
+    message: &'a [u8],
+    mut each: impl FnMut(u64, Value<'a>) -> Option<()>,
+) -> Option<()> {
     let mut pos = 0;
     while pos < message.len() {
         let (key, start) = read_varint(message, pos)?;
-        let (field, wire) = (key >> 3, key & 7);
-        pos = match wire {
+        let value;
+        (value, pos) = match key & 7 {
             0 => {
-                let (value, end) = read_varint(message, start)?;
-                match field {
-                    3 => end_ms = value,
-                    9 => ticks = value,
-                    10 => timescale = value,
-                    _ => {}
-                }
-                end
+                let (number, end) = read_varint(message, start)?;
+                (Some(Value::Number(number)), end)
             }
-            1 => start.checked_add(8)?,
+            1 => {
+                let end = start.checked_add(8)?;
+                let bytes = message.get(start..end)?.try_into().ok()?;
+                (Some(Value::Double(f64::from_le_bytes(bytes))), end)
+            }
             2 => {
                 let (size, start) = read_varint(message, start)?;
                 let end = start.checked_add(usize::try_from(size).ok()?)?;
-                let value = message.get(start..end)?;
-                match field {
-                    1 => id = Some(read_id(value)?),
-                    11 => clip = read_id(value)?,
-                    _ => {}
-                }
-                end
+                (Some(Value::Bytes(message.get(start..end)?)), end)
             }
-            5 => start.checked_add(4)?,
+            5 => {
+                let end = start.checked_add(4)?;
+                message.get(start..end)?;
+                (None, end)
+            }
             _ => return None,
         };
+        if let Some(value) = value {
+            each(key >> 3, value)?;
+        }
     }
+    Some(())
+}
+
+fn parse_video(message: &[u8]) -> Option<Video> {
+    let (mut id, mut clip) = (None, String::new());
+    let (mut end_ms, mut ticks, mut timescale) = (0, 0, 0);
+    for_each_field(message, |field, value| {
+        match (field, value) {
+            (1, Value::Bytes(value)) => id = Some(read_id(value)?),
+            (3, Value::Number(value)) => end_ms = value,
+            (9, Value::Number(value)) => ticks = value,
+            (10, Value::Number(value)) => timescale = value,
+            (11, Value::Bytes(value)) => clip = read_id(value)?,
+            _ => {}
+        }
+        Some(())
+    })?;
     if end_ms == 0 && timescale > 0 {
         end_ms = ticks.checked_mul(1000)? / timescale;
     }
-    // A day bounds what is a length; the page decides what is an ad.
-    (pos == message.len() && (1..=86_400_000).contains(&end_ms)).then_some(Video {
+    (1..=MAX_MS).contains(&end_ms).then_some(Video {
         id: id?,
         clip,
         length_ms: end_ms,
     })
+}
+
+/// Notes each ad break of a list. One that cannot be read leaves the others.
+fn read_breaks(list: &[u8], log: &VideoLog) {
+    let mut found = Vec::new();
+    let read = for_each_field(list, |field, value| {
+        if let (1, Value::Bytes(info)) = (field, value) {
+            found.extend(parse_break(info));
+        }
+        Some(())
+    });
+    if read.is_some() {
+        found.into_iter().for_each(|found| log.add_break(found));
+    }
+}
+
+fn parse_break(info: &[u8]) -> Option<Break> {
+    let (mut cue, mut range) = (None, None);
+    for_each_field(info, |field, value| {
+        match (field, value) {
+            (1, Value::Bytes(value)) => cue = Some(value),
+            (4, Value::Bytes(value)) => range = Some(value),
+            _ => {}
+        }
+        Some(())
+    })?;
+    let (mut kind, mut event, mut id) = (0, 0, Vec::new());
+    let (mut length, mut playhead) = (0.0, 0.0);
+    for_each_field(cue?, |field, value| {
+        match (field, value) {
+            (1, Value::Number(value)) => kind = value,
+            (2, Value::Number(value)) => event = value,
+            (3, Value::Double(value)) => length = value,
+            (4, Value::Double(value)) => playhead = value,
+            (6, Value::Bytes(value)) => id = value.get(..value.len().min(256))?.to_vec(),
+            _ => {}
+        }
+        Some(())
+    })?;
+    let (mut ticks, mut timescale) = (0, 0);
+    for_each_field(range?, |field, value| {
+        match (field, value) {
+            (1, Value::Number(value)) => ticks = value,
+            (3, Value::Number(value)) => timescale = value,
+            _ => {}
+        }
+        Some(())
+    })?;
+    // An ad break that starts or goes on. A forecast is no break, and clients do not agree on the
+    // unit of a range that names none.
+    if kind != 1 || !matches!(event, 1 | 2) || id.is_empty() || timescale == 0 {
+        return None;
+    }
+    // The mark can be sent with the break under way: `playhead` is how far into it.
+    let start_ms = to_ms(ticks as f64 / timescale as f64 - playhead)?;
+    let length_ms = to_ms(length).filter(|length| *length > 0)?;
+    Some(Break {
+        id,
+        start_ms,
+        length_ms,
+    })
+}
+
+fn to_ms(seconds: f64) -> Option<u64> {
+    let ms = (seconds * 1000.0).floor();
+    // NaN is in no range.
+    (0.0..=MAX_MS as f64).contains(&ms).then_some(ms as u64)
 }
 
 fn read_id(value: &[u8]) -> Option<String> {
@@ -283,7 +428,8 @@ pub(crate) mod tests {
 
     fn lengths(log: &VideoLog) -> Vec<(String, u64)> {
         let log = log.0.lock().unwrap();
-        log.iter()
+        log.videos
+            .iter()
             .map(|(v, _)| (v.id.clone(), v.length_ms))
             .collect()
     }
@@ -350,6 +496,104 @@ pub(crate) mod tests {
         ];
         reader.read(&part(42, &ticks.concat()));
         assert_eq!(lengths(&log), [("ad".to_owned(), 15_000)]);
+    }
+
+    /// A list with one cue point: event, identifier, start in 90 kHz ticks, length and playhead.
+    fn cue(kind: u8, event: u8, id: &str, ticks: u64, length: f64, playhead: f64) -> Vec<u8> {
+        let bytes = |field: u8, value: &[u8]| {
+            [vec![field << 3 | 2, value.len() as u8], value.to_vec()].concat()
+        };
+        let cue = [
+            vec![1 << 3, kind, 2 << 3, event, 3 << 3 | 1],
+            length.to_le_bytes().to_vec(),
+            vec![4 << 3 | 1],
+            playhead.to_le_bytes().to_vec(),
+            bytes(6, id.as_bytes()),
+        ];
+        let range = [vec![1 << 3], varint(ticks), vec![3 << 3], varint(90_000)];
+        let info = [
+            bytes(1, &cue.concat()),
+            vec![2 << 3, 1],
+            bytes(4, &range.concat()),
+        ];
+        part(69, &bytes(1, &info.concat()))
+    }
+
+    fn breaks(log: &VideoLog) -> Vec<(u64, u64)> {
+        let log = log.0.lock().unwrap();
+        log.breaks
+            .iter()
+            .map(|(b, _)| (b.start_ms, b.length_ms))
+            .collect()
+    }
+
+    #[test]
+    fn reads_the_breaks_the_server_marks_on_the_timeline() {
+        let bytes = [
+            video("requested00", "", 600_000),
+            cue(1, 1, "first", 9_000_000, 30.0, 0.0),
+            part(21, &[69; 9000]),
+            // The other track, and the same break told while it plays.
+            cue(1, 1, "first", 9_001_800, 29.98, 0.0),
+            cue(1, 2, "first", 9_900_000, 30.0, 10.0),
+            cue(1, 2, "second", 18_000_000, 15.5, 0.0),
+        ]
+        .concat();
+        for size in [1, 3, 4096, bytes.len()] {
+            let log = VideoLog::default();
+            let mut reader = reader(&log);
+            bytes.chunks(size).for_each(|chunk| reader.read(chunk));
+            assert_eq!(breaks(&log), [(100_000, 30_000), (200_000, 15_500)]);
+            assert!(log.describe().contains(",+100000:30000:"));
+        }
+    }
+
+    #[test]
+    fn a_name_used_again_elsewhere_is_another_break() {
+        let log = VideoLog::default();
+        let mut reader = reader(&log);
+        reader.read(&cue(1, 1, "one", 9_000_000, 30.0, 0.0));
+        reader.read(&cue(1, 1, "one", 900_000, 6.0, 0.0));
+        assert_eq!(breaks(&log), [(10_000, 6_000)]);
+        for i in 0..MAX_BREAKS + 2 {
+            reader.read(&cue(1, 1, &format!("b{i}"), 0, 6.0, 0.0));
+        }
+        assert_eq!(breaks(&log).len(), MAX_BREAKS);
+    }
+
+    #[test]
+    fn leaves_out_marks_that_are_not_a_break_under_way() {
+        let log = VideoLog::default();
+        let mut reader = reader(&log);
+        reader.read(&cue(2, 1, "slate", 90_000, 5.0, 0.0));
+        for event in [0, 3, 4, 5, 6] {
+            reader.read(&cue(1, event, "event", 90_000, 5.0, 0.0));
+        }
+        reader.read(&cue(1, 1, "", 90_000, 5.0, 0.0));
+        for length in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e9] {
+            reader.read(&cue(1, 1, "length", 90_000, length, 0.0));
+        }
+        reader.read(&cue(1, 1, "before the start", 90_000, 5.0, 3.0));
+        reader.read(&part(69, &[10, 9, 1]));
+        assert_eq!(breaks(&log), []);
+        assert_eq!(log.describe(), "");
+        reader.read(&cue(1, 1, "good", 90_000, 5.0, 0.0));
+        assert_eq!(breaks(&log), [(1000, 5000)]);
+    }
+
+    /// The caller of the C ABI passes 4096 bytes.
+    #[test]
+    fn the_longest_answer_fits_the_buffer_of_the_engine() {
+        let log = VideoLog::default();
+        let mut reader = reader(&log);
+        for i in 0..MAX_VIDEOS {
+            reader.read(&video(&format!("{i:064}"), "", MAX_MS));
+        }
+        for i in 0..MAX_BREAKS {
+            reader.read(&cue(1, 1, &format!("b{i}"), 86_400 * 90_000, 86_400.0, 0.0));
+        }
+        // Ages of up to ten digits, about four months.
+        assert!(log.describe().len() + 48 * 10 <= 4096);
     }
 
     #[test]

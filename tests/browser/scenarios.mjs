@@ -525,6 +525,50 @@ export const scenarios = [
     expect: { onlyAd: true, adLeft: true, watchedAd: true },
   },
   {
+    name: 'embedded break the server marks, entered by a seek: passed over whole',
+    native: true,
+    stream: [['requested00', 40], { at: 10, seconds: 21 }],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 21, undeclared: true } },
+    run: `
+      const video = host.video();
+      await host.until(() => video.currentTime > 0.1);
+      video.currentTime = 14;
+      await host.until(() => video.currentTime > 25, 5000);
+      const landed = video.currentTime;
+      await host.wait(2500);
+      return { landed: landed >= 30.9 && landed < 31.5, plays: video.currentTime - landed < 4 };`,
+    expect: { landed: true, plays: true },
+  },
+  {
+    name: 'embedded breaks in two places of a video: each passed over, and what is between them kept',
+    native: true,
+    stream: [['requested00', 40], { at: 3, seconds: 12 }, { at: 18, seconds: 9 }],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { spots: [{ at: 3, seconds: 12 }, { at: 18, seconds: 9 }], undeclared: true } },
+    run: `
+      const video = host.video();
+      const landed = [];
+      let last = 0;
+      video.addEventListener('timeupdate', () => {
+        const now = video.currentTime;
+        if (now - last > 1) landed.push(Math.round(now));
+        last = now;
+      });
+      await host.until(() => video.currentTime > 28, 20000);
+      return { landed };`,
+    expect: { landed: [15, 27] },
+  },
+  {
+    name: 'first embedded ad on a TV, in a video announced with joined ads: passed over',
+    native: true,
+    stream: [['requested00', 40], { at: 10, seconds: 15 }],
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true },
+      playerConfig: { daiConfig: { enableServerStitchedDai: true } } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
     name: 'embedded ad with a stream that does not add up: it plays, and the video stays whole',
     native: true,
     stream: [['requested00', 40], ['adAAAAAAAAA', 9]],
