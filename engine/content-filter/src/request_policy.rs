@@ -84,9 +84,11 @@ fn is_stream_host(request: &Request) -> bool {
 
 /// Whether the page is YouTube and the user options name `option`.
 fn has_option(source_url: &str, options: &str, option: &str) -> bool {
-    options.contains(option)
-        && Options::parse(options).has(option)
-        && parse_url(source_url).is_some_and(|source| source.domain() == "youtube.com")
+    options.contains(option) && Options::parse(options).has(option) && is_youtube(source_url)
+}
+
+fn is_youtube(source_url: &str) -> bool {
+    parse_url(source_url).is_some_and(|source| source.domain() == "youtube.com")
 }
 
 /// First word of the line that closes the stream start after an ad was seen.
@@ -97,7 +99,8 @@ const STREAM_START_PREFIX: &str = "!vf-stream-start";
 /// `initplayback` can bring the player response inside the video stream, where no JSON rule
 /// reaches its ads. The player asks `player` instead when that request fails. The page sets the
 /// option only after an ad reached the screen, and clears it if a video then does not start, so
-/// playback without ads never pays for it.
+/// playback without ads never pays for it. A start that names its ad is refused without
+/// the option, whatever kind of request it is.
 #[derive(Debug)]
 pub(crate) struct StreamStart {
     option: String,
@@ -113,12 +116,41 @@ impl StreamStart {
         if !is_stream_host(request) {
             return false;
         }
-        let is_tv_start = path_and_query(request).is_some_and(|(path, query)| {
-            let has = |wanted: &str| pairs(query).any(|pair| pair == wanted);
-            path == "/initplayback" && has("source=youtube") && has("c=TVHTML5")
-        });
-        is_tv_start && has_option(source_url, options(), &self.option)
+        let Some(carries_ad) = path_and_query(request).and_then(|(p, q)| tv_start(p, q)) else {
+            return false;
+        };
+        (carries_ad && is_youtube(source_url)) || has_option(source_url, options(), &self.option)
     }
+}
+
+/// Reads a TV stream start: `None` for any other address, otherwise whether it is known to carry an
+/// ad (`oad`), in the query or in the path. The packaged rule covers only the query form of an
+/// `xmlhttprequest`; it stays for the engines that do not read this line.
+fn tv_start(path: &str, query: &str) -> Option<bool> {
+    if path == "/initplayback" {
+        let has = |wanted: &str| pairs(query).any(|pair| pair == wanted);
+        let is_tv = has("source=youtube") && has("c=TVHTML5");
+        return is_tv.then(|| pairs(query).any(|pair| pair.starts_with("oad=")));
+    }
+    // Path parameters come in key/value pairs. Never combine ambiguous
+    // client identities from the path and query or match inside a value.
+    let params = path.strip_prefix("/initplayback/")?;
+    if pairs(query).any(|p| p.starts_with("c=") || p.starts_with("source=")) {
+        return None;
+    }
+    let mut parts = params.split('/');
+    let (mut source, mut client) = (false, false);
+    let mut carries_ad = pairs(query).any(|pair| pair.starts_with("oad="));
+    while let Some(key) = parts.next() {
+        match (key, parts.next()?) {
+            ("source", "youtube") if !source => source = true,
+            ("c", "TVHTML5") if !client => client = true,
+            ("source" | "c" | "", _) | (_, "") => return None,
+            ("oad", _) => carries_ad = true,
+            _ => {}
+        }
+    }
+    (source && client).then_some(carries_ad)
 }
 
 /// Reads the optional `!vf-stream-start` line. The outer `None` means a malformed or repeated
@@ -154,6 +186,9 @@ const COMBINED: [&str; 2] = ["get_watch", "reel/reel_item_watch"];
 const MAX_DEPTH: usize = 64;
 /// Most bytes a rewrite adds: the longest member a rule may name and one comma.
 pub(crate) const MAX_GROWTH: usize = 256;
+/// Option with the times the page saw ads in videos asked for with the mark and with the combined
+/// stream start closed, so the server did not honor the form in use.
+const AD_REPORTS: &str = "ads.seen-marked";
 /// First word of a line that adds a fallback form.
 const FALLBACK_PREFIX: &str = "!vf-request-fallback";
 /// Most forms of a snapshot, the first one included.
@@ -226,6 +261,12 @@ impl NoAdPlayback {
     /// Whether requests are marked with these user options.
     pub(crate) fn active(&self, options: &Options) -> bool {
         self.unless.as_deref().is_none_or(|name| !options.has(name))
+    }
+
+    /// Reads what the page saw on screen, before the next request takes a form.
+    pub(crate) fn observe_screen(&self, options: &Options) {
+        self.rotation
+            .ads_reported(options.number(AD_REPORTS).unwrap_or(0.0) as u32);
     }
 
     /// The edit that marks a playback request, or `None` when the body must stay unchanged,

@@ -2,6 +2,62 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## Real segment format, part 71, one copy and random playback after 8bea4e6
+
+The code of the official web player was read for the first time ([ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#what-the-official-player-reads)). It corrects this branch:
+
+- **The segment reader would have read nothing real.** Identifiers and durations are lists that end in a comma, and it took neither. Its tests used a format of their own.
+- **The limit added in `8bea4e6` was wrong.** The declared duration is that of the piece in the segment, not of the whole ad, so the limit would have cut a jump short. A segment that ends an ad and goes on with the video tells both pieces, and that is what is used now.
+- **WebM has the same text**, in a tag before the first cluster. VP9 and Opus are covered.
+- **Part 71 places each ad** from its first segment, and is read. Part 70 is not used by the player and is discarded.
+
+**Copies of the loader.** A stream that is read went from the network pipe to a string and from there, on another thread, to the pipe of the page. It now goes from one pipe to the other: one copy instead of two, no allocation and no change of thread for each chunk. One copy stays, because the bytes go through a pipe of our own; without it the reader would only see the start of the response. `tooling/test-media-host-fallback.py` now limits the pipe of the page to its real 256 KiB: a page that stops reading holds the rest back in the network, one that closes the body ends the request once, and every size arrives whole. The simulated pipe had no limit before.
+
+**Random playback.** `tests/unit/joined-ads-simulation.test.ts` plays 1500 random timelines of three to nine ads, with late marks, uneven updates, jumps that land early and ads left out. No video was lost in any. It found three faults, corrected: a long break told by segments ran out of attempts; once the start of an ad did not match, the rest of the break played; and an ad left out by the server did the same to those after it.
+
+**Random data.** 3000 damaged streams give the same result in any cut, and 4000 random player responses lose their ads and nothing else.
+
+**Checks.** 128 Rust tests, Clippy, 571 TypeScript tests, types, lint, docs, 68 whole Chromium sessions, 12 embedded-ad sessions with the x86-64 and the emulated ARMv7 module, the loader, service, codec and Java host tests, and all patches applied over 27.lts.30. **Not verified:** no Cobalt build, so the changed loader has only been compiled against stand-ins; no TV, no real response with stitched ads, and no measure of the time saved.
+
+## Review of the segment reader and confirmed jumps after 8523794
+
+The five commits from `2aae34d` to `8523794` were read whole. Four faults were shown with a test that failed first, then corrected:
+
+- **An ad still arriving.** Its interval covers only the segments received. After a first jump to that point the interval had grown, but its start no longer matched where the jump landed and the rest played. The same ad now goes on.
+- **The end of an ad inside a segment.** The interval ended with the segment, so the jump could take the first seconds of the video. When the event declares how long the ad lasts, the interval stops there.
+- **A jump that lands on an earlier frame.** It counted as refused, and the second ad of the break could play. Up to 5 s short of the target it is now a landing.
+- **An ad with its own source.** When the player changed the source at once, the pass was counted as unconfirmed. It counts as passed.
+
+**The copy claimed in `8523794`** is right for its case: 24 bytes instead of 4096 for a segment whose media starts after a 16-byte box. A 400 MB stream of 2 MB segments took 0.06 to 0.09 s more than an empty one on the host, nearly all of it reading the input. Only the prefix is spared; the loader still copies the media. TV not measured.
+
+**Checks.** 124 Rust tests, Clippy, 566 TypeScript tests, types, lint, docs, 66 whole Chromium sessions, ten embedded-ad sessions with the x86-64 and the emulated ARMv7 module. On `8523794` itself the loader, service, codec and Java host tests also passed; nothing they cover changed after it. **Not verified:** no Cobalt build, no TV, no real segment event. That the declared length is the whole ad was an assumption, and wrong: see the section above.
+
+## FluxShield segment reader after 8ae65a5
+
+The [segment reader](FLUXSHIELD.md#mantenimiento-de-emsg-y-webm) retained 24 prefix bytes for a synthetic 65536-byte segment with a 16-byte leading box and an 8-byte media header. The previous fixed prefix rule would copy 4096 bytes. Five chunk sizes preserved the full byte count. This measures copied prefix length only. TV memory use and CPU time remain unmeasured.
+
+Host checks passed with 123 Rust release tests, formatting, Clippy, 563 TypeScript tests, Java logic, media fallback and 10 embedded browser sessions. The JavaScript bundle digest was unchanged.
+
+## FluxShield segment events after f92f866
+
+[ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#segment-events-when-a-cue-is-missing) describes segment timing and limits. A synthetic 40-second title with 15 extra seconds used three adjacent five-second EMSG segments, without an ad description or cue. Chromium passed the break and resumed at the expected boundary. The simulated bridge and the native byte reader were checked separately. Rust cases cover interleaving, gaps, conflicting identifiers, incomplete segments and text in media data.
+
+Host checks passed with Node 24.22.3 and Rust 1.101.0. The full npm check passed 563 tests on rerun (375904-byte bundle). A first run missed the exclusive-access label in the unrelated SmartSkip test with a 5 ms wait. That test and module were unchanged. Release formatting, Clippy with warnings denied, 122 release tests, native module checks, Java logic, media host fallback and 10/10 embedded browser sessions passed. Physical Cobalt playback, real EMSG availability and 4K resource use remain unverified.
+
+## FluxShield timing and retry checks after 2aae34d
+
+Two TypeScript cases failed before the fix when a player ignored a seek, with and without a main timeline returned for the ad clock. Two Rust tests exposed conflicting stop times and invalid running offsets. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#clock-selection-and-confirmation).
+
+Host results with Node 24.22.3: `npm run check` passed (562 tests, 375547-byte bundle). Locked Rust tests passed 120/120, formatting and release build passed. Java logic, media host fallback, nine embedded Chromium sessions with the native module and one player-declared session passed. These synthetic cases do not measure real ad coverage or Cobalt performance. Device checks remain open.
+
+## FluxShield joined ad regression after 71f8500
+
+On the host, a stale named ad triggered a second jump at 16 s to 30 s. The regression now stays at 16 s and requires new evidence. Tests also cover anonymous streams, inconsistent marks, a refused seek and a return after landing. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md) and the [media seeking algorithm](https://html.spec.whatwg.org/multipage/media.html#seeking).
+
+- `npm run check` passed with 560 tests and a 375376-byte bundle on Node 24.22.3 and npm 11.19.1. The host differs from the pinned CI runtime.
+- Java logic and media host fallback scripts passed. Locked Rust tests passed 119/119. The release archive passed all eight constructed embedded sessions in Chromium with `tooling/test-embedded-ads.sh`. The declared joined ad browser session also passed.
+- Still needed on Cobalt and physical TV: compare real breaks and observed landings, verify anonymous stream coverage, measure 4K playback cost and investigate unknown parts only with captures. The native forwarding path and 30-day maximum remain unchanged.
+
 ## Integrated build validation
 
 The 0.1.5 release locked Cobalt `27.lts.22` at `5b112bd0155049c22771f98910d8c207dc94cd18` (2026-12-06; previously `27.lts.21` at `a71a19c62e537baf44ed606dc2d71d9865c05e9d`). The two native jobs on `6d087651` ended in failure in the [Content Engine test stage](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/46975989093) and the [full APK build stage](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/46975994665). [PR #62](https://github.com/ReinierTutoriales/VireoPlayTV/pull/62) subsequently corrected the GN assets target name and updated the series baseline comment. The earlier jobs predate those changes.
@@ -1796,7 +1852,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.29 release candidate
 
-Base `5026c08` includes #251. The packaged rules do not change: generation `1798477613`, already in the signed channel. The APK build and device checks are pending.
+Published [v0.1.29](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.29) on 2026-12-30 from `b00dd68`: work merged in #251 and #252. The packaged rules do not change: generation `1798477613`, already in the signed channel. The device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed and patch 0034 is new, so the engine must be rebuilt. This is the first compilation of patch 0034. Verify version 0.1.29 (129), package and signing certificate.
 - Cobalt `main` (`b2d74c06`) and `27.lts` (`2e02d6d7`) have not moved since [the engine review](#engine-telemetry-and-menu-after-0128), and `27.lts.30` is still the latest tag.
@@ -2826,3 +2882,135 @@ Owner request: complete the audit with the parts the previous section left out. 
 - **Menu tools.** The logic behind every row was read, and the player's own menu entries. One fault found, reproduced in Chromium with the real bundle and fixed: with **Repeat this video** on, FluxSkip skipped the marked parts only the first time, because a repeated video keeps its session. The same happened when a finished video was played again from its start. Parts whose skip the viewer undid still stay. The highlight is offered again too.
 - **FluxSleep.** It had no complete session. Four were added for "end of the video": normal end, jump to the end, and both with repeat on. All stop playback; no fault found. After a jump to the very end, the queue's next video opens paused under the black screen.
 - **Checks.** The 34 patches apply in order to the pinned files. A host test compiles the size check from the patch. The four upstream test cases are in the patch and run only in an engine build. No Cobalt build and no TV.
+
+### FluxShield follow-up · 2026-12-30 · base b00dd68
+
+- **Cold start (A1/T5).** The service test with a delayed load reproduces a browse response before activation. Schedule the same one-shot worker from PreCreateThreads. [BrowserMainParts](https://github.com/youtube/cobalt/blob/bfcce9d91fc7c9da5083a071314d27be49874031/content/public/browser/browser_main_parts.h#L28-L60) permits queuing before the pool starts. [CreateThreads](https://github.com/youtube/cobalt/blob/bfcce9d91fc7c9da5083a071314d27be49874031/content/browser/browser_main_loop.cc#L954) releases the workers. No synchronous wait, extra task or guarantee of readiness. Compare ten paired cold launches to Home and ten to the same video link on ARMv7, with identical rules, account, network and cache conditions. Record requestsBeforeRules, browseBeforeRules, first frame and actual ad breaks. Revert the scheduling change if latency regresses.
+- **Combined starts (A3).** The Rust test failed for the path form while the reactive guard was closed. It now passes in both orders and leaves other clients, malformed paths and conflicting identities alone. The guard still withdraws on startup failure. No new broad rule, new generation or assumption about a POST body. A first ad is possible, not inevitable.
+- **Player requests (A6).** The loader now accepts [case-insensitive content codings](https://www.rfc-editor.org/rfc/rfc9110#section-8.4.1) for gzip and identity. Unknown or stacked codings pass through unchanged. At most 32 in-memory pieces, 256 KiB in total, checked before joining. A single piece is borrowed. The loader host test with stand-ins covers split gzip, exact and exceeded budgets, a pipe and unknown codings. The integrated GTest checks actual decompression and outgoing headers and needs a Cobalt build. Protobuf and arbitrary text are outside the JSON parser.
+- **Redirects (T1).** The reported leak overlooks [the removal branch](https://github.com/youtube/cobalt/blob/bfcce9d91fc7c9da5083a071314d27be49874031/services/network/network_service_network_delegate.cc#L123-L138). [URLRequest](https://github.com/youtube/cobalt/blob/bfcce9d91fc7c9da5083a071314d27be49874031/net/url_request/url_request.cc#L1089-L1095) appends the hop and calls Start again. A temporary host harness ran the patched header block with stand-ins through trusted, third-party, trusted, cleartext and look-alike targets. Only trusted secure hops retained the hint. No packet capture.
+- **Scope (A2/T2–T6).** The initiator restriction and authentication/CDN exceptions are intentional. No observed third-party traffic justifies applying TV-specific mutations there. The shared JS world and frame identity remain an explicit trust limitation. A token in the same world is not an isolation boundary. Other transports, optional thumbnail disclosure and local metrics were not measured in this pass.
+- **Streaming (A4/A5/A7).** No evidence that increasing unknown-length buffering, weakening the two-signal rotation or guessing an ad end would help. The wait cap is not an ad detector. Concurrent requests can obscure the rotation signal. TV support for the stitched marker remains unconfirmed. Protected playback still gets network filtering and optional residual muting without seeking or speed changes.
+- **Host checks.** 105 Rust tests in debug and release, Clippy, formatting, ARMv7 release archive, x86-64 ABI smoke (24 exports), Java logic, service and second-host loader tests, all 34 patches applied to the pinned files. No APK or TV validation.
+
+### FluxShield gaps closed · 2026-12-30 · base a740ba7
+
+Owner request: close in the branch the gaps that external reviews propose, after checking each one against the code. Contract: [FLUXSHIELD.md](FLUXSHIELD.md).
+
+**Applied**
+
+- **Frames inside the TV page.** Opaque and foreign frames skipped every rule. They now follow the network rules only. The top frame comes from Chromium. Redirects of those requests are not checked again.
+- **Telemetry on excepted hosts. Rules, generation `1798627279`.** `gen_204`, `client_204` and `csi_204` passed on the video, image, sign-in and API hosts. The rules are anchored to host and path start. The proposed generic rule with `$important` was tried first: it blocked a `videoplayback` address whose query contained `/gen_204`, so it could stop a video. The existing test caught it.
+- **Combined start with `oad` in the path.** Refused from the first video. Before, only `oad` in the query was.
+- **Remembered closure.** 24 hours after three clean videos, not renewed, forgotten on failure or on an ad while closed.
+- **Ads seen on screen change the request form.** Ads in two different videos requested while the combined start was closed reject the form in use. This needs neither of the two signals of the existing rotation.
+- **Player marks and joined ads.** `ad-interrupting` counts as an ad on screen, as `ad-showing` did. Activity now counts the breaks that play on the video's own source, so one reading on a TV tells joined ads from separate ones.
+- **Bridge.** Removed from `window` before page scripts run. This is not an isolation boundary: a same-origin frame can still get its own.
+
+**Not applied, with reason**
+
+- **Binary rule snapshot and request queue at startup.** Building the packaged rules takes about 0.2 ms in a release build on the host. The TV was not measured. Read `requestsBeforeRules` in Activity before adding a queue that could delay playback.
+- **Faster hot path.** On the host, one media request check takes about 9 µs and reading the options with 200 hidden channels about 8 µs. No case for a cache.
+- **Dropping the server's type 5 context (stream part 57).** [Our own reading of the TV player](evidence/2026-12-08-fluxshield-tv-coverage.md) shows it is stored and sent back. The stream protocol expects active contexts [to be returned](https://priveetee.github.io/Docs-PipePipe/extractor/sabr-control-parts.html), so dropping one could stop the video. [A published analysis](https://iter.ca/post/yt-adblock/) also places the ad wait in the first media request, whether or not a blocker is detected, and reports that the no-ad mark avoids it. The engine already sends that mark and caps the wait. Needs a TV capture.
+- **Ad limits from stream media headers (part 20).** Each header [opens one segment](https://priveetee.github.io/Docs-PipePipe/extractor/sabr-media.html); its start and duration are the segment's, not the ad's. Segments are also requested ahead of playback. It cannot give the exact end of an ad on its own.
+- **Removing `daiConfig`.** Stalls are reported on streams that carry it, and the server effect is unknown.
+- **`getAdState` and `serverstitchedvideochange`.** The player has them, but the ad's position does not come with them and their values on TV are not recorded. The new counter shows first whether joined ads exist there.
+- **Removing the regex rule.** Published APKs that read the same signed list still need it.
+- **Variable `lactMilliseconds`.** The fixed value is deliberate.
+- **Jumping by the change in the timeline.** With several ads the change is their sum, so it would skip real video.
+- **Mid-roll window, stream part inspection, `emsg`, and removing fields from the playback request.** No TV capture shows them. Inspecting the parts would pass all video bytes through the filter.
+- **Removing `playbackTracking` or `adSignalsInfo`.** The telemetry addresses of the first are already blocked. No capture shows the TV client sending the second.
+- **Trimming `watchtime` and `playback` queries.** Risk to history and counted views, with no measured gain.
+- **Synthetic empty answers for blocked telemetry.** Plausible against retries, but nothing shows retries. First check whether blocked requests grow with the app idle.
+- **Metrics service.** No patch needed: `kMetricsReportingEnabled` defaults to false and patch 0026 keeps it off.
+- **Fewer client hints.** Needs a TV comparison of sign-in and formats.
+- **Bridge token.** In the same script world it is not an isolation boundary.
+
+**Checks.** 107 Rust tests in debug and release, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 whole sessions in Chromium (a new one confirms that page scripts do not find the bridge and Activity still reads it), the loader, service, codec and Java host tests, and the 34 patches in order over the pinned Cobalt. The ARMv7 and ARM64 modules were linked and checked later, in [CI run 52736822759](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52736822759), which passed every job, the Rust advisory audit included.
+
+**Not verified.** No Cobalt build, so the changed C++ was checked only by the host loader test with stand-ins and the updated GTest has not run. No TV. The rules reach installed apps only through the signed channel after merge and owner approval; the rest needs a new APK.
+
+### Second audit of the same change, and dependencies · 2026-12-30
+
+- **Native code.** The changed C++ was read against the pinned Cobalt. `isolation_info` is set for the subresource factories of pages and frames and empty for navigations, as the change assumes. Its header was only included through others; the browser client now includes it itself.
+- **Cost.** Host, release build, best of 15 rounds, against `a740ba7`: a media request check goes from 8.6 to 9.0–9.2 µs, a thumbnail from 1.23 to 1.39 µs and an API request from 1.65 to 1.73 µs. A shortcut for media requests was rejected: it would stop a signed rule from ever acting on them. The TV was not measured.
+- **Reference lists.** One change since the last review, in a script that leaves the TV client out: another attempt value for embedded players. Nothing to take; the lock records it.
+- **Cobalt.** `main`, `27.lts` and the latest tag `27.lts.30` have not moved. Proposals #14941 (a test) and #14942 (build helpers) do not apply. The `staging` branch was read by title only.
+- **Development dependencies.** npm packages, Node 26.15.1, Rust 1.101.0, the direct crates and adblock-rust 0.14.0 are at their latest stable versions. `npm audit` reports none. Pinned: Android NDK r28 and sccache 0.21.0, tied to the pinned Cobalt.
+
+### External audit of `43d3690` · 2026-12-30
+
+Each finding was checked against the code before changing anything.
+
+**Applied**
+
+- **Combined start with `oad` in the query.** The packaged rule names `xmlhttprequest` only, so the other kinds passed while the path form was refused for all. The engine now refuses both for every kind. The rule stays for published APKs.
+- **Rules, generation `1798629972`.** `accounts.google.com/log`, which the sign-in exception let through; and on the two API hosts, `error_204`, `player_204`, `cspreport`, `get_midroll_info` and `pagead/`. All preventive: none was seen on a TV. `login`, `logout` and other sign-in addresses stay open in the tests. Media under `pagead/` stays open.
+- **Protected titles in the count of breaks inside the video.** They were left out because the check that forbids jumping came first. They are counted now and still never jumped.
+- **One diagnostic line per break inside the video.** `ads.inside` says which data the TV player gives. Only the opening capital words of its report are kept.
+
+**Left as they are**
+
+- Redirects of foreign frames, `TVHTML5_SIMPLY`, a trailing slash in the path form and `firebaselogging-pa`: no use seen on the TV.
+- The report gives 2,000 diagnostic lines per document; the limit is 200.
+
+**Checks.** 108 Rust tests, Clippy, formatting, 534 TypeScript tests, types, lint, docs, 56 Chromium sessions and the service host test. The new Rust test fails without the change. The patches did not change.
+
+**Not verified.** No Cobalt build, no integrated GTests and no TV.
+
+### Ads joined to the stream · 2026-12-30
+
+Design, sources and rejected ways: [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md). Rules generation in `default-rules.manifest`.
+
+**Checked on this host**
+
+- **From the stream to the screen.** `tooling/test-embedded-ads.sh`: a stream with media and ads is read by the real shared module with the packaged rules, and Chromium plays the session with the real bundle. A 15 s ad in the middle and a 15 s and 6 s pair before the video are passed over. A stream whose lengths do not add up causes no jump. The first undeclared ad turns the reading on. The same four sessions pass with the module built for ARMv7 and run under emulation.
+- **The loader.** The C++ taken from the patches, with stand-ins for Mojo and with address and undefined-behavior checks: bodies of 0 to 900,001 bytes, with and without a declared length, reach the page identical; without the option a large stream keeps its original pipe; a page that leaves frees the reader.
+- **The reader.** The same result however the stream is cut, from one byte at a time. Descriptions that are malformed, too long or without a length are left out.
+- **Cost.** Reading 400 MB of media adds no more than a few milliseconds of user processor time to loading the rules (host, release build), because media is not looked at. The copy through the loader is extra and was not measured on a TV; it happens only with the option on.
+- **An error found this way.** After the first of two ads, a landing a hair before its target lost the start of the second one, which then played. Fixed.
+
+**Not verified.** No Cobalt build, no integrated GTests, no TV and no capture of a real embedded ad. YouTube is out of reach from this environment.
+
+### Ads joined to the stream, second round · 2026-12-30
+
+New sources and what changed: [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md), "Second round". The rules and the patches do not change.
+
+- **The breaks the server marks.** The reader also takes part 69. Tests cover a list cut at one, three and 4096 bytes, both tracks, a break told while it plays, a name used again elsewhere, forecasts, ends, slates, and lengths that are zero, negative, infinite or not a number.
+- **From the stream to the screen.** `tooling/test-embedded-ads.sh`, seven sessions, with the x86-64 module and with the ARMv7 one under emulation. New: a break entered by a seek lands at its end; two breaks of one video are each passed over and the part between them plays; the first ad of a TV is passed over when the player response announces it.
+- **An error found this way.** When the player kept its mark on the video after the only ad, a second jump could skip as much of the video. The ads passed are now counted against the time added, and a marked break is passed once.
+- **Checks.** 117 Rust tests, Clippy, formatting, 551 TypeScript tests, types, lint, docs and 63 whole sessions in Chromium.
+
+**Not verified.** The same as in the first round: no Cobalt build, no TV and no capture of a real embedded ad. The sources saw the marks of part 69 in a live stream and not in ordinary web videos; what the TV client gets is not known.
+
+**Documentation review, the same day.** The design record lacked what was read and not used, the assumptions, the order of the next research and the list of pieces; [FLUXSHIELD.md](FLUXSHIELD.md#cómo-leerlo-en-la-tv) lacked how to read a TV. Both have them now. Two rows of FLUXSHIELD.md still described the first round. No code changed.
+
+### Critical review of `35341b0` · 2026-12-30
+
+Own reading of the change, looking for a jump that could skip video. Four points, each corrected:
+
+- **A break that ends early.** The server can stop a break before its announced length. The mark kept the first length, so with several breaks in a video a jump could pass the end. A stop that tells how long the break ran now shortens it. What a real stop carries in that field was not seen.
+- **A mark of the title before.** Marks do not name their video, and those of the last five seconds before a title opens are kept, because a stream can start first. One of them could have matched an ad entered by a seek. It is now used only where the break was seen to begin.
+- **A mark away from the break.** One that began long before the break was seen to begin was accepted. Now 2.5 s either way is the limit. Of two marks around the same moment, the one that ends first counts.
+- **`announced` in the log.** Once a title was announced it said true for all later ones. It now refers to the title on screen.
+
+**Checks.** 118 Rust tests, Clippy, 553 TypeScript tests, types, lint, docs, 63 whole Chromium sessions, and the seven embedded-ad sessions with the x86-64 and the emulated ARMv7 module. **Not verified:** the same as above.
+
+### External audit of `35341b0`: findings A, B and C · 2026-12-30
+
+Each one was checked against `918fe73`, which already covered part of them.
+
+| Finding | Check | Done |
+|---|---|---|
+| A1. An old mark of the title before was taken over the new one | True in `35341b0`, closed in `918fe73` | Kept by the fix of A2 |
+| A2. That old mark alone, both breaks opening their videos | True, still open | Every video and mark keeps a key of its stream (`id` of the address), and media headers tell which stream brings each title. Only that stream counts. |
+| A3. A short video before this one taken for its ad | True, still open | Same fix. Without a key, videos the viewer opened are left out too. |
+| B1. Streams read during protected titles and long after an announcement | True | The option is off on a protected title. The announcement holds until a title answers without it. The 30 days after an undeclared ad stay: without announcement there is no other sign. |
+| B2. An empty first turn in the loader | True, and it also counted each such stream as "too large" in Activity | A stream that is only read starts at once. The loader test fails with the patch before and passes now. |
+| B3. Cost of 4K60 on ARMv7 | Not measurable here | Needs a TV. |
+| C1. A break cut short by the server | True, half closed in `918fe73` | The place of the stop on the timeline now serves when it does not tell how long the break ran. |
+| C2. A jump that lands over half a second early | True; the second ad played | The start of the next ad is kept from where the jump left. |
+
+The audit proposed to drop what is older than the title's own entry. It was not enough: a preloaded title is described while marks of the one before still arrive.
+
+**Checks.** 119 Rust tests, Clippy, 557 TypeScript tests, types, lint, docs, loader, service and codec host tests, the 34 patches in order over the pinned Cobalt, 64 whole Chromium sessions, and eight embedded-ad sessions with the x86-64 and the emulated ARMv7 module. **Not verified:** no Cobalt build, no TV, no address or stream of the TV client.

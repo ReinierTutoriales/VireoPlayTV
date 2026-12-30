@@ -40,7 +40,7 @@ import {
   type Scheduler,
 } from '../../modules/playback/smart-skip.js';
 import { SmartSpeedModule } from '../../modules/playback/smart-speed.js';
-import { StitchedAdSkipper, type StitchedAdProgress } from '../../modules/playback/stitched-ad-skipper.js';
+import { type JoinedBreak, StitchedAdSkipper, type StitchedAdProgress, type StreamedAd } from '../../modules/playback/stitched-ad-skipper.js';
 import { FluxUpdateModule, type SupportedAbi } from '../../modules/update/flux-update.js';
 
 import { MediaSessionBinding } from './media-session-binding.js';
@@ -138,10 +138,14 @@ export interface VireoPlayRuntimeOptions {
   };
   /** An ad break reached the screen while FluxShield was on. */
   readonly onAdBreak?: () => void;
+  /** An ad is playing inside the video's own source. */
+  readonly onInsideBreak?: (video: HTMLVideoElement, contentLength: number) => void;
   /** Seconds the requested video lasts, by its own metadata, also while an ad is on screen. */
   readonly getContentLength?: () => number | undefined;
   /** The ad joined to the video that the player declares, with its position and length. */
-  readonly getStitchedAd?: (video: HTMLVideoElement) => StitchedAdProgress | undefined;
+  readonly getStitchedAd?: (video: HTMLVideoElement, contentLength: number) => StitchedAdProgress | undefined;
+  /** Seconds the joined ad on screen lasts, by what its stream declares. */
+  readonly getStreamedAd?: (video: HTMLVideoElement, at: JoinedBreak) => StreamedAd | undefined;
 }
 
 /**
@@ -271,9 +275,11 @@ export class VireoPlayRuntime {
       },
       isCounting: () => this.config.get().contentFilter.enabled,
       ...(options?.onAdBreak ? { onAdBreak: options.onAdBreak } : {}),
+      ...(options?.onInsideBreak ? { onInsideBreak: options.onInsideBreak } : {}),
       playerManaged: () => this.smartSpeed.isPlayerManaged,
       ...(options?.getContentLength ? { contentLength: options.getContentLength } : {}),
       ...(options?.getStitchedAd ? { stitchedAd: options.getStitchedAd } : {}),
+      ...(options?.getStreamedAd ? { streamedAd: options.getStreamedAd } : {}),
       holdSpeed: (held) => {
         this.smartSpeed.setHeld(held);
         if (held) this.ui.clearSkipPrompt();
@@ -731,6 +737,7 @@ export class VireoPlayRuntime {
             if (!count) return this.ui.text('shield.unavailable');
             const skipped = SKIP_REASONS.filter((name) => count(name) > 0)
               .map((name) => this.ui.text(`shield.${name}`, { count: count(name) }));
+            const inside = this.stitchedAds.adBreaksInsideVideo;
             const waits = count('streamWaitsCapped');
             const servers = count('mediaHostChanges');
             return [this.ui.text('shield.activity', {
@@ -743,6 +750,7 @@ export class VireoPlayRuntime {
               ads: this.stitchedAds.adBreaksShown,
               passed: this.stitchedAds.adsPassed,
             }),
+            ...(inside > 0 ? [this.ui.text('shield.insideVideo', { count: inside })] : []),
             ...(waits > 0 ? [this.ui.text('shield.capped', { count: waits })] : []),
             ...(servers > 0 ? [this.ui.text('shield.servers', { count: servers })] : []),
             ...(skipped.length > 0 ? [this.ui.text('shield.skipped', { skipped: skipped.join(', ') })] : []),

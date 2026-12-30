@@ -139,6 +139,7 @@ const EN = {
   'rules.notLoaded': 'FluxShield rules are not loaded',
   'shield.activity':
     'Requests: {examined} checked, {blocked} blocked, {marked} changed\nResponses: {cleaned} cleaned ({player} from the player), {unmatched} with nothing to remove\nAd breaks on screen: {ads}\nAds jumped over: {passed}',
+  'shield.insideVideo': 'Ad breaks inside the video itself: {count}',
   'shield.capped': 'Waits shortened: {count}',
   'shield.servers': 'Video servers replaced: {count}',
   'shield.skipped': 'Skipped: {skipped}',
@@ -374,6 +375,7 @@ const ES: Record<FluxMessageKey, string> = {
   'rules.notLoaded': 'Las reglas de FluxShield no están cargadas',
   'shield.activity':
     'Solicitudes: {examined} revisadas, {blocked} bloqueadas, {marked} modificadas\nRespuestas: {cleaned} limpiadas ({player} del reproductor), {unmatched} sin nada que quitar\nPausas publicitarias en pantalla: {ads}\nAnuncios saltados: {passed}',
+  'shield.insideVideo': 'Pausas dentro del propio video: {count}',
   'shield.capped': 'Esperas recortadas: {count}',
   'shield.servers': 'Servidores de video sustituidos: {count}',
   'shield.skipped': 'Omitidas: {skipped}',

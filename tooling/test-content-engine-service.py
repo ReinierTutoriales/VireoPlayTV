@@ -80,13 +80,15 @@ struct Value {
     std::map<std::string, double> numbers;
     void Set(const char* k, double v) { numbers[k] = v; }
     void Set(const char*, const char*) {}
+    void Set(const char*, const std::string& text) { videos = text; }
+    std::string videos;
     void Set(const char*, List) {}
   };
 };
 inline std::optional<std::string> WriteJson(const Value::Dict& d) {
   std::string out;
   for (const auto& [k, v] : d.numbers) if (v) out += k + "=" + std::to_string(int(v)) + " ";
-  return out;
+  return out + d.videos;
 }
 enum { TRIM_WHITESPACE, SPLIT_WANT_NONEMPTY };
 inline std::vector<std::string_view> SplitStringPiece(std::string_view, const char*, int, int) { return {}; }
@@ -130,7 +132,7 @@ using enum ContentEngineCounter;
 
 std::mutex mutex;
 std::condition_variable changed;
-bool hold = false, reading = false, released = false, marks = true;
+bool hold = false, reading = false, released = false, marks = true, streams = false;
 size_t rejected = 0;
 VireoplayResponseStatus next_status = VIREOPLAY_RESPONSE_UNCHANGED;
 
@@ -171,6 +173,14 @@ size_t vireoplay_request_max_growth(void) { return 4; }
 size_t vireoplay_settings_entry_max_growth(void) { return 0; }
 bool vireoplay_content_filter_stream_applies(const VireoplayContentFilter*, const char*) { return false; }
 bool vireoplay_content_filter_stream_rewrite(const VireoplayContentFilter*, const char* url, uint8_t*, size_t) { return std::strstr(url, "sabr=1"); }
+VireoplayStreamReader* vireoplay_stream_reader_create(const VireoplayContentFilter*, const char*, const char* options, bool held) {
+  static char reader; return held || (options && !std::strcmp(options, "ads.read-stream")) ? reinterpret_cast<VireoplayStreamReader*>(&reader) : nullptr;
+}
+size_t vireoplay_content_filter_stream_videos(const VireoplayContentFilter* filter, uint8_t* out, size_t) {
+  if (!filter || !streams) return 0;
+  std::memcpy(out, "ad:15000:0", 10);
+  return 10;
+}
 bool vireoplay_content_filter_request_applies(const VireoplayContentFilter*, const char* url, const char*) { return marks && (std::strstr(url, "v1/player") || std::strstr(url, "v1/get_watch")); }
 VireoplayResponseStatus vireoplay_content_filter_rewrite_request(const VireoplayContentFilter*, const char*, const char*, const uint8_t* body, size_t, uint8_t*, size_t, size_t* n) {
   *n = 1; return *body ? VIREOPLAY_RESPONSE_UNCHANGED : VIREOPLAY_RESPONSE_PRUNED;
@@ -299,8 +309,17 @@ int main() {
   assert(service->GetCountersJson().find("unmarkedContent=2 ") != std::string::npos);
   assert(service->GetCountersJson().find("unmarkedForm=2 ") != std::string::npos);
   marks = true;
+  // The videos of the streams come with the totals, and streams are read only while asked for.
+  streams = true;
+  assert(service->GetCountersJson().ends_with(" ad:15000:0"));
+  streams = false;
+  const GURL stream("https://a.googlevideo.com/videoplayback?sabr=1");
+  assert(!service->CreateStreamReader(stream, false) && service->CreateStreamReader(stream, true));
+  service->SetResponseOptions("ads.read-stream");
+  assert(service->CreateStreamReader(stream, false));
   // With FluxShield off nothing is counted.
   service->SetEnabled(false);
+  assert(!service->CreateStreamReader(stream, true));
   const std::string off = service->GetCountersJson();
   send();
   service->ShouldBlock(player, "", "", "");

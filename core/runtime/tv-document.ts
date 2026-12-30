@@ -1,6 +1,6 @@
 import { VIDEO_LEVELS, outputLevel } from '../configuration/video-quality.js';
 import { ChannelSequence, isNextButton, suggestedFrom, type SequenceVideo } from './channel-sequence.js';
-import { findAdStateElement, readStitchedAd, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
+import { MIN_JOINED_SEC, usableAd, findAdStateElement, readAdClock, readStitchedAd, showsAd, type StitchedAdProgress, TV_PLAYER_ELEMENT_ID } from '../../modules/playback/stitched-ad-skipper.js';
 import { CHANNEL_ID, isRecord, VIDEO_ID } from '../validation/media-input.js';
 import { CosmeticShield } from '../../modules/content/cosmetic-shield.js';
 import { brandingSourceChanged } from '../../modules/interface/clear-view.js';
@@ -19,6 +19,7 @@ import { DocumentCommandAdapter } from '../commands/document-command-adapter.js'
 import { TvCommandAdapter } from '../commands/tv-command-adapter.js';
 import { localizeSkipCategory } from '../../modules/interface/flux-strings.js';
 import { encodeResponseOptions } from '../../modules/content/response-options.js';
+import { announcesJoinedAds, findStreamedAd, READ_STREAM_MS, readStreamedMedia, type StreamedMedia } from '../../modules/playback/streamed-ads.js';
 import { StreamStartGuard } from '../../modules/content/stream-start-guard.js';
 import { effectiveVideoCodec, VireoPlayRuntime } from './vireoplay-runtime.js';
 import { alternateAudioRole, currentAudioTrackId, findPlayerApi, findPlayerWith } from './player-api.js';
@@ -100,7 +101,7 @@ function releaseDocument(doc: Document): void {
 }
 
 interface WindowWithNativeBridge extends Window {
-  readonly VireoPlayNativeBridge?: {
+  VireoPlayNativeBridge?: {
     getPlaybackOutputJson?: () => string;
     getDeviceCapabilitiesJson?: () => string;
     isContentEngineEnabled?: () => boolean;
@@ -125,6 +126,17 @@ interface WindowWithNativeBridge extends Window {
 }
 
 type NativeBridgeObject = NonNullable<WindowWithNativeBridge['VireoPlayNativeBridge']>;
+
+/**
+ * Keeps the native bridge for this bundle and takes it off the page, before any page script when the
+ * bundle runs at document start. It narrows who can turn FluxShield off; a frame of the same origin
+ * still gets its own bridge, so it is no security boundary.
+ */
+function takeNativeBridge(view: WindowWithNativeBridge): NativeBridgeObject | undefined {
+  const bridge = view.VireoPlayNativeBridge;
+  Reflect.deleteProperty(view, 'VireoPlayNativeBridge');
+  return bridge;
+}
 
 const SUPPORTED_ABIS: readonly SupportedAbi[] = ['arm64-v8a', 'armeabi-v7a', 'x86'];
 const HARDWARE_CODECS: readonly VideoCodecPreference[] = ['av1', 'vp9', 'avc'];
@@ -394,11 +406,25 @@ function snapshotMirror(bridge: NativeBridgeObject | undefined): SettingsSnapsho
 interface PlayerStatsElement extends Element {
   getStatsForNerds?: () => { resolution?: string; codecs?: string; bandwidth_kbps?: unknown; debug_info?: unknown } | undefined;
   getProgressState?: () => unknown;
+  getAdState?: () => unknown;
+  /** With 2, the clock of the ad on screen. */
+  getCurrentTime?: (kind: number) => unknown;
+  getDuration?: (kind: number) => unknown;
   getVideoData?: () => { video_id?: unknown } | undefined;
   getAvailableQualityLevels?: () => unknown;
   setPlaybackQualityRange?: (minQuality: string, maxQuality: string) => void;
   seekTo?: (seconds: number, allowSeekAhead: boolean) => void;
   loadVideoById?: (videoId: string, startSeconds: number) => void;
+}
+
+/** The capital words that open the player's report, such as `SSAP, AD`; nothing else of it is kept. */
+function adMark(report: unknown): string {
+  return typeof report === 'string' ? /^[A-Z]{1,12}(?:, [A-Z]{1,12})?\b/.exec(report)?.[0] ?? 'other' : 'none';
+}
+
+/** A number for the log, to a tenth. */
+function tenths(value: unknown): number | undefined {
+  return typeof value === 'number' ? Math.round(value * 10) / 10 : undefined;
 }
 
 /** A speed held this long is the viewer's choice; steps on the way to it change nothing. */
@@ -413,6 +439,13 @@ const LOSSY_WINDOWS = 2;
 const FPS_PROBE_FRAMES = 12;
 /** Frame callbacks one measurement may use before it gives up. */
 const MAX_FPS_PROBE_CALLBACKS = 48;
+
+/** Until when the combined video start stays closed (StreamStartMemory). */
+const STREAM_START_KEY = 'vireoplay.stream-start.v1';
+/** Until when every stream is read for the ads joined to it (streamed-ads.ts). */
+const READ_STREAM_KEY = 'vireoplay.read-stream.v1';
+/** How long the videos of the streams are kept before they are asked for again during an ad. */
+const STREAMED_VIDEOS_MS = 1000;
 
 /** Route video ids kept to recognize an element that still holds an earlier video. */
 const MAX_RECENT_ROUTE_IDS = 8;
@@ -441,6 +474,7 @@ export function activateTvDocument(view: Window): void {
 
   const doc = view.document;
   if (!claimDocument(doc)) return;
+  const nativeBridge = takeNativeBridge(view);
   try {
     holdAccountQuestion(view.localStorage);
   } catch {
@@ -452,13 +486,13 @@ export function activateTvDocument(view: Window): void {
     const hooked = disablePlayerResizeAnimation(view, (flag) => {
       serverFlag = flag;
     });
-    doc.addEventListener('DOMContentLoaded', () => startTvRuntime(view, doc, {
+    doc.addEventListener('DOMContentLoaded', () => startTvRuntime(view, doc, nativeBridge, {
       injection: 'document-start',
       resizeFlagFromServer: () => (hooked ? serverFlag : 'set-before-hook'),
     }), { once: true });
     return;
   }
-  startTvRuntime(view, doc, { injection: 'late', resizeFlagFromServer: () => 'not-hooked' });
+  startTvRuntime(view, doc, nativeBridge, { injection: 'late', resizeFlagFromServer: () => 'not-hooked' });
 }
 
 /** How the bundle reached this document, for the start diagnostic line. */
@@ -473,9 +507,14 @@ function nativeDiagnosticLog(bridge: NativeBridgeObject | undefined): Diagnostic
   return createDiagnosticLog(typeof write === 'function' ? (line) => write.call(bridge, line) : undefined);
 }
 
-function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): void {
-
-  const nativeBridge = (view as WindowWithNativeBridge).VireoPlayNativeBridge;
+function startTvRuntime(
+  view: Window,
+  doc: Document,
+  earlyBridge: NativeBridgeObject | undefined,
+  arrival: DocumentArrival,
+): void {
+  // The engine can add it after the document-start scripts ran.
+  const nativeBridge = earlyBridge ?? takeNativeBridge(view);
   const log = nativeDiagnosticLog(nativeBridge);
   const bridgeContext = (): {
     readonly origin: string;
@@ -652,9 +691,33 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     getBridgeContext: bridgeContext,
     onDiagnosticError: (message) => log('module.error', { message }),
     onAdBreak: () => streamStart.noteAdBreak(),
+    // What the player tells about this ad, to know which condition of the jump it misses.
+    onInsideBreak: (video, length) => {
+      if (!video.mediaKeys && protectedTitle === null && Number.isFinite(video.duration) &&
+          video.duration - length >= MIN_JOINED_SEC && !declaredAd(video, length)) askForStreams();
+      log('ads.inside', {
+        ...runtime.stitchedAds.jumpStats,
+        protected: Boolean(video.mediaKeys) || protectedTitle !== null,
+        ...readPlayer(video, 'getStatsForNerds', (player) => ({ mark: adMark(player.getStatsForNerds?.()?.debug_info) })),
+        ...readPlayer(video, 'getProgressState', (player) => {
+          const progress = player.getProgressState?.();
+          return isRecord(progress) ? { position: tenths(progress['current']), adLength: tenths(progress['duration']) } : {};
+        }),
+        ...readPlayer(video, 'getAdState', (player) => ({ state: tenths(player.getAdState?.()) })),
+        extra: tenths(video.duration - length),
+        start: streamStart.state,
+        named: ((id) => id === null ? 'none' : id === currentTitle ? 'video' : 'other')(readPlayerVideoId(video)),
+        streamed: [
+          ...streamedMedia().videos.map(({ id, length }) => `${id === currentTitle ? 'video' : 'other'}:${tenths(length)}`),
+          ...streamedMedia().breaks.map(({ start, length, exact }) => `${exact ? 'ad' : 'break'}:${tenths(start)}+${tenths(length)}`),
+        ].join(' '),
+        announced: joinedAds.announced && joinedAds.title === currentTitle,
+      });
+    },
     getContentLength: () => contentLength(),
-    getStitchedAd: (video) => readPlayer(video, 'getProgressState', (player) =>
-      readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.())) ?? undefined,
+    getStitchedAd: (video, length) => declaredAd(video, length),
+    getStreamedAd: (video, at) => currentTitle === null ? undefined
+      : findStreamedAd(streamedMedia(), currentTitle, readPlayerVideoId(video), at),
     onOpenQueuedVideo: (item) => {
       const takeBack = channel.noteQueued(item.videoId);
       const opened = openVideo(item);
@@ -781,6 +844,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
   // Kept per title, not per session: on the TV client a range change reloads the media source of
   // the same title, which starts another session.
   let currentTitle: string | null = null;
+  let titleSince = 0;
   let adaptive = false;
   let adaptiveCeiling: string | undefined;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -803,11 +867,65 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
       return isRecord(status) && typeof status['status'] === 'string' && status['status'] !== 'OK';
     },
     canStart: canLoad,
+    memory: {
+      read: () => {
+        try { return Number(view.localStorage.getItem(STREAM_START_KEY)); } catch { return 0; }
+      },
+      write: (until) => {
+        try {
+          if (until > 0) view.localStorage.setItem(STREAM_START_KEY, String(until));
+          else view.localStorage.removeItem(STREAM_START_KEY);
+        } catch { /* Without storage it is learned again. */ }
+      },
+    },
   });
+  /** The ad joined to the video, with where it is, when the player tells it. */
+  const declaredAd = (video: HTMLVideoElement, length: number): StitchedAdProgress | undefined =>
+    readPlayer(video, 'getProgressState', (player) =>
+      usableAd(readStitchedAd(player.getStatsForNerds?.(), player.getProgressState?.()), video.duration, length)) ??
+    readPlayer(video, 'getAdState', (player) =>
+      usableAd(readAdClock(player.getAdState?.(), player.getCurrentTime?.(2), player.getDuration?.(2)), video.duration, length)) ?? undefined;
+  let streamed: { at: number; media: StreamedMedia } = { at: -Infinity, media: { videos: [], breaks: [] } };
+  /** What the streams of this title carried, read only while an ad plays inside it. */
+  const streamedMedia = (): StreamedMedia => {
+    const now = Date.now();
+    if (now - streamed.at >= STREAMED_VIDEOS_MS || now < streamed.at) {
+      let counters: string | undefined;
+      try { counters = nativeBridge?.getContentEngineCounters?.(); } catch { /* The ad plays. */ }
+      streamed = { at: now, media: readStreamedMedia(counters, { id: currentTitle ?? '', openMs: now - titleSince, recent: recentRouteIds }) };
+    }
+    return streamed.media;
+  };
+  let readStreamsUntil = 0;
+  try {
+    const until = Number(view.localStorage.getItem(READ_STREAM_KEY));
+    if (until - Date.now() <= READ_STREAM_MS) readStreamsUntil = until;
+  } catch { /* Without storage it is learned again. */ }
+  /** Reads every stream for 30 days: an ad came inside a video and the player did not tell where. */
+  const askForStreams = (): void => {
+    const now = Date.now();
+    const active = readStreamsUntil > now;
+    readStreamsUntil = now + READ_STREAM_MS;
+    try { view.localStorage.setItem(READ_STREAM_KEY, String(readStreamsUntil)); } catch { /* As above. */ }
+    if (!active && !joinedAds.announced) void syncResponseOptions();
+  };
+  /** Whether the last title that answered was announced with joined ads. */
+  let joinedAds = { title: '', announced: false };
+  /**
+   * Reads every stream from a title announced with joined ads until one that is not. The next title
+   * keeps the reading until it answers, because its stream can start before that.
+   */
+  const noteJoinedAds = (title: string, response: Readonly<Record<string, unknown>>): void => {
+    const announced = announcesJoinedAds(response);
+    if (joinedAds.title === title && (joinedAds.announced || !announced)) return;
+    const changed = joinedAds.announced !== announced;
+    joinedAds = { title, announced };
+    if (changed) void syncResponseOptions();
+  };
   const stall = new StallWatch({
     canRecover: (video) => currentTitle !== null && protectedTitle === null && !video.mediaKeys && video.isConnected &&
       !video.paused && !video.ended && video.error === null && doc.visibilityState !== 'hidden' &&
-      view.navigator?.onLine !== false && !findAdStateElement(video)?.classList.contains('ad-showing') &&
+      view.navigator?.onLine !== false && !showsAd(findAdStateElement(video)) &&
       (runtime.player.getActiveVideo() === video || (video.readyState === 0 && playsTitle(video) === true)),
     seek: (video) => {
       const player = findPlayer(video, 'seekTo');
@@ -1222,6 +1340,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     if (!id || protectedTitle === id) return;
     const response = readPlayerMetadata(doc, id)?.response;
     if (!response) return;
+    noteJoinedAds(id, response);
     contentLength(); // An ad's own response can replace this one before the first time update.
     if (protectedStreams(response['streamingData'])) {
       sync();
@@ -1310,9 +1429,15 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     const current = new URL(view.location.href);
     const id = current.pathname === '/tv' || current.pathname.startsWith('/tv/')
       ? watchId(current) : null;
-    if (protectedTitle !== id) protectedTitle = null;
+    if (protectedTitle !== null && protectedTitle !== id) {
+      protectedTitle = null;
+      void syncResponseOptions();
+    }
     if (currentTitle !== id) {
       currentTitle = id;
+      runtime.stitchedAds.changeTitle();
+      titleSince = Date.now();
+      streamed = { at: -Infinity, media: { videos: [], breaks: [] } };
       streamStart.watch(id);
       stall.newTitle();
       adaptive = false;
@@ -1329,10 +1454,12 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     if (id && video && holdsEarlierVideo(video, id)) video = null;
     // A route-matched response can disappear before the new element has metadata.
     const metadata = id ? readPlayerMetadata(doc, id) : null;
+    if (id && metadata) noteJoinedAds(id, metadata.response);
     const streams = metadata?.response['streamingData'];
     if (id && protectedTitle !== id && (video?.mediaKeys || (video && encryptedElements.get(video) === id) ||
         protectedStreams(streams))) {
       protectedTitle = id;
+      void syncResponseOptions();
       cancelRecovery();
       // Before its first media request, so the previous title's range never picks its format.
       const player = video && findPlayer(video, 'setPlaybackQualityRange');
@@ -1458,6 +1585,8 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     log('runtime.stop', { persisted: event.persisted });
     flushSettingsCopy();
     releaseDocument(doc);
+    // A document that comes back starts again from the same bridge.
+    if (nativeBridge) (view as WindowWithNativeBridge).VireoPlayNativeBridge = nativeBridge;
     if (event.persisted) {
       view.addEventListener('pageshow', () => activateTvDocument(view), { once: true });
     }
@@ -1527,7 +1656,9 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
     const noSync = (): Promise<void> => Promise.resolve();
     syncResponseOptions = nativeBridge
       ? latestValueSync(
-          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed'),
+          () => encodeResponseOptions(runtime.config.get().contentFilter, streamStart.state === 'closed', streamStart.adReports, 
+            // A protected title is never jumped, so its stream is not worth copying.
+            protectedTitle === null && (joinedAds.announced || readStreamsUntil > Date.now())),
           async (options) => {
             const result = await runtime.bridge.setResponseOptions(bridgeContext(), options);
             return result.ok && result.data === true;
@@ -1697,7 +1828,7 @@ function startTvRuntime(view: Window, doc: Document, arrival: DocumentArrival): 
           // Only a title that fails before its metadata says how it starts: not a preview, an ad, a lost
           // connection or a fault in the middle of a video.
           if (target.error && target.readyState === 0 && canLoad() &&
-              !findAdStateElement(target)?.classList?.contains('ad-showing') &&
+              !showsAd(findAdStateElement(target)) &&
               playsTitle(target) === true) streamStart.noteError();
         }
       },

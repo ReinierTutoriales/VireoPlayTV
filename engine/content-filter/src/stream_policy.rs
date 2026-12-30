@@ -131,7 +131,7 @@ fn plan(body: &[u8], cap_ms: u32) -> Option<Vec<(usize, usize)>> {
 /// Part header integer: the leading one bits of the first byte give the count of following
 /// bytes (0 to 4), and the following bytes are little endian. With four following bytes the
 /// first byte carries no value bits.
-fn read_part_varint(body: &[u8], pos: usize) -> Option<(u64, usize)> {
+pub(crate) fn read_part_varint(body: &[u8], pos: usize) -> Option<(u64, usize)> {
     let first = *body.get(pos)?;
     let extra = first.leading_ones().min(4) as usize;
     let bytes = body.get(pos + 1..pos + 1 + extra)?;
@@ -189,7 +189,7 @@ fn policy_edits(
 }
 
 /// Protobuf base-128 varint of at most ten bytes.
-fn read_varint(bytes: &[u8], mut pos: usize) -> Option<(u64, usize)> {
+pub(crate) fn read_varint(bytes: &[u8], mut pos: usize) -> Option<(u64, usize)> {
     let mut value = 0u64;
     for shift in (0..70).step_by(7) {
         let byte = *bytes.get(pos)?;

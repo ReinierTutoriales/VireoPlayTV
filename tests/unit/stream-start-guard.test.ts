@@ -5,7 +5,8 @@ describe('StreamStartGuard', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  function setup() {
+  function setup(kept = 0) {
+    const store = { until: kept };
     const world = { started: false, visible: true, unavailable: false };
     const changes: string[] = [];
     const guard = new StreamStartGuard({
@@ -13,8 +14,15 @@ describe('StreamStartGuard', () => {
       hasStarted: () => world.started,
       canStart: () => world.visible,
       isUnavailable: () => world.unavailable,
+      memory: { read: () => store.until, write: (until) => { store.until = until; } },
     });
-    return { guard, world, changes };
+    const play = (title: string, ad = false): void => {
+      world.started = true;
+      guard.watch(title);
+      if (ad) guard.noteAdBreak();
+      vi.advanceTimersByTime(STREAM_START_TIMEOUT_MS);
+    };
+    return { guard, world, changes, store, play };
   }
 
   it('changes nothing and sets no timer while no ad is seen', () => {
@@ -91,5 +99,71 @@ describe('StreamStartGuard', () => {
     guard.watch('b');
     vi.advanceTimersByTime(STREAM_START_TIMEOUT_MS);
     expect(guard.state).toBe('closed');
+  });
+
+  const DAY = 86_400_000;
+
+  it('keeps the way closed for a day once three videos start without ads', () => {
+    const { guard, store, play } = setup();
+    play('seen', true);
+    play('a');
+    play('b');
+    expect(store.until).toBe(0);
+    play('c');
+    const until = store.until;
+    expect(until - Date.now()).toBe(DAY);
+    play('d');
+    expect(store.until, 'not renewed').toBe(until);
+    expect(guard.state).toBe('closed');
+
+    const next = setup(until);
+    expect(next.guard.state).toBe('closed');
+    for (const title of ['e', 'f', 'g', 'h']) next.play(title);
+    expect(next.store.until, 'a kept closure is tried again when it ends').toBe(until);
+    vi.advanceTimersByTime(DAY);
+    expect(setup(until).guard.state).toBe('open');
+  });
+
+  it('forgets a kept closure on a failed start, on an ad, and when the clock is wrong', () => {
+    const failed = setup(Date.now() + DAY);
+    failed.guard.watch('a');
+    vi.advanceTimersByTime(STREAM_START_TIMEOUT_MS);
+    expect(failed.guard.state).toBe('withdrawn');
+    expect(failed.store.until).toBe(0);
+
+    const seen = setup(Date.now() + DAY);
+    seen.play('a', true);
+    expect(seen.store.until).toBe(0);
+
+    expect(setup(Date.now() + 2 * DAY).guard.state).toBe('open');
+    expect(setup(NaN).guard.state).toBe('open');
+  });
+
+  it('reports ads that go on in different videos asked for with the way closed', () => {
+    const { guard, changes, play } = setup();
+    play('first', true);
+    guard.noteAdBreak(); // Same video, asked for before the closure.
+    play('a', true);
+    guard.noteAdBreak();
+    expect(guard.adReports, 'one video is no proof').toBe(0);
+    play('b', true);
+    expect(guard.adReports).toBe(1);
+    expect(changes).toEqual(['closed:ad', 'closed:marked-ads']);
+    for (let i = 0; i < 40; i += 1) play(`v${i}`, true);
+    expect(guard.adReports).toBe(8);
+    expect(changes).toHaveLength(9);
+  });
+
+  it('reports nothing once the way is open again', () => {
+    const { guard, world } = setup();
+    guard.noteAdBreak();
+    guard.watch('a');
+    guard.noteError();
+    world.started = true;
+    for (const title of ['b', 'c', 'd']) {
+      guard.watch(title);
+      guard.noteAdBreak();
+    }
+    expect(guard.adReports).toBe(0);
   });
 });

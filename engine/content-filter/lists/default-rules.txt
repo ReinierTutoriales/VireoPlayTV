@@ -62,11 +62,43 @@
 @@||accounts.google.com^
 @@||ytimg.com^
 @@||youtubei.googleapis.com^
+! The beacons on the excepted hosts, by exact address: a video address can carry the same text.
+||googlevideo.com/client_204^$important
+||googlevideo.com/csi_204^$important
+||googlevideo.com/gen_204^$important
+||ytimg.com/client_204^$important
+||ytimg.com/csi_204^$important
+||ytimg.com/gen_204^$important
+||accounts.google.com/client_204^$important
+||accounts.google.com/csi_204^$important
+||accounts.google.com/gen_204^$important
+||accounts.google.com/log^$important
+||youtubei.googleapis.com/client_204^$important
+||youtubei.googleapis.com/csi_204^$important
+||youtubei.googleapis.com/gen_204^$important
 ! The same API on its own host: its ad and telemetry endpoints stay blocked over that exception.
 ||youtubei.googleapis.com/youtubei/v1/log_event^$important
 ||youtube.googleapis.com/youtubei/v1/log_event^
 ||youtubei.googleapis.com/youtubei/v1/player/ad_break^$important
 ||youtube.googleapis.com/youtubei/v1/player/ad_break^
+||youtubei.googleapis.com/api/stats/ads^$important
+||youtubei.googleapis.com/api/stats/qoe^$important
+||youtubei.googleapis.com/ptracking^$important
+||youtubei.googleapis.com/pcs/activeview^$important
+||youtube.googleapis.com/api/stats/ads^
+||youtube.googleapis.com/api/stats/qoe^
+||youtube.googleapis.com/ptracking^
+||youtube.googleapis.com/pcs/activeview^
+||youtubei.googleapis.com/error_204^$important
+||youtubei.googleapis.com/player_204^$important
+||youtubei.googleapis.com/cspreport^$important
+||youtubei.googleapis.com/get_midroll_info^$important
+||youtubei.googleapis.com/pagead/$important,script,xmlhttprequest,image,subdocument,ping,other
+||youtube.googleapis.com/error_204^
+||youtube.googleapis.com/player_204^
+||youtube.googleapis.com/cspreport^
+||youtube.googleapis.com/get_midroll_info^
+||youtube.googleapis.com/pagead/$script,xmlhttprequest,image,subdocument,ping,other
 
 ! Pure-CSS cosmetic hiding for the TV ad slot element present in the current client (no executable scriptlets).
 ! Ad data is removed from responses by the prune rules below; this is a fallback. User-choice
@@ -112,6 +144,11 @@ www.youtube.com##ytlr-tv-masthead-renderer
 ! 500 ms. The cap still spaces requests if the server keeps answering with a wait.
 !         !vf-sabr backoff-max <ms>
 !vf-sabr backoff-max 500
+! Ads joined to the video. The stream itself declares the id and the exact length of every video it
+! carries, which tells where such an ad ends when the player does not. The option is on only after
+! an ad played inside a video and the player did not declare it: docs/adr/0008.
+!         !vf-stream-videos read if <option>
+!vf-stream-videos read if ads.read-stream
 ! Player request. With its ad schedules removed, the server can still expect a preroll and hold
 ! the media for it. The request is marked as playback without ads, except with ads.fast-forward,
 ! where the player runs its ads.

@@ -110,6 +110,38 @@ bool vireoplay_content_filter_stream_rewrite(const VireoplayContentFilter* filte
                                              uint8_t* body,
                                              size_t length);
 
+// Reads which videos a streaming response carries (`!vf-stream-videos read if <option>`): the id and
+// exact length the server declares for each one, ads joined to the stream included.
+typedef struct VireoplayStreamReader VireoplayStreamReader;
+
+// Starts reading the response to `url`, or returns NULL when the active snapshot does not ask for
+// it. `held` tells that the caller copies this response anyway; otherwise the option of the rule has
+// to be in `options`. The reader may outlive `filter`.
+VireoplayStreamReader* vireoplay_stream_reader_create(const VireoplayContentFilter* filter,
+                                                      const char* url,
+                                                      const char* options,
+                                                      bool held);
+
+// Reads the next bytes of the response, in order, without changing them. Timed segments use up to
+// 4096 prefix bytes each for EMSG, at most four per reader. NULL is valid and does nothing.
+void vireoplay_stream_reader_read(VireoplayStreamReader* reader,
+                                  const uint8_t* bytes,
+                                  size_t length);
+
+// Frees a reader. NULL is valid.
+void vireoplay_stream_reader_destroy(VireoplayStreamReader* reader);
+
+// Writes the videos read lately as comma-separated `id:length:age:stream`, oldest first, then the ad
+// breaks the server marked on the timeline as `+start:length:age:stream` and the ads it placed one by
+// one as `=start:length:age:stream`, then the ads told by the segments of a video as
+// `!title:start:length:age:stream`. Times are milliseconds, a
+// length of 0 is not known yet, and the stream is a hexadecimal key of the playback, 0 when its
+// address does not tell it. Returns the bytes written: 0 when there are none or `out_cap` is too
+// small (4096 always fits).
+size_t vireoplay_content_filter_stream_videos(const VireoplayContentFilter* filter,
+                                              uint8_t* out_buf,
+                                              size_t out_cap);
+
 // Largest player request body, in bytes, that vireoplay_content_filter_rewrite_request reads.
 size_t vireoplay_request_max_bytes(void);
 

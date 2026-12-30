@@ -74,6 +74,21 @@ const SLEEP_AT_END = `
       for (let i = 0; i < 4; i += 1) await host.tap('ArrowRight');
       host.send('flux.ui.toggleSettings');`;
 
+/** Runs into an ad joined at `from` and reports whether only it was passed over. */
+const EMBEDDED = (from, to) => `
+  const video = host.video();
+  await host.until(() => video.currentTime > 0.1);
+  if (${from} > 2) video.currentTime = ${from} - 1.5;
+  let last = video.currentTime, watched = 0, landed = 0;
+  video.addEventListener('timeupdate', () => {
+    const now = video.currentTime;
+    if (now >= ${from} && now < ${to}) watched += Math.max(0, Math.min(1, now - last));
+    if (now - last > 1) landed = now;
+    last = now;
+  });
+  await host.until(() => video.currentTime > ${to} + 1, 15000);
+  return { onlyAd: landed > ${from} && landed <= ${to} + 0.3, adLeft: landed >= ${to} - 1.2, watchedAd: watched < 5 };`;
+
 export const scenarios = [
   {
     name: 'queue: natural end',
@@ -492,6 +507,155 @@ export const scenarios = [
     expect: { landed: 25, opened: ['queued00001'], hostEnds: 0 },
   },
   {
+    name: 'embedded ad known only from the events of its three MP4 segments',
+    native: true,
+    // Without the native reader, simulate the merged interval returned by the bridge.
+    simulatedStream: 'requested00:0:0:1,!requested00:10000:15000:0:1',
+    stream: [10, 15, 20].map((at) => ({ title: 'requested00', pieces: [['adAAAAAAAAA', 5, at - 10]], at, seconds: 5 })),
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ad in WebM that ends inside a segment: the video that follows is kept',
+    native: true,
+    simulatedStream: 'requested00:0:0:1,!requested00:10000:12000:0:1',
+    stream: [[10, [['adAAAAAAAAA', 5, 0]]], [15, [['adAAAAAAAAA', 5, 5]]], [20, [['adAAAAAAAAA', 2, 10], ['requested00', 3, 10]]]]
+      .map(([at, pieces]) => ({ title: 'requested00', pieces, at, seconds: 5, webm: true })),
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 12, undeclared: true } },
+    run: EMBEDDED(10, 22),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ads the server places one by one: both passed over, the video kept',
+    native: true,
+    simulatedStream: 'requested00:40000:0:1,=10000:9000:0:1,=19000:6000:0:1',
+    stream: [['requested00', 40], { playback: 'own', at: 0, seconds: 40 }, { playback: 'one', at: 10, seconds: 9 }, { playback: 'two', at: 19, seconds: 6 }],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ad the player does not declare: passed over by what its stream says',
+    native: true,
+    stream: [['requested00', 40], ['adAAAAAAAAA', 15]],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ad with the main clock returned for ad timing',
+    native: true,
+    stream: [['requested00', 40], ['adAAAAAAAAA', 15]],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true, videoClock: true } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ads before the video: each one passed over, and none of the video',
+    native: true,
+    stream: [['adAAAAAAAAA', 15], ['adBBBBBBBBB', 6], ['requested00', 40]],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 0, seconds: 21, undeclared: true } },
+    run: EMBEDDED(0, 21),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded break the server marks, entered by a seek: passed over whole',
+    native: true,
+    stream: [['requested00', 40], { at: 10, seconds: 21 }],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 21, undeclared: true } },
+    run: `
+      const video = host.video();
+      await host.until(() => video.currentTime > 0.1);
+      video.currentTime = 14;
+      await host.until(() => video.currentTime > 25, 5000);
+      const landed = video.currentTime;
+      await host.wait(2500);
+      return { landed: landed >= 30.9 && landed < 31.5, plays: video.currentTime - landed < 4 };`,
+    expect: { landed: true, plays: true },
+  },
+  {
+    name: 'embedded breaks in two places of a video: each passed over, and what is between them kept',
+    native: true,
+    stream: [['requested00', 40], { at: 3, seconds: 12 }, { at: 18, seconds: 9 }],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { spots: [{ at: 3, seconds: 12 }, { at: 18, seconds: 9 }], undeclared: true } },
+    run: `
+      const video = host.video();
+      const landed = [];
+      let last = 0;
+      video.addEventListener('timeupdate', () => {
+        const now = video.currentTime;
+        if (now - last > 1) landed.push(Math.round(now));
+        last = now;
+      });
+      await host.until(() => video.currentTime > 28, 20000);
+      return { landed };`,
+    expect: { landed: [15, 27] },
+  },
+  {
+    name: 'first embedded ad on a TV, in a video announced with joined ads: passed over',
+    native: true,
+    stream: [['requested00', 40], { at: 10, seconds: 15 }],
+    page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 15, undeclared: true },
+      playerConfig: { daiConfig: { enableServerStitchedDai: true } } },
+    run: EMBEDDED(10, 25),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ads: streams are not read on a protected title, and are again after it',
+    native: true,
+    stream: [['requested00', 40]],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { protected: ['requested00'] },
+    run: `
+      const reads = () => (window.nativeOptions ?? '').includes('ads.read-stream');
+      await host.until(() => host.video().currentTime > 0.5);
+      const during = reads();
+      await host.queue('queued00001');
+      await host.seekFromEnd(0);
+      await host.until(() => host.opened().length > 0);
+      return { during, after: await host.until(reads) };`,
+    expect: { during: false, after: true },
+  },
+  {
+    name: 'embedded ad with a stream that does not add up: it plays, and the video stays whole',
+    native: true,
+    stream: [['requested00', 40], ['adAAAAAAAAA', 9]],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    page: { lengths: { requested00: 40 }, joined: { at: 3, seconds: 5, undeclared: true } },
+    run: `
+      const jumps = [];
+      let last = 0;
+      host.video().addEventListener('timeupdate', () => {
+        const now = host.video().currentTime;
+        if (now - last > 1) jumps.push(now);
+        last = now;
+      });
+      await host.until(() => host.video().currentTime > 9, 14000);
+      return { jumps, reached: host.video().currentTime > 9 };`,
+    expect: { jumps: [], reached: true },
+  },
+  {
+    name: 'first undeclared embedded ad: from then on every stream is read',
+    native: true,
+    stream: [['requested00', 40], ['adAAAAAAAAA', 15]],
+    page: { lengths: { requested00: 40 }, joined: { at: 1, seconds: 15, undeclared: true } },
+    run: `
+      const before = window.nativeOptions ?? '';
+      await host.until(() => (window.nativeOptions ?? '').includes('ads.read-stream'), 6000);
+      return { before: before.includes('ads.read-stream'), after: window.nativeOptions.includes('ads.read-stream'),
+        kept: Number(localStorage.getItem('vireoplay.read-stream.v1')) > Date.now() + 29 * 86_400_000 };`,
+    expect: { before: false, after: true, kept: true },
+  },
+  {
     name: 'channel: from Home, playback stays with the channel that is on',
     page: { author: 'Mine', suggested: [['other000001', 'Other'], ['mine0000001', 'Mine'], ['other000002', 'Other'], ['mine0000002', 'Mine']] },
     run: `
@@ -616,6 +780,24 @@ export const scenarios = [
       return host.walkMenu();`,
     expect: { pages: 17, faults: [] },
   }))),
+  {
+    name: 'bridge: scripts of the page do not find it, and the menu still reads it',
+    native: true,
+    page: { lengths: { requested00: 600 } },
+    run: `
+      const found = 'VireoPlayNativeBridge' in window;
+      await host.playing('requested00');
+      host.send('flux.ui.toggleSettings');
+      await host.wait(80);
+      document.querySelector('[data-page="Ads"]').click();
+      await host.wait(80);
+      document.querySelector('[data-id="page.Activity"]').click();
+      await host.wait(80);
+      document.querySelector('[data-id="contentFilter.activity"]').click();
+      await host.wait(150);
+      return { found, reads: /1[.,]?234/.test(document.body.textContent) };`,
+    expect: { found: false, reads: true },
+  },
   {
     name: 'menu: an open page follows what changes behind it',
     page: { author: 'Mine', lengths: { requested00: 600 } },

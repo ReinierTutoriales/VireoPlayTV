@@ -1796,8 +1796,9 @@ it('passes over an ad joined to the video with the position the player reports',
     const current = getConfig.call(this);
     return { ...current, contentFilter: { ...current.contentFilter, enabled: true } };
   });
+  const lines: string[] = [];
   const player = {
-    getStatsForNerds: () => ({ debug_info: 'SSAP, AD, 1 of 1' }),
+    getStatsForNerds: () => ({ debug_info: 'SSAP, AD, 1 of 1 abcDEF12345' }),
     getProgressState: () => ({ current: video.currentTime, duration: 15, loaded: 15 }),
     getPlayerResponse: () => ({ videoDetails: { videoId: 'abcDEF12345', lengthSeconds: '600' } }),
     classList: { contains: (name: string) => name === 'ad-showing' },
@@ -1811,6 +1812,7 @@ it('passes over an ad joined to the video with the position the player reports',
   });
   const view = Object.assign(new EventTarget(), {
     location: { href: 'https://www.youtube.com/tv#/watch?v=abcDEF12345' }, document: doc,
+    VireoPlayNativeBridge: { logDiagnostic: (line: string) => lines.push(line) > 0 },
   });
   Object.assign(view, { top: view });
   vi.useFakeTimers();
@@ -1822,6 +1824,10 @@ it('passes over an ad joined to the video with the position the player reports',
       video.dispatchEvent(new Event('timeupdate'));
     }
     expect(video.currentTime).toBe(15);
+    // One line per break, with none of the player's own text beyond the mark.
+    expect(lines.filter((line) => line.startsWith('ads.inside'))).toEqual([
+      'ads.inside attempts=0 confirmed=0 unconfirmed=0 returns=0 protected=false mark="SSAP, AD" position=1.8 adLength=15 extra=15 start=closed named=none streamed="" announced=false',
+    ]);
   } finally {
     vi.useRealTimers();
     view.dispatchEvent(new Event('pagehide'));

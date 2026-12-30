@@ -1,4 +1,5 @@
-"""Run the second-host logic of the content engine, taken from the patches, on a simulated clock.
+"""Run the request loader of the content engine, taken from the patches, on a simulated clock: its
+second host, and the reading of a stream as it goes by.
 
 The Chromium types are small stand-ins: messages are delivered in order from a queue and a closed
 pipe reports to its other end. What runs is the product's own loader and host selection.
@@ -63,10 +64,19 @@ struct Location {};
 #define MOJO_HANDLE_SIGNAL_PEER_CLOSED 2
 #define MOJO_WATCH_CONDITION_SATISFIED 1
 #define MOJO_READ_DATA_FLAG_NONE 0
+#define MOJO_WRITE_DATA_FLAG_NONE 0
+#define MOJO_HANDLE_SIGNAL_WRITABLE 4
 using MojoResult = int;
 
+#include <strings.h>
 namespace base {
+inline bool EqualsCaseInsensitiveASCII(const std::string& a, const char* b) {
+  return strcasecmp(a.c_str(), b) == 0;
+}
 template <typename T, size_t N = std::dynamic_extent> using span = std::span<T, N>;
+inline span<const uint8_t> as_byte_span(const std::string& s) {
+  return {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+}
 template <typename T> struct NoDestructor {
   T* value = new T();
   T& operator*() { return *value; }
@@ -220,7 +230,10 @@ inline GURL AppendQueryParameter(const GURL& u, std::string_view k, std::string_
 struct HttpRequestHeaders {
   static constexpr char kPostMethod[] = "POST";
   static constexpr char kContentLength[] = "Content-Length";
-  std::optional<std::string> GetHeader(std::string_view) const { return std::nullopt; }
+  std::optional<std::string> encoding;
+  std::optional<std::string> GetHeader(std::string_view name) const {
+    return name == "Content-Encoding" ? encoding : std::nullopt;
+  }
   void RemoveHeader(std::string_view) {}
 };
 struct HttpResponseHeaders { int response_code() const { return 200; } };
@@ -308,42 +321,97 @@ template <typename T> struct ReceiverSet {
   template <typename F> void set_disconnect_handler(F f) { gone = f; }
   bool empty() const { return open == 0; }
 };
+// A body pipe: the bytes written and not read yet. Reads come in pieces of `kPieceBytes`, and a pipe
+// made by the loader holds what it was made for.
+constexpr size_t kPieceBytes = 100000;
+struct Body {
+  std::string bytes;
+  size_t capacity = SIZE_MAX;
+  bool closed = false, abandoned = false;
+  std::function<void()> armed;
+  std::function<void(int)> writable;
+  void Changed() { if (auto run = std::exchange(armed, nullptr)) queue.push_back(run); }
+  void Drained() {
+    if (!writable || (!abandoned && bytes.size() >= capacity)) return;
+    queue.push_back([run = std::exchange(writable, nullptr), result = abandoned ? 3 : 0] { run(result); });
+  }
+};
 struct Consumer {
-  bool valid = false;
-  bool is_valid() const { return valid; }
-  int get() const { return 0; }
-  void reset() { valid = false; }
-  int BeginReadData(int, base::span<const uint8_t>&) { return MOJO_RESULT_SHOULD_WAIT; }
-  void EndReadData(size_t) {}
+  std::shared_ptr<Body> body;
+  bool is_valid() const { return !!body; }
+  Body* get() const { return body.get(); }
+  void reset() { body.reset(); }
+  int BeginReadData(int, base::span<const uint8_t>& data) {
+    if (body->bytes.empty()) return body->closed ? MOJO_RESULT_FAILED_PRECONDITION : MOJO_RESULT_SHOULD_WAIT;
+    data = {reinterpret_cast<const uint8_t*>(body->bytes.data()), std::min(kPieceBytes, body->bytes.size())};
+    return MOJO_RESULT_OK;
+  }
+  void EndReadData(size_t size) { body->bytes.erase(0, size); body->Drained(); }
+  // The page takes what the pipe holds.
+  std::string Take() { std::string out = std::exchange(body->bytes, {}); body->Drained(); return out; }
+  void Abandon() { body->abandoned = true; body->Drained(); }
   Consumer* operator->() { return this; }
 };
 using ScopedDataPipeConsumerHandle = Consumer;
-struct ScopedDataPipeProducerHandle {};
-inline int CreateDataPipe(uint32_t, ScopedDataPipeProducerHandle&, Consumer&) { return MOJO_RESULT_OK; }
-struct StringDataSource {
-  enum class AsyncWritingMode { STRING_STAYS_VALID_UNTIL_COMPLETION };
-  StringDataSource(base::span<const char>, AsyncWritingMode) {}
+struct WriteEnd { Body* body; };
+struct ScopedDataPipeProducerHandle {
+  std::shared_ptr<Body> body;
+  ScopedDataPipeProducerHandle() = default;
+  ScopedDataPipeProducerHandle(ScopedDataPipeProducerHandle&&) = default;
+  ~ScopedDataPipeProducerHandle() { reset(); }
+  WriteEnd get() const { return {body.get()}; }
+  void reset() { if (body) { body->closed = true; body->Changed(); } body.reset(); }
+  ScopedDataPipeProducerHandle* operator->() { return this; }
+  int WriteData(base::span<const uint8_t> data, int, size_t& written) {
+    if (body->abandoned) return MOJO_RESULT_FAILED_PRECONDITION;
+    written = std::min(data.size(), body->capacity - body->bytes.size());
+    if (written == 0) return MOJO_RESULT_SHOULD_WAIT;
+    body->bytes.append(reinterpret_cast<const char*>(data.data()), written);
+    body->Changed();
+    return MOJO_RESULT_OK;
+  }
 };
-struct DataPipeProducer {
-  explicit DataPipeProducer(ScopedDataPipeProducerHandle) {}
-  template <typename F> void Write(std::unique_ptr<StringDataSource>, F) {}
-};
+inline int CreateDataPipe(uint32_t capacity, ScopedDataPipeProducerHandle& producer, Consumer& consumer) {
+  producer.body = consumer.body = std::make_shared<Body>();
+  producer.body->capacity = capacity;
+  return MOJO_RESULT_OK;
+}
 struct SimpleWatcher {
   enum class ArmingPolicy { MANUAL };
+  Body* body = nullptr;
+  bool writes = false;
+  std::function<void(int)> notify;
   SimpleWatcher(Location, ArmingPolicy) {}
-  template <typename F> int Watch(int, int, int, F) { return MOJO_RESULT_OK; }
-  void ArmOrNotify() {}
-  void Cancel() {}
+  template <typename F> int Watch(Body* b, int, int, F f) {
+    body = b;
+    notify = [f](int result) mutable { f(result, HandleSignalsState()); };
+    return MOJO_RESULT_OK;
+  }
+  template <typename F> int Watch(WriteEnd e, int a, int b, F f) { writes = true; return Watch(e.body, a, b, f); }
+  void ArmOrNotify() {
+    if (writes) {
+      body->writable = notify;
+      body->Drained();
+      return;
+    }
+    body->armed = [run = notify] { run(MOJO_RESULT_OK); };
+    if (!body->bytes.empty() || body->closed) body->Changed();
+  }
+  void Cancel() { if (body) { if (writes) body->writable = nullptr; else body->armed = nullptr; } body = nullptr; }
 };
 }  // namespace mojo
 
 namespace network {
-struct DataElementBytes { base::span<const uint8_t> bytes() const { return {}; } };
+struct DataElementBytes {
+  std::vector<uint8_t> data;
+  const std::vector<uint8_t>& bytes() const { return data; }
+};
 struct DataElement {
   enum class Tag { kBytes, kDataPipe };
   Tag tag;
   Tag type() const { return tag; }
-  template <typename T> T As() const { return {}; }
+  DataElementBytes part{};
+  template <typename T> const T& As() const { return part; }
 };
 struct ResourceRequestBody {
   std::vector<DataElement> list;
@@ -464,7 +532,20 @@ template <> struct Proxy<mojom::URLLoaderFactory> : ProxyBase<mojom::URLLoaderFa
 }  // namespace mojo
 
 inline int host_changes = 0;
+inline size_t vireoplay_request_max_bytes() { return 64; }
 inline size_t vireoplay_stream_policy_max_bytes() { return 4096; }
+// The reader of the videos of a stream: here, a copy of what it was given.
+struct VireoplayStreamReader { std::string bytes; };
+inline std::string stream_read;
+inline int stream_readers = 0;
+inline void vireoplay_stream_reader_read(VireoplayStreamReader* reader, const uint8_t* data, size_t size) {
+  if (reader) reader->bytes.append(reinterpret_cast<const char*>(data), size);
+}
+inline void vireoplay_stream_reader_destroy(VireoplayStreamReader* reader) {
+  stream_read = reader->bytes;
+  --stream_readers;
+  delete reader;
+}
 namespace cobalt::vireoplay {
 enum class ContentEngineCounter { kSkippedSize, kSkippedStatus, kSkippedType, kUnmarkedForm };
 struct ContentEngineService {
@@ -472,12 +553,27 @@ struct ContentEngineService {
   bool enabled = true;
   bool IsEnabled() const { return enabled; }
   size_t JsonBufferLimit(const GURL&) const { return 0; }
-  bool ShouldBlock(const GURL&, const std::string&, const std::string&, const std::string&) const { return false; }
+  bool ShouldBlock(const GURL& url, const std::string& source, const std::string&, const std::string&) const {
+    return url.spec().starts_with("https://ads.test/") && source == "https://www.youtube.com/";
+  }
   std::string PruneResponse(const std::string&, std::string b) const { return b; }
-  std::optional<std::vector<uint8_t>> MarkPlayerRequest(const GURL&, base::span<const uint8_t>, bool) const { return {}; }
+  mutable std::vector<uint8_t> seen;
+  mutable bool compressed = false;
+  std::optional<std::vector<uint8_t>> MarkPlayerRequest(const GURL&, base::span<const uint8_t> body, bool gzip) const {
+    seen.assign(body.begin(), body.end());
+    compressed = gzip;
+    return {};
+  }
   void RecordUnmarkedRequest(const GURL&, ContentEngineCounter) const {}
-  void RecordSkippedResponse(const GURL&, ContentEngineCounter) const {}
-  bool ShouldRewriteStreamResponse(const GURL&) const { return false; }
+  mutable int skipped = 0;
+  void RecordSkippedResponse(const GURL&, ContentEngineCounter) const { ++skipped; }
+  bool caps = false, reads = false;
+  bool ShouldRewriteStreamResponse(const GURL&) const { return caps; }
+  VireoplayStreamReader* CreateStreamReader(const GURL&, bool held) const {
+    if (!held && !reads) return nullptr;
+    ++stream_readers;
+    return new VireoplayStreamReader();
+  }
   void RecordStreamWithoutLength() const {}
   void RecordMediaHostChange() const { ++host_changes; }
 };
@@ -504,6 +600,25 @@ struct Sent {
   mojo::PendingReceiver<mojom::URLLoader> loader;
   bool cancelled() const { return loader.end.pipe->closed; }
   void Head() { client->OnReceiveResponse(std::make_unique<mojom::URLResponseHead>(), {}, std::nullopt); Flush(); }
+  // A streaming response that comes in pieces, with its length or without it.
+  mojo::Consumer Stream(const std::string& bytes, bool sized) {
+    auto head = std::make_unique<mojom::URLResponseHead>();
+    head->headers = std::make_shared<net::HttpResponseHeaders>();
+    head->mime_type = "application/vnd.yt-ump";
+    if (sized) head->content_length = static_cast<int64_t>(bytes.size());
+    mojo::Consumer body{std::make_shared<mojo::Body>()};
+    client->OnReceiveResponse(std::move(head), body, std::nullopt);
+    Flush();
+    for (size_t at = 0; at < bytes.size(); at += 70000) {
+      body.body->bytes += bytes.substr(at, 70000);
+      body.body->Changed();
+      Flush();
+    }
+    body.body->closed = true;
+    body.body->Changed();
+    Flush();
+    return body;
+  }
   void Done(int error = net::OK) { client->OnComplete(URLLoaderCompletionStatus(error)); Flush(); }
 };
 struct Network : mojom::URLLoaderFactory {
@@ -521,18 +636,35 @@ struct Page : mojom::URLLoaderClient {
   mojo::Receiver<mojom::URLLoaderClient> receiver{this};
   mojo::Remote<mojom::URLLoader> loader;
   void OnReceiveEarlyHints(mojom::EarlyHintsPtr) override {}
-  void OnReceiveResponse(mojom::URLResponseHeadPtr, mojo::Consumer, std::optional<mojo_base::BigBuffer>) override { ++heads; }
+  mojo::Consumer body;
+  int64_t length = 0;
+  void OnReceiveResponse(mojom::URLResponseHeadPtr head, mojo::Consumer b, std::optional<mojo_base::BigBuffer>) override {
+    ++heads;
+    body = b;
+    length = head->content_length;
+  }
   void OnReceiveRedirect(const net::RedirectInfo&, mojom::URLResponseHeadPtr) override { ++redirects; }
   void OnUploadProgress(int64_t, int64_t, OnUploadProgressCallback) override {}
   void OnTransferSizeUpdated(int32_t) override {}
   void OnComplete(const URLLoaderCompletionStatus& s) override { ++completions; error = s.error_code; }
+  // Reads the body as the loader delivers it, never more than its pipe holds.
+  std::string Read() {
+    std::string all;
+    for (std::string piece = body.Take(); !piece.empty(); piece = body.Take()) {
+      all += piece;
+      Flush();
+    }
+    return all;
+  }
   void Leave() { loader.reset(); receiver.reset(); Flush(); }
 };
 struct Test {
   Network network;
   mojo::Remote<mojom::URLLoaderFactory> factory;
   Page page;
-  explicit Test(const std::string& url = kFirst, bool replayable = true, bool keep_hosts = false) {
+  explicit Test(const std::string& url = kFirst, bool replayable = true, bool keep_hosts = false,
+                std::vector<DataElement> parts = {}, const char* encoding = nullptr,
+                const std::string& frame = "https://www.youtube.com/", const std::string& top = "") {
     host_changes = 0;
     if (!keep_hosts) ResetMediaHostsForTesting();
     URLLoaderFactoryBuilder builder;
@@ -540,12 +672,15 @@ struct Test {
     network.receivers.Add(&network, target.BindNewPipeAndPassReceiver());
     builder.target = {std::move(target.end)};
     builder.receiver = factory.BindNewPipeAndPassReceiver();
-    MaybeInterceptURLLoaderFactory(builder, url::Origin{GURL("https://www.youtube.com/")}, false);
+    MaybeInterceptURLLoaderFactory(builder, url::Origin{GURL(frame)}, false,
+                                   top.empty() ? std::nullopt : std::optional(url::Origin{GURL(top)}));
     ResourceRequest request;
     request.url = GURL(url);
     request.method = "POST";
     request.request_body = std::make_shared<ResourceRequestBody>();
     request.request_body->list = {{replayable ? DataElement::Tag::kBytes : DataElement::Tag::kDataPipe}};
+    if (!parts.empty()) request.request_body->list = std::move(parts);
+    if (encoding) request.headers.encoding = encoding;
     factory->CreateLoaderAndStart(page.loader.BindNewPipeAndPassReceiver(), 1, 0, request,
                                   page.receiver.BindNewPipeAndPassRemote(), {});
     Flush();
@@ -555,6 +690,33 @@ struct Test {
 #define CHECK(x) do { if (!(x)) { std::printf("line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 int main() {
+  {
+    const std::string player = "https://www.youtube.com/youtubei/v1/player";
+    auto* service = ContentEngineService::GetInstance();
+    const DataElement bytes{DataElement::Tag::kBytes, {{1, 2}}};
+    Test(player, true, false, {bytes, bytes}, "GZip");
+    CHECK(service->compressed && service->seen == std::vector<uint8_t>({1, 2, 1, 2}));
+    Test(player, true, false, std::vector<DataElement>(32, bytes));
+    CHECK(!service->compressed && service->seen.size() == 64);
+    service->seen.clear();
+    Test(player, true, false, std::vector<DataElement>(33, bytes));
+    Test(player, true, false, {bytes, {DataElement::Tag::kDataPipe}});
+    Test(player, true, false, {bytes, {DataElement::Tag::kBytes, {std::vector<uint8_t>(63)}}});
+    Test(player, true, false, {bytes, bytes}, "br");
+    Test(player, true, false, {bytes, bytes}, "gzip, deflate");
+    CHECK(service->seen.empty());
+  }
+  // A frame of another origin follows the network rules only inside the TV page.
+  for (const auto& [url, top, refused] : std::initializer_list<std::tuple<const char*, const char*, bool>>{
+           {"https://ads.test/a", "https://www.youtube.com/", true},
+           {"https://ads.test/a", "https://other.test/", false},
+           {"https://ads.test/a", "", false},
+           {"https://fine.test/a", "https://www.youtube.com/", false}}) {
+    Test framed(url, true, false, {}, nullptr, "https://frame.test/", top);
+    CHECK(framed.page.completions == (refused ? 1 : 0));
+    CHECK(framed.network.sent.size() == (refused ? 0 : 1));
+    CHECK(!refused || framed.page.error == net::ERR_BLOCKED_BY_CLIENT);
+  }
   // The second host comes from the URL itself; everything else stays as it is.
   CHECK(MediaHostFallbackUrl(GURL(kFirst))->spec() == kSecond);
   for (std::string url : {
@@ -665,6 +827,57 @@ int main() {
     Advance(5000);
     CHECK(t.page.redirects == 1 && t.network.sent.size() == 1);
   }
+  {  // A stream is read as it goes by and reaches the page whole, whatever its size.
+    auto* service = ContentEngineService::GetInstance();
+    for (const size_t size : {size_t{0}, size_t{5}, size_t{4096}, size_t{4097}, size_t{900001}}) {
+      std::string bytes(size, 0);
+      for (size_t i = 0; i < size; ++i) bytes[i] = static_cast<char>(i * 7 + i / 251);
+      for (const bool sized : {true, false}) {
+        for (const bool caps : {true, false}) {
+          for (const bool reads : {true, false}) {
+            service->caps = caps;
+            service->reads = reads;
+            stream_read.clear();
+            service->skipped = 0;
+            Test t(kFirst + "&sabr=1&rn=1");
+            const mojo::Consumer sent = t.network.sent[0].Stream(bytes, sized);
+            t.network.sent[0].Done();
+            // A page that does not read holds the rest back in the pipe of the network.
+            const bool own = t.page.body.body != sent.body;
+            CHECK(!own || t.page.body.body->bytes.size() == std::min(size, size_t{256 * 1024}));
+            CHECK(!own || size <= 256 * 1024 || (t.page.completions == 0 && !sent.body->bytes.empty()));
+            const std::string got = t.page.Read();
+            const bool held = caps && size > 0 && (!sized || size <= 4096);
+            // Not asked for: the page keeps the pipe of the network.
+            CHECK((t.page.body.body == sent.body) == (!held && !reads && !(caps && !sized)));
+            CHECK(t.page.heads == 1 && t.page.completions == 1 && t.page.error == net::OK);
+            CHECK(got == bytes && t.page.body.body->closed);
+            CHECK(!sized || t.page.length == static_cast<int64_t>(size));
+            CHECK(stream_read == (held || reads ? bytes : "") && stream_readers == 0);
+            // Only a body held for a change can turn out too large for it.
+            CHECK(service->skipped == (caps && !sized && size > 4096 ? 1 : 0));
+          }
+        }
+      }
+    }
+    // The page leaves in the middle.
+    service->reads = true;
+    Test left(kFirst + "&sabr=1&rn=9");
+    left.network.sent[0].Stream(std::string(300000, 'x'), true);
+    left.page.Leave();
+    CHECK(stream_readers == 0);
+    // It closes the body with bytes still to come: the request ends, and only once.
+    for (const bool caps : {true, false}) {
+      service->caps = caps;
+      Test closed(kFirst + "&sabr=1&rn=9");
+      closed.network.sent[0].Stream(std::string(300000, 'x'), false);
+      closed.page.body.Abandon();
+      Flush();
+      closed.network.sent[0].Done();
+      CHECK(closed.page.completions == 1 && closed.page.error == net::ERR_FAILED && stream_readers == 0);
+    }
+    service->caps = service->reads = false;
+  }
   {  // A body that cannot be read twice, a live stream and FluxShield off are left alone.
     Test stream(kFirst, false);
     Advance(5000);
@@ -701,4 +914,4 @@ with tempfile.TemporaryDirectory() as directory:
                     *(root / DIRECTORY / file for file in FILES if file.endswith(".cc")),
                     root / "main.cc", "-o", binary], check=True)
     subprocess.run([binary], check=True, timeout=60)
-print("Second media host passed")
+print("Second media host and stream reading passed")
