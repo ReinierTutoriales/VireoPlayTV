@@ -269,6 +269,17 @@ describe('original audio by what the service declares', () => {
     expect(api.setAudioTrack).not.toHaveBeenCalled();
   });
 
+  it('still selects the chosen language when another track has unreadable metadata', () => {
+    const unreadable = { ...format(plain), xtags: '***' };
+    const api = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(api, 'fr', true, [unreadable, format(human)])).toBe('switched');
+    expect(api.setAudioTrack).toHaveBeenCalledExactlyOnceWith(human);
+    // Its own metadata still has to be readable: it could be a description or a commentary.
+    const doubtful = playerApi(DUBBED, [DUBBED, plain, human]);
+    expect(selectOriginalAudio(doubtful, 'en', true, [unreadable, format(human)])).toBe('unavailable');
+    expect(doubtful.setAudioTrack).not.toHaveBeenCalled();
+  });
+
   it('says that the only track left is not a dub, without calling it the original', async () => {
     const runtime = new VireoPlayRuntime();
     await runtime.start();

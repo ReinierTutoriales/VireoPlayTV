@@ -175,13 +175,17 @@ export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language =
     // Do not auto-switch into or out of an explicitly marked role.
     const special = new Set<string>();
     const contents = new Map<string, AudioContent | undefined>();
+    const doubtful = new Set<string>();
     for (const format of formats ?? []) {
       if (!isRecord(format) || !isRecord(format['audioTrack'])) continue;
       const id = format['audioTrack']['id'];
       if (typeof id !== 'string') continue;
       const content = audioContent(format);
       const prior = contents.get(id);
-      if (content === null || (prior && content && prior !== content)) return 'unavailable';
+      if (content === null || (prior && content && prior !== content)) {
+        doubtful.add(id);
+        continue;
+      }
       if (alternateAudioRole(format) || content === 'descriptive' || content === 'secondary') special.add(id);
       contents.set(id, content ?? prior);
     }
@@ -198,8 +202,11 @@ export function selectOriginalAudio(api: Partial<TvPlayerApi> | null, language =
       const matches = tracks.filter((track) => trackLanguage(track) === language);
       if (matches.length > 1) return 'unavailable';
       target = matches[0];
+      // Unreadable metadata on another track says nothing about the language the viewer chose.
+      if (target && doubtful.has(target.getId())) return 'unavailable';
     }
     if (!target) {
+      if (doubtful.size > 0) return 'unavailable';
       if (!preferOriginal || !dubbedByService(current)) return 'original';
       const candidates = tracks.filter((track) => !dubbedByService(track) && !declared(track, 'dubbed'));
       let originals = candidates.filter((track) => declared(track, 'original'));

@@ -290,7 +290,8 @@ export class VireoPlayRuntime {
       onManualDismiss: () => this.ui.clearSkipPrompt(),
       readMediaTime: (manual) => {
         const video = this.player.getActiveVideo();
-        if (!video || (!manual && video.paused) || video.seeking || video.ended || video.error) return undefined;
+        // For an accepted prompt, a paused video or one still seeking already reports where it will play.
+        if (!video || (!manual && (video.paused || video.seeking)) || video.ended || video.error) return undefined;
         return video.currentTime;
       },
       onSeekTo: options?.onSeekTo ?? ((time, sessionId) => this.player.seek(time, sessionId)),

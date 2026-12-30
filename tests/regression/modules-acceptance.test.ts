@@ -486,6 +486,66 @@ describe('SmartSkipModule acceptance', () => {
     expect(seeks).toEqual([8, 0.2]);
   });
 
+  it('keeps a manual prompt while its position is unchanged and offers the part again after a rewind', async () => {
+    const config = new ConfigurationStore();
+    await config.load();
+    await config.update((s) => ({ ...s, smartSkip: { ...s.smartSkip, enabled: true } }));
+    const playback = new PlaybackStateMachine();
+    const scheduler = new FakeManualScheduler();
+    const prompts: ManualSkipPrompt[] = [];
+    const seeks: number[] = [];
+    let dismissed = 0;
+    let mediaTime = 9.8;
+    const videoId = 'manualVideo03';
+    const skip = new SmartSkipModule({
+      config, playback, scheduler,
+      readMediaTime: () => mediaTime,
+      fetchFn: async () => new Response(JSON.stringify([{ videoID: videoId, segments: [
+        { UUID: 'intro-3', category: 'intro', actionType: 'skip', segment: [10, 18] },
+      ] }]), { status: 200 }),
+      onSeekTo: (t) => seeks.push(t),
+      onManualPrompt: (p) => prompts.push(p),
+      onManualDismiss: () => { dismissed += 1; },
+    });
+    skip.enable();
+    const { sessionId } = playback.startSession({ videoId, durationSec: 90 }).snapshot;
+    playback.updateSession({ sessionId, phase: 'playing', currentTimeSec: 9.8 });
+    await vi.waitFor(() => expect(scheduler.activeTimerCount()).toBe(1));
+
+    // The timer sees the video inside the part before the session does. Late channel data or a new
+    // speed reports no position and must not take the prompt away.
+    mediaTime = 10.01;
+    scheduler.advanceBy(250);
+    expect(prompts).toHaveLength(1);
+    playback.updateSession({ sessionId, channelId: 'UC1234567890123456789012' });
+    playback.updateSession({ sessionId, playbackRate: 1.5 });
+    expect(dismissed).toBe(0);
+
+    // A rewind takes it away, and the part is offered again when playback returns to it.
+    playback.updateSession({ sessionId, currentTimeSec: 10.2 });
+    playback.updateSession({ sessionId, currentTimeSec: 4 });
+    expect(dismissed).toBe(1);
+    playback.updateSession({ sessionId, currentTimeSec: 10.1 });
+    expect(prompts).toHaveLength(2);
+
+    // The same when the button is pressed before the rewind is reported.
+    mediaTime = 5;
+    expect(skip.acceptManualSkip(prompts[1] as ManualSkipPrompt)).toBe(false);
+    expect(seeks).toEqual([]);
+    playback.updateSession({ sessionId, currentTimeSec: 5 });
+    mediaTime = 10.3;
+    playback.updateSession({ sessionId, currentTimeSec: 10.3 });
+    expect(prompts).toHaveLength(3);
+    expect(skip.acceptManualSkip(prompts[2] as ManualSkipPrompt)).toBe(true);
+    expect(seeks).toEqual([18]);
+
+    // An undone skip is the viewer's answer: it is not offered again.
+    expect(skip.undoLastSkip()).toBe(true);
+    playback.updateSession({ sessionId, currentTimeSec: 4 });
+    playback.updateSession({ sessionId, currentTimeSec: 11 });
+    expect(prompts).toHaveLength(3);
+  });
+
   it('names a video that is promotion from start to end, once, by the choice for its kind', async () => {
     const config = new ConfigurationStore();
     await config.load();

@@ -274,6 +274,27 @@ export const scenarios = [
     expect: true,
   },
   {
+    name: 'FluxSkip: a rewind takes the skip button away and it comes back with the part',
+    settings: ALWAYS_SKIP,
+    segments: { requested00: [{ ...SEGMENT(10, 30), category: 'intro' }] },
+    run: `
+      const button = () => document.getElementById('vireoplay-skip-toast');
+      await host.playing('requested00');
+      await host.wait(300);
+      host.video().currentTime = 9.7;
+      const offered = Boolean(await host.until(button));
+      host.video().currentTime = 5;
+      const gone = Boolean(await host.until(() => !button()));
+      host.video().currentTime = 9.7;
+      const again = Boolean(await host.until(button));
+      host.video().currentTime = 15;
+      const seeking = host.video().seeking;
+      button()?.click();
+      await host.wait(400);
+      return { offered, gone, again, seeking, skipped: host.video().currentTime > 29.5 };`,
+    expect: { offered: true, gone: true, again: true, seeking: true, skipped: true },
+  },
+  {
     name: 'FluxSkip: an undone skip stays undone when the source is loaded again',
     settings: ALWAYS_SKIP,
     segments: { requested00: [SEGMENT(10, 30)] },

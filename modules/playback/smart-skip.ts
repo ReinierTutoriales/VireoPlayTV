@@ -190,9 +190,13 @@ export class SmartSkipModule implements FeatureModule {
     );
     this.cleanups.push(
       this.playback.on('stateChanged', ({ previous, current }) => {
-        // A timer may see a newer position than the stored snapshot. Expire on a fresh event only.
-        if (this.manualSegment && (current.currentTimeSec < this.manualSegment.startSec ||
-            current.currentTimeSec >= this.manualSegment.endSec || this.deferForAd?.() ||
+        // A timer may see a newer position than the stored snapshot, and late channel data or a new
+        // speed reports none. Only a position that changed can expire the prompt.
+        const manual = this.manualSegment;
+        const at = current.currentTimeSec;
+        const moved = at !== previous.currentTimeSec;
+        if (manual && moved && at < manual.startSec) this.rewindManual(manual);
+        else if (manual && ((moved && at >= manual.endSec) || this.deferForAd?.() ||
             !this.isEffectiveEnabled(current))) this.dismissManual();
         if (previous.sessionId === current.sessionId && previous.channelId !== current.channelId &&
             !this.isEffectiveEnabled(previous) && this.isEffectiveEnabled(current)) {
@@ -455,6 +459,12 @@ export class SmartSkipModule implements FeatureModule {
     this.onManualDismiss?.();
   }
 
+  /** Playback went back before the part: offer it again when playback returns to it. */
+  private rewindManual(segment: SponsorSegment): void {
+    this.skippedUuidsInSession.delete(segment.uuid);
+    this.dismissManual();
+  }
+
   private recomputeSchedule(snapshot: PlaybackSessionSnapshot): void {
     this.clearPendingTimer();
     if (
@@ -555,8 +565,12 @@ export class SmartSkipModule implements FeatureModule {
     }
     // The remote can be pressed after a seek but before the next timeupdate.
     const position = this.readMediaTime ? this.readMediaTime(true) : snapshot.currentTimeSec;
+    if (position !== undefined && position < prompt.segment.startSec) {
+      this.rewindManual(prompt.segment);
+      return false;
+    }
     this.dismissManual();
-    if (position === undefined || !Number.isFinite(position) || position < prompt.segment.startSec) return false;
+    if (position === undefined || !Number.isFinite(position)) return false;
     return this.skipPast({ ...snapshot, currentTimeSec: position }, prompt.segment);
   }
 
