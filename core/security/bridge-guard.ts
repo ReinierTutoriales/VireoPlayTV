@@ -334,6 +334,7 @@ function hasOnlySafeJsonValues(value: unknown, depth: number): boolean {
 }
 
 function isValidFrameRatePayload(payload: Readonly<Record<string, unknown>>): boolean {
+  if (Object.keys(payload).some((key) => key !== 'fps' && key !== 'seamlessOnly')) return false;
   const fps = payload['fps'];
   const seamlessOnly = payload['seamlessOnly'];
   if (seamlessOnly !== undefined && typeof seamlessOnly !== 'boolean') {

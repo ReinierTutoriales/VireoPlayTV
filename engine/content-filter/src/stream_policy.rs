@@ -16,7 +16,7 @@
 /// Largest streaming response that is inspected. Responses carrying media are far larger.
 pub(crate) const MAX_STREAM_POLICY_BYTES: usize = 4096;
 /// Line that enables the cap inside the rule list.
-const RULE_PREFIX: &str = "!vf-sabr ";
+const RULE_PREFIX: &str = "!vf-sabr";
 /// Highest cap a rule may set, in milliseconds.
 const MAX_CAP_MS: u32 = 5000;
 /// Part type of the next-request policy.
@@ -32,10 +32,10 @@ const MAX_PARTS: usize = 256;
 pub(crate) fn parse_cap(list: &str) -> Option<Option<u32>> {
     let mut cap = None;
     for line in list.lines() {
-        let Some(rest) = line.trim().strip_prefix(RULE_PREFIX) else {
+        let mut words = line.split_whitespace();
+        if words.next() != Some(RULE_PREFIX) {
             continue;
-        };
-        let mut words = rest.split_whitespace();
+        }
         let value = match (words.next(), words.next(), words.next()) {
             (Some("backoff-max"), Some(ms), None) => ms.parse::<u32>().ok()?,
             _ => return None,
@@ -359,7 +359,11 @@ mod tests {
         assert_eq!(parse_cap("! comment\n||ads.example^"), Some(None));
         assert_eq!(parse_cap("!vf-sabr backoff-max 100"), Some(Some(100)));
         assert_eq!(parse_cap("  !vf-sabr backoff-max 0  "), Some(Some(0)));
+        assert_eq!(parse_cap("!vf-sabr\tbackoff-max 5"), Some(Some(5)));
+        assert_eq!(parse_cap("!vf-sabre"), Some(None));
         for bad in [
+            "!vf-sabr",
+            "!vf-sabr\tbackoff-max",
             "!vf-sabr backoff-max",
             "!vf-sabr backoff-max -1",
             "!vf-sabr backoff-max 5001",

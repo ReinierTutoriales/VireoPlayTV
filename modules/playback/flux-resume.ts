@@ -1,8 +1,11 @@
 import type { StorageAdapter } from '../../core/configuration/configuration-store.js';
+import { GUEST, ViewerRecords } from '../../core/configuration/viewer-records.js';
 import type { PlaybackSessionSnapshot } from '../../core/lifecycle/playback-state-machine.js';
 import { VIDEO_ID } from '../../core/validation/media-input.js';
 
-const POSITIONS = 'vireoplay.resume.v1';
+const POSITIONS = 'vireoplay.resume.v2';
+/** One list for the whole TV, up to 0.1.30. */
+const SHARED_POSITIONS = 'vireoplay.resume.v1';
 const DAY = 86_400_000;
 const KEEP_DAYS = 60;
 const MAX_POSITIONS = 200;
@@ -24,6 +27,8 @@ interface Position {
 
 export interface FluxResumeOptions {
   readonly storage: StorageAdapter;
+  /** Who uses the TV when the app opens. */
+  readonly viewer?: string | undefined;
   readonly isEnabled: () => boolean;
   /** An ad on screen holds the element's time, and a protected title stays with the player. */
   readonly isHeld: () => boolean;
@@ -43,11 +48,30 @@ export class FluxResume {
   private loading: Promise<void> | undefined;
   private loaded = false;
   private writes: Promise<unknown> = Promise.resolve();
+  private readonly records: ViewerRecords;
+  private viewer: string;
   /** The video whose start was already decided in this visit. */
   private decided: string | null = null;
   private savedSec = 0;
+  /** Its length. The page already asks for the next video when this one is left. */
+  private length: number | undefined;
+  private last: PlaybackSessionSnapshot | null = null;
 
-  public constructor(private readonly options: FluxResumeOptions) {}
+  public constructor(private readonly options: FluxResumeOptions) {
+    this.records = new ViewerRecords(options.storage, POSITIONS, SHARED_POSITIONS, MAX_POSITIONS * 48);
+    this.viewer = options.viewer ?? GUEST;
+  }
+
+  /** Another account, or a guest, uses the TV now: the open video is kept for the one before. */
+  public setViewer(viewer: string): void {
+    if (viewer === this.viewer) return;
+    this.leave();
+    this.last = null;
+    this.viewer = viewer;
+    this.positions.clear();
+    this.loaded = false;
+    this.loading = undefined;
+  }
 
   public load(): Promise<void> {
     return this.loading ??= this.restore();
@@ -55,13 +79,16 @@ export class FluxResume {
 
   /** The watch page was left: the next visit to the same video decides again. */
   public leave(): void {
+    if (this.last && this.options.isEnabled()) this.note(this.last, this.length, true);
     this.decided = null;
   }
 
   public observe(previous: PlaybackSessionSnapshot, current: PlaybackSessionSnapshot): void {
     if (!this.options.isEnabled()) return;
     if (previous.sessionId !== current.sessionId || (current.phase === 'idle' && previous.phase !== 'idle')) {
-      this.note(previous, true);
+      // Not `previous`: with an ad on screen it holds the ad's time, and by now the ad is forgotten.
+      if (this.last) this.note(this.last, this.length, true);
+      this.last = null;
     }
     const { videoId, sessionId, phase, currentTimeSec } = current;
     if (!videoId || !VIDEO_ID.test(videoId) || phase === 'idle' || phase === 'error') return;
@@ -71,6 +98,7 @@ export class FluxResume {
     }
     // The end of an ad never reaches this phase.
     if (phase === 'ended') {
+      this.last = null;
       if (this.decided === videoId && this.positions.delete(videoId)) this.save();
       return;
     }
@@ -79,15 +107,17 @@ export class FluxResume {
       if (phase === 'playing' && currentTimeSec >= SETTLED_SEC) this.decide(videoId, sessionId, currentTimeSec);
       return;
     }
-    this.note(current, phase === 'paused' && previous.phase !== 'paused');
+    this.length ??= this.options.getContentLength();
+    this.last = current;
+    this.note(current, this.length, phase === 'paused' && previous.phase !== 'paused');
   }
 
+  /** Forgets the positions of every viewer of this TV. */
   public async clear(): Promise<void> {
     await this.load();
-    if (this.positions.size === 0) return;
     this.positions.clear();
-    this.save();
     await this.writes;
+    await this.records.clear();
   }
 
   private decide(videoId: string, sessionId: number, currentTimeSec: number): void {
@@ -95,6 +125,7 @@ export class FluxResume {
     // The length can arrive after the first frames; past them, the start is left as it is.
     if (length === undefined && currentTimeSec < OWN_START_SEC) return;
     this.decided = videoId;
+    this.length = length;
     this.savedSec = currentTimeSec;
     const stored = this.positions.get(videoId)?.seconds;
     if (stored === undefined || length === undefined || currentTimeSec >= OWN_START_SEC ||
@@ -104,11 +135,10 @@ export class FluxResume {
     this.options.onResume(stored);
   }
 
-  private note({ videoId, currentTimeSec, phase }: PlaybackSessionSnapshot, now: boolean): void {
+  private note({ videoId, currentTimeSec, phase }: PlaybackSessionSnapshot, length: number | undefined, now: boolean): void {
     // A source loaded again for the same video reports zero before its position.
-    if (!videoId || this.decided !== videoId || currentTimeSec < SETTLED_SEC || phase === 'ended' || phase === 'error' || this.options.isHeld()) return;
+    if (!videoId || this.decided !== videoId || currentTimeSec < SETTLED_SEC || phase === 'ended' || phase === 'error') return;
     if (!now && Math.abs(currentTimeSec - this.savedSec) < SAVE_EVERY_SEC) return;
-    const length = this.options.getContentLength();
     if (length === undefined) return;
     this.savedSec = currentTimeSec;
     const known = this.positions.delete(videoId);
@@ -125,27 +155,24 @@ export class FluxResume {
   }
 
   private async restore(): Promise<void> {
-    try {
-      const raw = await this.options.storage.read(POSITIONS);
-      const entries: unknown = raw && raw.length <= MAX_POSITIONS * 48 ? JSON.parse(raw) : [];
-      const now = Date.now();
-      for (const entry of Array.isArray(entries) ? entries.slice(-MAX_POSITIONS) : []) {
-        if (!Array.isArray(entry)) continue;
-        const [id, seconds, at] = entry as unknown[];
-        if (typeof id === 'string' && VIDEO_ID.test(id) && typeof seconds === 'number' && Number.isSafeInteger(seconds) &&
-            seconds >= MIN_POSITION_SEC && typeof at === 'number' && at <= now && at > now - KEEP_DAYS * DAY) {
-          this.positions.set(id, { seconds, at });
-        }
+    const { viewer } = this;
+    const entries = await this.records.read(viewer);
+    if (viewer !== this.viewer) return;
+    const now = Date.now();
+    for (const entry of entries.slice(-MAX_POSITIONS)) {
+      if (!Array.isArray(entry)) continue;
+      const [id, seconds, at] = entry as unknown[];
+      if (typeof id === 'string' && VIDEO_ID.test(id) && typeof seconds === 'number' && Number.isSafeInteger(seconds) &&
+          seconds >= MIN_POSITION_SEC && typeof at === 'number' && at <= now && at > now - KEEP_DAYS * DAY) {
+        this.positions.set(id, { seconds, at });
       }
-    } catch {
-      // Without its positions every video starts where the player says.
     }
     this.loaded = true;
   }
 
   private save(): void {
-    const value = JSON.stringify([...this.positions].map(([id, { seconds, at }]) => [id, seconds, at]));
-    this.writes = this.writes.then(() => this.options.storage.writeAtomic(POSITIONS, value)).catch(() => undefined);
+    const list = [...this.positions].map(([id, { seconds, at }]) => [id, seconds, at]);
+    this.writes = this.records.write(this.viewer, list).catch(() => undefined);
   }
 }
 

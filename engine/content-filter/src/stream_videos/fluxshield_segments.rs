@@ -28,6 +28,9 @@ enum Element {
     Unreadable,
 }
 
+/// Longest piece taken for an ad.
+const MAX_AD_MS: u64 = 180_000;
+
 const WEBM_SEGMENT: u64 = 0x1853_8067;
 const WEBM_CLUSTER: u64 = 0x1F43_B675;
 const WEBM_TAGS: u64 = 0x1254_C367;
@@ -78,9 +81,13 @@ fn webm_element(bytes: &[u8]) -> (u64, Element) {
     if id == WEBM_SEGMENT {
         return (id, Element::Enter(header));
     }
-    let size = number(rest) & ((1 << (7 * size_bytes)) - 1);
+    // All bits set means that the size is not known.
+    let unknown = (1 << (7 * size_bytes)) - 1;
+    let size = number(rest) & unknown;
     let element = match usize::try_from(size) {
-        Ok(size) if size <= MAX_PART_BYTES => Element::Whole(header, header + size),
+        Ok(size) if size as u64 != unknown && size <= MAX_PART_BYTES => {
+            Element::Whole(header, header + size)
+        }
         _ => Element::Unreadable,
     };
     (id, element)
@@ -203,7 +210,7 @@ impl SegmentReader {
         if let (Some(start), Some(length)) = (start, length)
             && usable
             && self.0.len() < 4
-            && (1..=180_000).contains(&length)
+            && (1..=MAX_AD_MS).contains(&length)
             && start <= MAX_MS - length
         {
             self.0.push(Segment {
@@ -300,7 +307,10 @@ impl SegmentText {
     fn read(prefix: &[u8]) -> Self {
         let mut text = Self::default();
         if is_webm(prefix) {
-            text.read_webm(prefix);
+            text.read_webm(
+                prefix,
+                &[WEBM_TAGS, WEBM_TAG, WEBM_SIMPLE_TAG, WEBM_TAG_STRING],
+            );
         } else {
             text.read_mp4(prefix);
         }
@@ -319,19 +329,25 @@ impl SegmentText {
         }
     }
 
-    fn read_webm(&mut self, mut bytes: &[u8]) {
+    fn read_webm(&mut self, mut bytes: &[u8], path: &[u64]) {
+        // Descend only along the metadata path, bounding recursion independently of input.
+        let Some((&expected, rest_path)) = path.split_first() else {
+            return;
+        };
         loop {
             let (id, element) = webm_element(bytes);
             bytes = match element {
-                Element::Enter(header) => &bytes[header..],
+                Element::Enter(header) if expected == WEBM_TAGS => &bytes[header..],
                 Element::Whole(header, size) => {
                     let Some((whole, rest)) = bytes.split_at_checked(size) else {
                         return;
                     };
-                    match id {
-                        WEBM_TAGS | WEBM_TAG | WEBM_SIMPLE_TAG => self.read_webm(&whole[header..]),
-                        WEBM_TAG_STRING => self.lines(&whole[header..]),
-                        _ => {}
+                    if id == expected {
+                        if rest_path.is_empty() {
+                            self.lines(&whole[header..]);
+                        } else {
+                            self.read_webm(&whole[header..], rest_path);
+                        }
                     }
                     rest
                 }
@@ -354,12 +370,16 @@ impl SegmentText {
                 _ => continue,
             };
             let value = value.trim();
-            *list = value
-                .strip_suffix(',')
-                .unwrap_or(value)
-                .split(',')
-                .map(|entry| entry.trim().to_owned())
-                .collect();
+            let value = value.strip_suffix(',').unwrap_or(value);
+            // A line without entries is a list the server did not fill in.
+            *list = if value.is_empty() {
+                Vec::new()
+            } else {
+                value
+                    .split(',')
+                    .map(|entry| entry.trim().to_owned())
+                    .collect()
+            };
         }
     }
 
@@ -382,20 +402,27 @@ impl SegmentText {
             let length = self.lengths_us[i].parse::<u64>().ok()?;
             let id = self.ids.get(i);
             let of = self.playbacks.get(i);
-            let name = read_id(of.or(id)?.as_bytes())?;
             // No piece counts past its segment: the next one tells how it goes on.
             let until = at.saturating_add(length).min(end);
             let video = id.is_some_and(|id| *id == s.title)
                 || of.is_some_and(|of| !playback.is_empty() && of == playback);
-            let before = match self.before_us.get(i) {
-                Some(before) => before.parse::<u64>().ok()?,
-                None => 0,
-            };
-            if !video
-                && until > at
-                && let Some(start) = at.checked_sub(before)
-            {
-                ads.push((name, start.div_ceil(1000), until / 1000));
+            if !video && until > at {
+                // The place of a playback can be empty.
+                let name = read_id(of.filter(|of| !of.is_empty()).or(id)?.as_bytes())?;
+                // Only what opens the segment can continue from a previous one: a later offset would
+                // reclaim time of the pieces before it. The lengths place the piece without the
+                // offsets, so wrong ones only leave the ad starting here.
+                let before = (i == 0 && self.before_us.len() == pieces)
+                    .then(|| self.before_us[i].parse::<u64>().ok())
+                    .flatten()
+                    // Longer than any ad: a wrong offset.
+                    .filter(|before| *before <= MAX_AD_MS * 1000);
+                let start = at.checked_sub(before.unwrap_or(0)).unwrap_or(at);
+                let start_ms = start.div_ceil(1000);
+                let end_ms = until / 1000;
+                if start_ms < end_ms {
+                    ads.push((name, start_ms, end_ms));
+                }
             }
             at = until;
         }
@@ -405,7 +432,7 @@ impl SegmentText {
 
 /// The text of an event box, after its version, names and times.
 fn emsg_data(body: &[u8]) -> Option<&[u8]> {
-    let version = body.first()?;
+    let version = body.first().filter(|v| **v <= 1)?;
     let fields = body.get(if *version == 0 { 4 } else { 24 }..)?;
     let mut strings = fields.splitn(3, |b| *b == 0);
     let data = strings.nth(2)?;

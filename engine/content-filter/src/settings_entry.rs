@@ -11,7 +11,7 @@
 //! uncertainty (another URL, malformed JSON, excessive size or depth, no top-level `items`, a
 //! category already present) leaves the response unchanged.
 
-use crate::response::MAX_RESPONSE_BYTES;
+use crate::{json, response::MAX_RESPONSE_BYTES};
 
 /// The only endpoint that receives the category.
 const SETTINGS_URL_PREFIX: &str = "https://www.youtube.com/youtubei/v1/account/get_setting";
@@ -193,16 +193,22 @@ impl<'a> Scanner<'a> {
             self.pos += 1;
             return Some(());
         }
+        let mut seen = false;
         loop {
             self.skip_ws();
             let key = self.string()?;
+            // An escaped key could spell `items` without matching it byte for byte.
+            if want == Want::Items && key.contains(&b'\\') {
+                return None;
+            }
             self.skip_ws();
             self.expect(b':')?;
             let child = if !want.key().is_empty() && key == want.key() {
                 // A repeated key would make the target ambiguous.
-                if want == Want::Items && self.found.is_some() {
+                if seen {
                     return None;
                 }
+                seen = true;
                 want.next()
             } else {
                 Want::Nothing
@@ -249,20 +255,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn string(&mut self) -> Option<&'a [u8]> {
-        self.expect(b'"')?;
-        let start = self.pos;
-        loop {
-            match self.peek()? {
-                b'"' => {
-                    let text = &self.bytes[start..self.pos];
-                    self.pos += 1;
-                    return Some(text);
-                }
-                b'\\' => self.pos += 2,
-                byte if byte < 0x20 => return None,
-                _ => self.pos += 1,
-            }
-        }
+        json::string(self.bytes, &mut self.pos)
     }
 
     fn literal(&mut self, word: &[u8]) -> Option<()> {
@@ -272,14 +265,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn number(&mut self) -> Option<()> {
-        let start = self.pos;
-        while matches!(
-            self.peek(),
-            Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-        ) {
-            self.pos += 1;
-        }
-        (self.pos > start).then_some(())
+        json::number(self.bytes, &mut self.pos)
     }
 }
 
@@ -368,7 +354,18 @@ mod tests {
         let body = r#"{"items":[]}"#;
         let once = insert(URL, body).unwrap();
         assert_eq!(insert(URL, &once), None);
-        assert_eq!(insert(URL, r#"{"items":[],"items":[]}"#), None);
+        for body in [
+            r#"{"items":[],"items":[]}"#,
+            r#"{"items":null,"items":[]}"#,
+            r#"{"items":[],"\u0069tems":[]}"#,
+            r#"{"a":"\x","items":[]}"#,
+            r#"{"a":1.,"items":[]}"#,
+            r#"{"a":01,"items":[]}"#,
+        ] {
+            assert_eq!(insert(URL, body), None, "{body}");
+        }
+        // Only the keys beside the target can be mistaken for it.
+        assert!(insert(URL, r#"{"a":{"\u0069":-1.5e+3},"items":[]}"#).is_some());
     }
 
     #[test]

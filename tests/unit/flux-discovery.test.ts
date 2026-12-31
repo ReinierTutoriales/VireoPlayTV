@@ -78,7 +78,7 @@ describe('FluxDiscovery', () => {
   it('ignores damaged data and separates unseen, expired and cooling titles', async () => {
     const now = Date.now();
     const discovery = new FluxDiscovery({
-      read: async () => JSON.stringify([null, ['00000000000', now - 8 * 86400000], ['11111111111', now]]),
+      read: async () => JSON.stringify({ guest: [null, ['00000000000', now - 8 * 86400000], ['11111111111', now]] }),
       writeAtomic: async () => undefined,
     });
     await discovery.load();
@@ -86,6 +86,24 @@ describe('FluxDiscovery', () => {
     expect(discovery.pick(ids.slice(0, 3), [])).toBe('00000000000');
     expect(discovery.pick(ids.slice(1, 3), [])).toBe('22222222222');
     expect(discovery.pick(ids.slice(1, 2), [])).toBeNull();
+  });
+
+  it('gives nothing of one viewer to the next, not even what was being read or watched', async () => {
+    const storage = new InMemoryStorageAdapter();
+    storage.writeAtomic('vireoplay.discovery.v2', JSON.stringify({ a: [['11111111111', Date.now()]], b: [['22222222222', Date.now()]] }));
+    const discovery = new FluxDiscovery(storage, 'a');
+    const reading = discovery.load();
+    discovery.notePlay('33333333333');
+    discovery.setViewer('b');
+    await Promise.all([reading, discovery.load()]);
+    expect(['11111111111', '22222222222', '33333333333'].map((id) => discovery.isRepeat(id))).toEqual([false, true, false]);
+    discovery.setViewer('a');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(discovery.isRepeat('11111111111')).toBe(true);
+    // Clearing is for the whole TV.
+    await discovery.clear();
+    expect(storage.read('vireoplay.discovery.v2')).toBe('{}');
   });
 
   it('records plays after 30 seconds without a setting, ignores seeks and keeps them until cleared', async () => {

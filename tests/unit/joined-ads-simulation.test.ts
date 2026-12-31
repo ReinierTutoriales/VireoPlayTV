@@ -74,7 +74,9 @@ function play(seed: number, way: Way, untold = 0) {
       const target = video.currentTime;
       const passed = ads.reduce((sum, { start, end }) => sum + Math.max(0, Math.min(end, target) - Math.max(start, time)), 0);
       lost += target - time - passed;
-      if (next() < 0.4) video.currentTime = Math.max(time + 0.1, target - next() * 4);
+      // The same target always lands on the same earlier frame.
+      const early = random(ms(target));
+      if (early() < 0.4) video.currentTime = Math.max(time + 0.1, target - early() * 4);
     } else {
       const step = 0.15 + next() * 0.2;
       if (inside) watched += step;

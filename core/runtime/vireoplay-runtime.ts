@@ -1,3 +1,4 @@
+import { GUEST } from '../configuration/viewer-records.js';
 import { FluxDiscovery } from '../../modules/interface/flux-discovery.js';
 import { VIDEO_ID, isRecord } from '../validation/media-input.js';
 import { suggestedVideos } from './channel-sequence.js';
@@ -95,6 +96,8 @@ function readEngineCounters(raw: unknown): ((name: string) => number) | null {
 
 export interface VireoPlayRuntimeOptions {
   readonly storage?: StorageAdapter;
+  /** Who uses the client now, as a short local name; without it the TV has one viewer. */
+  readonly getViewer?: () => string;
   readonly allowedOrigins?: readonly string[];
   readonly fetchFn?: FetchLike;
   /** Loads a replacement thumbnail as a URL the page may show, or null to keep the original. */
@@ -142,6 +145,8 @@ export interface VireoPlayRuntimeOptions {
   readonly onInsideBreak?: (video: HTMLVideoElement, contentLength: number) => void;
   /** Seconds the requested video lasts, by its own metadata, also while an ad is on screen. */
   readonly getContentLength?: () => number | undefined;
+  /** Whether the title on screen is a live broadcast, which has no length. */
+  readonly isLive?: () => boolean;
   /** The ad joined to the video that the player declares, with its position and length. */
   readonly getStitchedAd?: (video: HTMLVideoElement, contentLength: number) => StitchedAdProgress | undefined;
   /** Seconds the joined ad on screen lasts, by what its stream declares. */
@@ -197,10 +202,14 @@ export class VireoPlayRuntime {
   public readonly bridge: FluxBridgeClient;
   public readonly commands: FluxCommandDispatcher;
   public readonly playback: PlaybackStateMachine;
+  private readonly getViewer: () => string;
+  private viewer: string;
   private readonly discovery: FluxDiscovery;
   private readonly resume: FluxResume;
   /** The video that starts again when it ends, until another one plays or the app closes. */
   private repeatedVideo: string | null = null;
+  /** The client's own video on screen until the repeated one opens again. */
+  private repeatOver: string | null = null;
   private readonly discoveryDocument: Document | undefined;
   private readonly openVideo: (item: QueuedVideoItem) => boolean;
   private readonly continuation: VireoPlayRuntimeOptions['continuation'];
@@ -245,7 +254,9 @@ export class VireoPlayRuntime {
 
     const storage = options?.storage ?? new InMemoryStorageAdapter();
     this.config = new ConfigurationStore(storage);
-    this.discovery = new FluxDiscovery(storage);
+    this.getViewer = options?.getViewer ?? (() => GUEST);
+    this.viewer = this.getViewer();
+    this.discovery = new FluxDiscovery(storage, this.viewer);
     this.openVideo = options?.onOpenQueuedVideo ?? (() => false);
     this.continuation = options?.continuation;
     this.bridge = new FluxBridgeClient({
@@ -267,6 +278,7 @@ export class VireoPlayRuntime {
     this.smartSpeed = new SmartSpeedModule({
       config: this.config,
       playback: this.playback,
+      isAdShowing: () => this.isAdShowing(),
     });
     this.stitchedAds = new StitchedAdSkipper({
       isEnabled: () => {
@@ -277,7 +289,8 @@ export class VireoPlayRuntime {
       ...(options?.onAdBreak ? { onAdBreak: options.onAdBreak } : {}),
       ...(options?.onInsideBreak ? { onInsideBreak: options.onInsideBreak } : {}),
       playerManaged: () => this.smartSpeed.isPlayerManaged,
-      ...(options?.getContentLength ? { contentLength: options.getContentLength } : {}),
+      // An ad with its own source is always shorter than a live broadcast.
+      ...(options?.getContentLength ? { contentLength: () => options.getContentLength?.() ?? (options.isLive?.() ? Infinity : undefined) } : {}),
       ...(options?.getStitchedAd ? { stitchedAd: options.getStitchedAd } : {}),
       ...(options?.getStreamedAd ? { streamedAd: options.getStreamedAd } : {}),
       holdSpeed: (held) => {
@@ -354,10 +367,12 @@ export class VireoPlayRuntime {
       document: doc,
       playback: this.playback,
       getDimAfterMinutes: () => this.config.get().display.dimAfterMinutes,
+      onWake: () => this.sleep.noteWake(),
     });
     const isAdShowing = (): boolean => this.isAdShowing();
     this.resume = new FluxResume({
       storage,
+      viewer: this.viewer,
       isEnabled: () => this.config.get().ui.resumePosition,
       isHeld: () => this.smartSpeed.isPlayerManaged || isAdShowing(),
       getContentLength: options?.getContentLength ?? (() => undefined),
@@ -368,6 +383,7 @@ export class VireoPlayRuntime {
       playback: this.playback,
       getVideo: () => this.player.getActiveVideo(),
       isAdShowing,
+      isLive: options?.isLive ?? (() => false),
       darken: () => {
         if (doc?.visibilityState !== 'hidden') this.dim.showBlackScreen(true);
       },
@@ -422,10 +438,7 @@ export class VireoPlayRuntime {
           }, { unavailable: () => (this.hasNext() ? null : 'queue.empty') }),
         actionItem('playback.clearQueue', 'PlaybackMore', 'Clear queue',
           'Removes every queued video; the current one keeps playing', () => {
-            this.queue.clear();
-            this.continuation?.clear();
-            this.clearUpNext();
-            this.syncPlayerHud();
+            this.clearQueue();
             return Promise.resolve(this.ui.text('queue.cleared'));
           }, {
             keepOpen: true,
@@ -950,11 +963,7 @@ export class VireoPlayRuntime {
     this.commands.register<undefined, boolean>({
       id: 'playback.previous',
       description: 'Return to previous item in playback queue',
-      execute: () => {
-        const moved = this.queue.previous();
-        this.syncPlayerHud();
-        return moved;
-      },
+      execute: () => this.playPrevious(),
     });
 
     const isValidQueuePayload = (
@@ -1071,9 +1080,21 @@ export class VireoPlayRuntime {
     return this.repeatedVideo !== null && this.repeatedVideo === this.playback.getSnapshot().videoId;
   }
 
+  /** The client went on to `videoId` by itself, and the repeated video opens again over it. */
+  public keepRepeating(videoId: string): void {
+    this.repeatOver = videoId;
+  }
+
   /** Whether FluxQueue or the channel has a video to play after this one. */
   public hasNext(): boolean {
     return this.queue.getPending().length > 0 || (this.continuation?.upcoming(1).length ?? 0) > 0;
+  }
+
+  /** Goes back from one queued video to the one before it. */
+  public playPrevious(): boolean {
+    const moved = this.queue.previous();
+    if (moved) this.syncPlayerHud();
+    return moved;
   }
 
   /** Opens the next queued video, or the next one of the channel. */
@@ -1133,6 +1154,29 @@ export class VireoPlayRuntime {
   /** Whether the video already played since the app opened, or lately on this TV. */
   public hasPlayed(videoId: string): boolean {
     return this.discovery.isRepeat(videoId);
+  }
+
+  /**
+   * Another account, or a guest, may use the client now. What was played, left or lined up on this
+   * TV stays with whoever did it; settings, hidden channels included, belong to the TV.
+   */
+  public syncViewer(): void {
+    const viewer = this.getViewer();
+    if (viewer === this.viewer) return;
+    this.viewer = viewer;
+    this.discovery.setViewer(viewer);
+    this.resume.setViewer(viewer);
+    this.autoplayEnd = null;
+    this.repeatedVideo = null;
+    this.repeatOver = null;
+    this.clearQueue();
+  }
+
+  private clearQueue(): void {
+    this.queue.clear();
+    this.continuation?.clear();
+    this.clearUpNext();
+    this.syncPlayerHud();
   }
 
   /** Remote input: a session that follows is the user's choice, never replaced. */
@@ -1215,9 +1259,13 @@ export class VireoPlayRuntime {
     }
 
     this.hudSub = this.playback.on('stateChanged', ({ previous, current }) => {
+      if (previous.sessionId !== current.sessionId) this.syncViewer();
       if (!this.isAdShowing()) this.discovery.observe(previous, current);
       this.resume.observe(previous, current);
-      if (current.videoId && current.videoId !== this.repeatedVideo) this.repeatedVideo = null;
+      if (current.videoId && current.videoId !== this.repeatOver) {
+        this.repeatOver = null;
+        if (current.videoId !== this.repeatedVideo) this.repeatedVideo = null;
+      }
       this.skipBar.onPlayback(current);
       this.syncUpNext(current);
       if (previous.sessionId !== current.sessionId && current.videoId) this.freshenAutoplay(current.videoId);

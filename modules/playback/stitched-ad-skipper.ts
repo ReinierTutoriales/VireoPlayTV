@@ -121,6 +121,8 @@ export const MAX_AD_SEC = 180;
 const AD_LENGTH_MARGIN_SEC = 5;
 /** Jumps in one break that take it no further. A player that refuses them keeps its ad instead of a loop. */
 const MAX_AD_JUMPS = 6;
+/** Jumps to one place. The frames the decoder can start from do not change from one to the next. */
+const MAX_SAME_JUMPS = 2;
 /** Playback that must confirm where a joined ad starts, and how far its two readings may differ. */
 const STITCHED_CONFIRM_SEC = 1;
 const STITCHED_DRIFT_SEC = 0.5;
@@ -128,8 +130,13 @@ const STITCHED_DRIFT_SEC = 0.5;
 export const MIN_JOINED_SEC = 3;
 /** How far before its target a jump can land, on an earlier frame the decoder can start from. */
 const MAX_SHORT_LANDING_SEC = 5;
-/** Longest step between two time updates that still shows where a break began. */
+/** Longest step between two time updates that still shows where a break began, at normal speed. */
 const MAX_STEP_SEC = 1;
+
+/** The same step at the speed of `video`: at 4x a quarter of a second of playback moves it a whole one. */
+function longestStep(video: HTMLVideoElement): number {
+  return MAX_STEP_SEC * Math.max(1, video.playbackRate || 1);
+}
 
 export const TV_PLAYER_ELEMENT_ID = 'ytlr-player__player-container-player';
 
@@ -166,6 +173,7 @@ export class StitchedAdSkipper {
   private adDuration: number | null = null;
   /** Length of the source that already showed the video itself in this session. */
   private videoDuration: number | null = null;
+  private liveSource: string | null = null;
   /** The ad on screen is part of the video's own source. */
   private joined = false;
   private breaks = 0;
@@ -180,7 +188,7 @@ export class StitchedAdSkipper {
    */
   private lastPlain: { time: number; next: number; duration: number } | null = null;
   /** Where the ad on screen starts on the timeline, never later than it does; null while unknown. */
-  private joinedFrom: { start: number | null; duration: number; atStart: boolean; floor?: number } | null = null;
+  private joinedFrom: { start: number | null; duration: number; atStart: boolean; floor?: number; at: number; sought?: boolean } | null = null;
   private joinedPassed = 0;
   /** Seconds of ads passed in this break, and whether the server marked the last ones as all of it. */
   private joinedSeconds = 0;
@@ -192,7 +200,12 @@ export class StitchedAdSkipper {
   private attempted = 0;
   private missed = 0;
   private reverted = 0;
-  private landing: number | null = null;
+  /** Where the last jump landed, and where it was sent. */
+  private landing: { at: number; end: number } | null = null;
+  /** The end last asked for in this break, and how often. */
+  private tried: { end: number; times: number } | null = null;
+  /** The source under the mark before any video of a live broadcast was seen. */
+  private unproven: { source: string; duration: number; time: number } | null = null;
   private saved: { muted: boolean; rate: number; applied?: number } | null = null;
 
   public constructor(private readonly deps: StitchedAdSkipperDeps) {}
@@ -253,12 +266,15 @@ export class StitchedAdSkipper {
     if (this.pending) this.missed += 1;
     this.pending = null;
     this.videoDuration = null;
+    this.liveSource = null;
     this.lastPlain = null;
     this.resetBreak();
   }
 
   private resetBreak(): void {
     this.landing = null;
+    this.tried = null;
+    this.unproven = null;
     this.namedPassed = false;
     this.consumed.clear();
     this.adDuration = null;
@@ -305,11 +321,18 @@ export class StitchedAdSkipper {
     const showing = showsAd(root);
     if (!showing && (video !== this.countedVideo || this.adDuration !== video.duration)) return false;
     // The mark can stay, or an undeclared ad can be the last part, on the source that showed the video.
-    if (video === this.countedVideo && video.duration === this.videoDuration) return false;
+    if (video === this.countedVideo && this.isContentSource(video)) return false;
     // A mark that never went away hides the video's own time; its length still tells it from an ad.
     const length = this.deps.contentLength?.() ?? 0;
     if (length > MAX_AD_SEC && video.duration >= length - AD_LENGTH_MARGIN_SEC) return false;
     return !this.joined && this.joinedAd(video, length) === undefined;
+  }
+
+  private isContentSource(video: HTMLVideoElement): boolean {
+    if (this.liveSource === null) return video.duration === this.videoDuration;
+    // A live window can shrink or grow before the separate ad replaces it.
+    if (this.liveSource && video.currentSrc) return video.currentSrc === this.liveSource;
+    return this.videoDuration !== null && video.duration >= this.videoDuration;
   }
 
   public onTimeUpdate(): void {
@@ -326,9 +349,12 @@ export class StitchedAdSkipper {
     if (!showing || !video) {
       if (this.adDuration !== null) this.resetBreak();
       this.notePlain(video);
-      if (video && video.duration !== this.videoDuration) {
+      if (video && !video.seeking && (video.duration !== this.videoDuration ||
+          (this.liveSource !== null && video.currentSrc !== this.liveSource))) {
         const length = this.deps.contentLength?.() ?? 0;
-        this.videoDuration = length > 0 && video.duration >= length - AD_LENGTH_MARGIN_SEC ? video.duration : null;
+        const liveWindow = length === Infinity && video.currentTime > 0;
+        this.liveSource = liveWindow ? video.currentSrc || '' : null;
+        this.videoDuration = liveWindow || (length > 0 && video.duration >= length - AD_LENGTH_MARGIN_SEC) ? video.duration : null;
       }
       return;
     }
@@ -366,9 +392,26 @@ export class StitchedAdSkipper {
       this.passStitchedAd(video, length);
       return;
     }
+    if (length === Infinity && (this.isContentSource(video) || !this.isAdBeforeLive(video))) return;
     this.joined = false;
     if (duration - currentTime < 1) return;
     this.jump(video, duration);
+  }
+
+  /**
+   * A short window of a live broadcast looks like an ad while the mark is on. Once the broadcast was
+   * seen, any other source is the ad. Before that, an ad begins at its start and keeps its length,
+   * and a window opens at its latest moment or grows.
+   */
+  private isAdBeforeLive(video: HTMLVideoElement): boolean {
+    const { duration, currentTime: time, currentSrc: source } = video;
+    if (this.liveSource !== null) return this.liveSource !== '' || time < longestStep(video);
+    const known = this.unproven;
+    if (!known || known.source !== source || known.duration !== duration || time < known.time) {
+      this.unproven = { source, duration, time };
+      return false;
+    }
+    return known.time < longestStep(video) && time - known.time >= STITCHED_CONFIRM_SEC;
   }
 
   private jump(video: HTMLVideoElement, end: number, ad?: StitchedAdProgress): void {
@@ -389,16 +432,17 @@ export class StitchedAdSkipper {
     if (pending) {
       this.pending = null;
       const { currentTime: time, duration } = video;
-      const landed = duration === pending.duration && time <= pending.end + MAX_STEP_SEC &&
+      const step = longestStep(video);
+      const landed = duration === pending.duration && time <= pending.end + step &&
         (time >= pending.end - STITCHED_DRIFT_SEC ||
-          (time > pending.from + MAX_STEP_SEC && time >= pending.end - MAX_SHORT_LANDING_SEC));
+          (time > pending.from + step && time >= pending.end - MAX_SHORT_LANDING_SEC));
       if (!pending.ad && duration !== pending.duration) {
         // The ad had a source of its own and the player already left it.
         this.passed += 1;
       } else if (landed) {
         this.passed += 1;
-        this.landing = Math.min(time, pending.end);
-        if (pending.ad) this.acceptJoined(pending.ad, pending.end, pending.from);
+        this.landing = { at: Math.min(time, pending.end), end: pending.end };
+        if (pending.ad) this.acceptJoined(pending.ad, pending.end, pending.from, time);
         // A long break told piece by piece needs many jumps; only those that gain nothing are limited.
         if (pending.end > this.furthest) {
           this.furthest = pending.end;
@@ -408,9 +452,10 @@ export class StitchedAdSkipper {
         this.missed += 1;
       }
     } else if (showing && this.landing !== null && video.duration === this.adDuration &&
-               video.currentTime < this.landing - MAX_STEP_SEC) {
+               video.currentTime < this.landing.at - MAX_STEP_SEC) {
       this.reverted += 1;
       this.landing = null;
+      this.tried = null;
     }
   }
 
@@ -437,7 +482,7 @@ export class StitchedAdSkipper {
     }
     const { currentTime: next, duration } = video;
     const step = this.lastPlain && next - this.lastPlain.next;
-    const ran = step !== null && step >= 0 && step <= MAX_STEP_SEC;
+    const ran = step !== null && step >= 0 && step <= longestStep(video);
     this.lastPlain = { time: ran && this.lastPlain ? this.lastPlain.next : next, next, duration };
   }
 
@@ -451,11 +496,18 @@ export class StitchedAdSkipper {
     const known = this.joinedFrom;
     // A jump can land before the point it was sent to, on an earlier frame the decoder can start from.
     if (known && duration >= known.duration &&
-        (known.start === null || time >= (known.floor ?? known.start - STITCHED_DRIFT_SEC))) return;
+        (known.start === null || time >= (known.floor ?? known.start - STITCHED_DRIFT_SEC))) {
+      // A seek of the viewer's from this ad can have ended in another break, with a start of its own.
+      // Inside the ad just passed, the next one still starts where it did.
+      const passed = known.floor !== undefined && known.start !== null && time <= known.start;
+      if (!passed && Math.abs(time - known.at) > longestStep(video)) known.sought = true;
+      known.at = time;
+      return;
+    }
     const last = this.lastPlain;
-    const ran = last !== null && time >= last.next && time - last.next <= MAX_STEP_SEC && duration >= last.duration;
-    const atStart = time < MAX_STEP_SEC;
-    this.joinedFrom = { start: atStart ? 0 : ran ? last.time : null, duration, atStart };
+    const ran = last !== null && time >= last.next && time - last.next <= longestStep(video) && duration >= last.duration;
+    const atStart = time < longestStep(video);
+    this.joinedFrom = { start: atStart ? 0 : ran ? last.time : null, duration, atStart, at: time };
     this.restartJoined();
   }
 
@@ -469,11 +521,12 @@ export class StitchedAdSkipper {
     const extra = video.duration - contentLength;
     if (!from || !(contentLength > 0) || !(extra >= MIN_JOINED_SEC)) return undefined;
     const time = video.currentTime;
-    const ad = this.deps.streamedAd?.(video, { extra, passed: this.joinedPassed, atStart: from.atStart, start: from.start, time, marked: this.markedPassed });
-    if (!ad || (ad.id !== undefined && this.consumed.has(ad.id))) return undefined;
+    const ad = this.deps.streamedAd?.(video, { extra, passed: this.joinedPassed, atStart: from.atStart, start: from.sought ? null : from.start, time, marked: this.markedPassed });
+    if (!ad || (ad.named && ad.id !== undefined && this.consumed.has(ad.id))) return undefined;
     const { length } = ad;
     const marked = ad.start !== undefined;
     if (!marked && ((this.namedPassed && !ad.named) || this.markedPassed || this.joinedSeconds + length > extra + MIN_JOINED_SEC)) return undefined;
+    // After a seek forward to another ad this start is too early, never too late: the jump falls short.
     const start = ad.start ?? from.start;
     if (start === null || time < start || time > start + length) return undefined;
     return { position: time - start, length, marked, ...(ad.id ? { id: ad.id, named: Boolean(ad.named) } : {}) };
@@ -503,22 +556,29 @@ export class StitchedAdSkipper {
       return;
     }
     const end = Math.min(currentTime + ad.length - ad.position, duration);
+    // The jump over this ad landed a little before its end, and another would land in the same place.
+    if (this.landing && Math.abs(this.landing.end - end) <= STITCHED_DRIFT_SEC) return;
     // The server's own mark, in a break where one was already confirmed, needs no second of its own.
     const confirm = ad.marked && this.joinedPassed > 0 ? 0 : STITCHED_CONFIRM_SEC;
     if (currentTime - known.seenAt < confirm || end - currentTime < 1) return;
+    const again = this.tried !== null && Math.abs(this.tried.end - end) <= STITCHED_DRIFT_SEC;
+    if (again && this.tried && this.tried.times >= MAX_SAME_JUMPS) return;
+    // A segment at a time, the end of an ad moves on: each new one is a jump of its own.
+    if (!again && (!this.tried || end > this.tried.end)) this.jumps = 0;
+    this.tried = { end, times: again && this.tried ? this.tried.times + 1 : 1 };
     this.stitched = null;
     this.jump(video, end, ad);
   }
 
   /** Only advance the stream order once the element actually reached the destination. */
-  private acceptJoined(ad: StitchedAdProgress, end: number, floor: number): void {
+  private acceptJoined(ad: StitchedAdProgress, end: number, floor: number, at: number): void {
     if (ad.id) this.consumed.add(ad.id);
     if (ad.named) this.namedPassed = true;
     this.joinedPassed += 1;
     this.joinedSeconds += ad.length;
     this.markedPassed = ad.marked ?? false;
     // The next ad of the break starts where this one ends.
-    if (this.joinedFrom) Object.assign(this.joinedFrom, { start: end, floor });
+    if (this.joinedFrom) Object.assign(this.joinedFrom, { start: end, floor, at, sought: false });
   }
 
   /** The declared ad, when the video's timeline is long enough to hold both. */

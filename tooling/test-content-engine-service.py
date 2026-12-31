@@ -105,6 +105,12 @@ inline bool GzipUncompress(base::span<const uint8_t> in, std::string* out) {
   out->assign(in.back(), '\0');
   return in.front() == 0x1f;
 }
+inline bool GzipCompress(base::span<const uint8_t> in, std::string* out) {
+  if (in.empty()) return false;
+  out->assign("\x1f");
+  out->append(in.size(), 'z');
+  return true;
+}
 }
 struct GURL {
   std::string value;
@@ -278,11 +284,11 @@ int main() {
     assert(!service->MarkPlayerRequest(GURL(api + "next"), one));
     service->RecordUnmarkedRequest(GURL(api + "next"), kUnmarkedForm);
   };
-  // A compressed body is marked and comes back uncompressed; a broken or oversized one is left.
+  // A compressed body is marked and comes back compressed; a broken or oversized one is left.
   std::vector<uint8_t> gzip(18, 0x1f);
   gzip.back() = 60;
   const auto marked = service->MarkPlayerRequest(player, gzip, true);
-  assert(marked && marked->size() == 1);
+  assert(marked && marked->size() == 2 && marked->front() == 0x1f);
   assert(!service->MarkPlayerRequest(player, gzip));
   gzip.back() = 65;
   assert(!service->MarkPlayerRequest(player, gzip, true));

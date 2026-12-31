@@ -226,3 +226,9 @@
 # ADR: docs/adr/0007-native-services.md
 # Removal condition: Pinned Cobalt includes #14895 or equivalent.
 0034-portrait-frame-size.patch
+
+# Purpose: Give VireoPlayNativeBridge to the main frame only. A frame of https://www.youtube.com inside
+#          the TV document received its own copy, and the browser side only knows the main frame's address.
+# ADR: docs/adr/0002-cobalt-androidtv-integration-and-security.md
+# Removal condition: JavascriptInjector lets the embedder choose main frames only.
+0035-bridge-only-in-the-tv-document.patch

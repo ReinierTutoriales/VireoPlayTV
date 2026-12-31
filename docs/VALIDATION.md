@@ -2,6 +2,228 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## FluxShield playback after a92d6ef
+
+The [playback rules](FLUXSHIELD.md) cover a late ad class and a shortened break. In the failing cases a 100–115 s placement still matched at 106 s after the break ended at 105 s, and an early ad class moved a live window from 10 s to 60 s. The regression tests check a following placement and an adjacent segment starting at 6.3 s after a 1.1 s start and 5.2 s duration. A live window can shrink while keeping its source. A separate ad can have the same duration as the original window.
+
+Run `bash tooling/test-embedded-ads.sh` with the release filter and app bundle. The shorter-break case supplies both parts 69 and 71 and keeps the ad class for two seconds after the break. Check the landing and the following second of content. The stream bytes and client are simulated. Verify source changes, clock alignment and ad classes on Android TV before drawing conclusions about field coverage.
+
+Of seeds 201–300, 99 passed and seed 290 reproduced a navigation fault. After a preroll the client could treat a phone selection in the first second as automatic navigation and replace it with the next channel entry. Clear the previous end on active content playback. The focused browser session failed before the fix and passed afterwards, as did all 12 actions of seed 290. Replay with `node tests/browser/explore.mjs --sessions 1 --seed 290 --trace`. The full 100 seeds were not repeated after that change.
+
+Checks included 579 app tests with two workers, type checking, lint and 13 embedded ad sessions with the native x86_64 filter. One test of randomized placements exceeded its five-second limit under concurrent load. The timeout was unchanged for the successful run.
+
+## Audit of sign-in and the native bridge on a7dea65 (2026-12-31)
+
+Six points, checked against the pinned Cobalt source and the code of the app.
+
+| No. | Finding | Result |
+|---|---|---|
+| 1a | Bridge permission read `WebContents` on the bridge's thread | True. `GinJavaBridgeDispatcherHost` runs every call on the JavaBridge thread. The UI thread now writes the address of the TV document at each navigation, and the calls read it (patch 0004). **More than proposed:** a plain flag would refuse the first call of a new document that arrives before the UI thread has seen the navigation, so that call waits, 2 seconds at most. `getCosmeticSelectors` read the page the same way and is corrected too |
+| 1b | Frames of the same origin had the bridge | True. The engine gives it to the main frame only (patch 0035), and the bundle takes it off a frame that has one |
+| 2 | `jnn-pa` missing from the list of addresses never blocked | Both addresses added. No rule blocked them before either |
+| 3 | History shared between accounts and guest | True. History and resume positions have one list per account and one for the guest; the queue, the channel being followed and Repeat end when the viewer changes. The old common list goes to whoever uses the TV first after the update. "Clear playback history" still clears everyone's. **Not taken:** hidden channels per account. They are a choice about the TV, the filter needs them before the page starts, and changing account would undo them |
+| 4 | Cobalt's Java objects allowed on every origin | There is one, `HTMLMediaElementExtension`, with one method that says whether a format plays. Limited to `https://www.youtube.com`. The sign-in pages lose nothing: Cobalt's own script uses it only if it is there |
+| 5 | "Enter without asking who you are" depends on three internal names | The question is known by what its name says, so a new ending does not bring it back, and `accounts.question found=false` in the log says when none is known. **Not taken:** asking anyway with several accounts, because that is what the viewer turned off; it is off by default |
+| 6 | The marked player request was sent uncompressed | True. It is compressed again and keeps its `Content-Encoding`. Authorization, cookies and the sensitive mark were already kept. What still differs is the mark itself, which prevents the black screen on pruned ads |
+
+**Who uses the client** comes from its own `last-identity-used` record, already read for autoplay. It is read at each route change and each new video, never sent, and the stored name is a hash that does not contain the account ID. If the client renames that record, everyone counts as the guest: one shared list, as before.
+
+**Why the checks missed this.** They measured whether each function is used and does its job, always with one viewer and one page. Of 236 sessions one touched accounts and none had a frame, and the bridge in Chromium is a JavaScript stand-in, so its Java permission never ran. Now: five sessions (three fail on `a7dea65`), a change of account in the random use (6 of 25 sessions fail on `a7dea65`), and a Java test of the real methods with a UI thread that is busy, late or silent, where reading `WebContents` off that thread fails.
+
+**Found while checking.** Random seed 730015 reported FluxSleep. It fails on `a7dea65` too: a track key with nothing to open counts for 5 seconds as the viewer's choice of the next video, and the simulated video was made to end inside them. The app keeps that rule, which protects a real choice; the check now waits.
+
+**Checks.** 620 app tests, types, lint, docs, 139 Rust tests, four host tests, the 35 patches applied in order on the pinned Cobalt, 241 whole sessions with 1,533 of 1,551 functions used and the rest with a reason, 13 embedded-ad sessions, and random sessions with new seeds (700000 to 760000).
+
+**Follow-up review of `1ae69f5` (2026-12-31).** Four defects fixed and covered:
+- **Unauthorized bridge wait (patch 0004):** `getVireoPlayAuthorizedUrl()` previously waited the full 2 s timeout on every non-TV page even after the UI thread checked and confirmed `null`. It now tracks a UI check sequence counter (`mVireoPlayAuthorizationSeq`) so unauthorized calls return `null` as soon as the UI thread completes one check, while still waiting up to 2 s when the UI thread is busy before the first commit. `AuthorizationTest` asserts refusal in under 200 ms.
+- **Discovery reload on account switch (`modules/interface/flux-discovery.ts`):** `setViewer()` now triggers `load()` immediately so `isRepeat()` sees the new viewer's stored 7-day history before 30 s of playback elapse.
+- **Concurrent migration and clear (`core/configuration/viewer-records.ts`):** `all()` deduplicates in-flight loads and serializes `.v1` migration and `clear()` through the write queue, preventing duplicate migration or a stale migration overwriting a concurrent clear.
+- **Signed-out identity types (`core/runtime/client-autoplay.ts`):** `clientAccount()` treats `identityType` of `GUEST`, `SIGNED_OUT` or `INCOGNITO` as guest even if a stale `effectiveObfuscatedGaiaId` remains in `last-identity-used`.
+- **Repeat browser scenario (`tests/browser/system-scenarios.mjs`):** wait for `currentTime < 5` after each repeat navigation so `host.playing('requested00')` verifies the restarted playback rather than matching the previous end while the next source loads (`duration === NaN` in CI run `53016250985`).
+- **Random explorer account autoplay (`tests/browser/explore.mjs`):** when `page.autoplayOff` is set, also seed `AUTONAV_FOR_LIVING_ROOM` for the simulated account IDs (`111`, `222`, `333`, `444`) so switching from guest to an account keeps autoplay off as the explorer model expects (caught on seed 44).
+
+**Not verified.** No Cobalt build and no TV. Patch 0035 and the change of the loader are not compiled; the Java methods are compiled alone, with stand-ins. On a TV: sign in with the TV code and with a phone, switch account, sign out, keep the session across an update, and play as an account and as a guest, protected titles included. How the client writes its record when an account signs out is assumed, not seen.
+
+## External audit of bce8590: 55 findings (2026-12-31)
+
+Each finding was checked against the code, and each proposed change against what it could break. 54 lead to a change and one to none. "As proposed" means the same effect, not always the same lines. The 21 cases first written in `tests/unit/edge-cases.test.ts` were also run on `bce8590`, and all fail there; so do the new sessions for 2, 4, 5, 24, 25, 26 and 42. Points 35, 36, 43, 46 and 47 are guards with no test of their own.
+
+| No. | Finding | Result |
+|---|---|---|
+| 1 | Two views of one buffer in the response filter | As proposed: a single mutable view when the answer is written in place |
+| 2 | A press on the card of a selector blocked `settled()` | True. A page whose content changed was then never drawn again. The press takes the next option, and a row waits only for its own change |
+| 3 | Late return to a video took the rate from the next one | As proposed, and a rate kept for the next video is left alone too |
+| 4 | Track keys reached the client first, and repeated | One press moves one video, both ways, before the client. **Not taken:** seek and number keys stay after the client, whose own seek would otherwise add to ours |
+| 5 | Repeat lost after the first cycle | True with a player that does not name its video; seen in the simulator |
+| 6 | One-second step at 4x | As proposed |
+| 7 | Short landing taken for a seek | The real landing is kept, and a landing inside the ad just passed is no seek. **Not taken:** dropping the start after a seek. That start is only ever too early, so the jump falls short and never passes video; dropping it loses ads |
+| 8 | The same jump again after a short landing | True and larger than told. See below |
+| 9 | Short live window taken for an ad | A source under an ad mark must begin at its start and keep its length before it is passed as one |
+| 10, 11, 27, 28 | Reader of the stream | As proposed: unknown sizes, empty names, a first piece that is really the first, addresses with `#` |
+| 29, 30, 31 | JSON scanners, directives, host names | As proposed. One strict reader for text and numbers serves the three scanners |
+| 12 | Highlight and undo during an ad | Refused during an ad. The offer goes away when the ad starts and comes back after it |
+| 13, 33 | Speed at the start of a video, and the value returned | As proposed. The start counts from the end of the opening ad |
+| 14, 15 | Joined start given up without cause | As proposed. The wait stops behind Home and without a connection, and starts over |
+| 16 | A video opened after FluxSleep | **No change.** Whatever opens in the dark is paused already. Without ours, the client's recommendation would be the one waiting. A session with a queue and a client that leaves early proves it, on `bce8590` too |
+| 17 | The video opened was watched after it had started | Settled once the player has it and the service does not refuse it |
+| 18 | Row marked in the quality list without Auto | As proposed |
+| 19 | Backup lost when a restore cannot be stored | The earlier backup is put back. Writing the settings first would lose the current ones if the copy failed. A disposed store takes nothing more, but stores the change it had accepted |
+| 20 | Settings restored by Android not in the page storage | As proposed |
+| 21 | Work after the page is gone | As proposed |
+| 22 | Position of an ad stored for the video | True: 45 s of an ad replaced 300 s of the video. The last position outside an ad is stored |
+| 23 | Rate of the TV left behind | Given back when the video ended first, or when the new video's request fails. **Not taken:** giving it back when a repeat for the same video fails, because the return from Home tries again |
+| 24, 25, 41 | Caption sample over a list, questions, small menu faults | As proposed. A question names what it asks |
+| 26 | Title drawn again over our picture | Replaced again only if the text is the original title of that video, so a recycled card keeps its own |
+| 34, 35, 36, 42 | Page rules, option count, caption style, thumbnails | As proposed |
+| 37, 38, 39, 40 | Idle timer, repeated writes, tall rows, late counters | As proposed |
+| 43, 46, 47, 48, 49 | Guards around the page, the bridge and a second load | As proposed |
+| 44 | Back key after a queued video opened over another | The mark goes only when the current entry was not playing. The proposed line broke going back twice |
+| 45 | Modules enabled half made | A failed start is tried again on request and never enabled before it works |
+| 50 | An ad that ends without a forecast | As proposed |
+| 51 | Announced ads inside the part a stop cut off | As proposed. One the server tells again counts again |
+| 52 | Black screen on return from Home | The picture returns, also after FluxSleep: opening the app is the viewer's act. A pointer wakes it too, and its press does not reach the client |
+| 53 | FluxSleep at the edge of a live broadcast, and after waking | As proposed |
+| 54 | Hold for a mode switch behind Home | The video stays paused behind Home and goes on at return. Only cancelling would leave it paused for good |
+| 55 | Nested answers, and the player kept after it left the page | As proposed, two levels |
+
+**The jump repeated in one place (8).** The simulated ad breaks now land where a decoder would: always on the same earlier frame for the same target. On `bce8590`, between 35 and 79 of every 300 breaks, over four sets of 300, let an ad play or spent every jump of the break. Now none of the 1,200 does. The earlier simulation landed on a new random frame each time, so a repeated jump always got lucky. That was a fault of the test.
+
+**Found while checking.** The first version of 17 took a video nobody can play for a started one, because the element still held the video before. Random use found it; a written session keeps it. A false alarm of the random use was also corrected: a seek key that lands in a marked part goes on from the end of that part.
+
+**Checks.** 611 app tests, types, lint, docs, 139 Rust tests in debug and release, Clippy, three host tests, 236 whole sessions with every function used or its reason given, 13 embedded-ad sessions with the x86-64 module, and 192 random sessions (60 fixed; seeds 330000 to 360000).
+
+**Not verified.** No Cobalt build and no TV. If the client loads its next video before it changes the route, our side takes it for the viewer's choice; whether the real one does so is not known, and `playback.clientWentOn` in the log tells.
+
+## Every function in the simulator (2026-12-31)
+
+Owner request: the simulator must cover all our technology and stay in step with it. Until `a92d6ef` it covered playback, queue, channels and ads. The random use changed 5 of 99 menu rows, and the sessions ran 72 % of the functions.
+
+`npm run test:sessions` now looks at what it has used, and fails for anything left out:
+
+| Looked at | Taken from | Used |
+|---|---|---|
+| Menu rows and their options | The menu itself, as it is drawn | 99 rows, 113 options |
+| Native calls | The type of the bridge in `tv-document.ts` | 20 of 20 |
+| Options sent to the filter | `response-options.ts` | 19 of 19 |
+| Functions of the app | V8 coverage of the real bundle, named by its source map | 1498 of 1517 |
+
+The 19 functions left are in `tests/browser/without-session.mjs`, each with its reason and the test that runs it. A line there that is no longer true also fails. Nothing is listed by hand elsewhere, so a function, row or call added later is noticed by itself.
+
+- **Sessions.** 223 written ones. The new ones turn each setting and check its effect: picture and quality, sound, captions, frame rate, screen, cards, menu, privacy, storage, FluxShield, FluxSkip, FluxSleep, FluxResume, picture in picture, updates and support. Others start late, leave and return, lose storage, get no answer from the native part, stall or fail to start.
+- **Random use.** It now also changes any of 33 settings in the middle of playback, changes speed, uses the jump keys, goes to Home and back, and turns the screen black.
+
+| Fault found | Cause | Now |
+|---|---|---|
+| "Avoid automatic dubbing" did nothing on the video playing | Read only when a video starts | Acts at once |
+| A FluxSkip question that came up with the menu open was lost | Dropped if the menu was open | Waits for the menu to close |
+| The position was not kept on going to another video | Saved only on pause and at intervals | Saved on leaving |
+| Nor on going to Home | The same | The same |
+| The TV stayed at the rate of the video when the page was left | The order to restore was refused once the page was closing | Restored |
+| The start page chosen did not open if the client was slow to start | Given up after five tries | Tries again when the client appears |
+| Fast-forward in the last 5 s made the channel and the queue be lost | Any media key counted as a choice of another video | Only the next and previous keys do |
+| A video sent from a phone just after an opening ad was replaced by another of the channel | The end of the ad was taken for the end of the video | An end counts only once the video itself has played |
+| Without the engine's hash function, SponsorBlock left an error unhandled | Not caught | Caught; the video plays without parts |
+
+All are in 0.1.30. Each has a session or a unit test, and the ones about the start page, fast-forward and the phone were seen to fail on the code before. Two pieces nobody used were removed: the list of module states and the undo of a command registration.
+
+**Random use after the fixes.** 93 of 93 sessions with three new seeds, then 84 of 85. The one left was a rule of the simulator: a pause pressed as an ad inside the video begins stops after that ad, not in it. Joined with `9a7e6c0`, 96 of 96 with three more seeds.
+
+**Limits.** Being used is not being right: a session sees only what it checks. The client, YouTube's answers and the native part are simulated. Cobalt, the decoder, the remote and HDMI need a TV. The Rust, C++ and Java parts keep their own tests: `cargo test`, `tooling/test-embedded-ads.sh`, `test-content-engine-service.py`, `test-media-host-fallback.py` and `test-codec-preference.py`.
+
+## Random use of the app (2026-12-31)
+
+Owner report: faults keep appearing, and the app should be simulated as a whole. The written sessions repeat cases somebody had thought of, one function at a time. The faults were in combinations.
+
+`tests/browser/explore.mjs` uses the real bundle in Chromium as a viewer would, at random. Each seed makes a different client and up to 13 actions, and after each one, and during playback, rules that must always hold are checked. A session that fails is repeated and cut down to the fewest actions that still fail.
+
+- **The client.** Ads with their own source or joined to the video, told in four ways; marked parts; protected titles; channels of one to three rows, with a live broadcast; suggestions of the same channel or another; videos that cannot be played; a client that leaves before the end or after a closing ad; speed; autoplay off.
+- **The actions.** Queue, next, end of the video, seek, pause, repeat, menu, another source, ad in the middle, FluxSleep, another video chosen with the remote or sent from a phone, a live broadcast, a playlist or a mix the client drives, the previous key, and the network gone and back.
+- **The rules.** The right video follows and plays. No part of the video is lost. Playback goes back or pauses only when asked. Ads and marked parts are passed over. Protected titles are not moved. Speed and sound come back after an ad. The menu closes. FluxSleep stops at the end.
+
+| Fault found | Cause | Now |
+|---|---|---|
+| After going back, FluxSkip did not skip the part again | A part counted once per video | Counts again before its start, unless its skip was undone |
+| A video sent from a phone within 15 s of an opening ad or of a repeated video was replaced | Any earlier end was taken for the client leaving. Only since `9a9c985`, never published | An end stops counting once something plays again |
+| From one joined ad, a seek into the middle of another left the second one playing | The start of the first was kept | After a seek, the server's mark decides |
+| FluxSleep at the end of the video let the next one play when the client left a moment before | It waited for an end that never came | The client leaving counts as the end |
+| The next key inside an album of a channel made it forget the channel | A press with nothing of ours to open cleared it | It does not |
+| An ad before a live broadcast played whole | A broadcast has no length to tell the ad from | Check the marked source of up to 180 s against the live source already playing |
+| The previous key opened an old entry of the queue | Ours went back in the queue from any video | Only from one entry to the one that played right before it; the rest is the client's |
+| After using our menu, a video sent from a phone did not end the channel | A click in the menu passed for one on the player's controls | It does not count |
+| A channel whose page holds only the row stopped, with videos of it suggested | The suggestions were read only on a second look | Read at once |
+
+**It finds known faults.** In its first form, before lists, live, previous and network were added, 10 of 59 sessions failed with the published 0.1.30 (`64e3252`), 7 of them because the wrong video followed, and 7 of 25 with 0.1.29 (`b00dd68`). The same seeds passed after the fixes. In its present form 6 of 39 fail with 0.1.30, and 200 of 200 pass now. Every fault also has a written session or a unit test. Eight of the nine are in 0.1.30.
+
+**Use.** `npm run test:explore -- <seed>` runs for a minute from that seed, and `node tests/browser/explore.mjs --sessions 1 --seed <n> --trace` plays one again. CI runs 60 fixed ones. A failure that does not happen again is told as `ONCE` and does not fail the run: a busy machine can cause it, but one that comes back in other runs deserves a look.
+
+**Limits.** The client is simulated: what the real one does otherwise, YouTube's answers, Cobalt and the decoder of a TV are not covered. Not in it yet: ads joined to a live broadcast, and an own-source ad in a video with joined ones. A rule nobody wrote is not checked.
+- What the client does with its own next and previous keys is assumed: the next of its list, and the last video that played.
+- An entry of the queue inside a list ends that list, because the app cannot put the client back in its place. At the last video of a list the next key is the client's, and after an album that closes a channel the client's recommendation plays: nothing tells the app that a list is over until then.
+- That a live broadcast never has a source under 180 s with the ad mark on is an assumption. If one did, the jump would go to its latest moment.
+
+## The client that leaves by itself (2026-12-31)
+
+Owner report: queues and channels still do not go on naturally. Base `4f445e5`. No example was given, so the whole decision was reviewed.
+
+**Cause behind the repeated faults.** Two parts decide what plays next, the client and VireoPlayTV, and ours acted only on the `ended` event of the video. Any other way the client has to go on was taken for a choice of the viewer: the channel was forgotten for good and the queue waited behind a recommendation. Earlier fixes added cases to `ended`. Now a change of video is judged by who caused it.
+
+| Case | `4f445e5` | Now |
+|---|---|---|
+| The client leaves a moment before the end, or after a closing ad: queue and channel | Recommendation; the channel is lost | Queue, then channel |
+| The same from Home | Recommendation | Same channel |
+| The same with Repeat on | Recommendation | The video again |
+| The client gives up on a video that cannot be played | The channel is lost | Next of the channel |
+| A video that cannot be played | 20 s on the error page | 4 s, when the service says so |
+| Channel, from a card of a lower section | Jumped to the top of the page | On down the page; the top last |
+| Live broadcast in the row | Opened, and never ended | Passed over |
+| Back to an earlier video | The one left half seen was skipped | On from there |
+
+- **Kept.** A video chosen with OK at the very end, and one sent in the middle of another, are not replaced. Both have a session.
+- **Checks.** 11 new sessions in `npm run test:sessions`, 9 of which fail on `4f445e5`; two new unit tests, two changed for the new order.
+- **Not verified.** No TV and no access to YouTube from here. That the real client leaves in these ways is an inference from its behavior as reported, not a capture. For an instant the client's choice is in the address before ours replaces it.
+- **On a TV.** `adb logcat -s VireoPlay`: each time the client goes on by itself with something of ours waiting there is a line `playback.clientWentOn`, with what takes over (`repeat`, `queue`, `channel` or `suggested`). No video is named.
+- **Limit.** Only what the client has loaded is followed. Once the page and the suggestions of the channel have played, playback stops, although the channel can have more videos.
+
+## Review of the audit of 0.1.30 (a534c99)
+
+The five cases were run against the published code (`64e3252`) in a release build, and all five came out of the reader. What each could do on a TV depends on the page, which jumps only while the player shows an ad, to the end of an interval that holds the current time and is no longer than the time added to the video, with a margin of 2 s:
+
+| Case | In 0.1.30 |
+|---|---|
+| Forecast after the end of an ad | Real. The jump could pass up to the difference between forecast and end, if the break had more ads to make room for it and no segment told the end. |
+| Offset that reaches into the title | Only the start was wrong. The jump goes to the end, so it needs the player to keep its ad mark over the video before that ad. |
+| Bounds inverted below a millisecond | No effect. The release build wraps instead of failing, and the page refuses a length of 20 digits. |
+| Incomplete offset list | No fault: 0.1.30 placed that ad right, by its length. |
+| Unknown event versions, stray WebM text | Accepted, but needs data that no known server sends. |
+
+**Three of the corrections were corrected in turn.**
+
+- An incomplete offset list, or an offset after the first piece, dropped every ad of the segment, so ads that 0.1.30 passed over would have played. The lengths alone place each piece. Now a wrong offset is ignored and the ad stays.
+- The protection of a known end compared starts to the millisecond. Each segment rounds its own, so a difference of 1 ms brought the fault back. It now allows a second, as the break marks do.
+
+**Why our tests missed them.** The random streams only checked that a stream reads the same however it is cut, and the lists in them were always coherent. `random_segments_give_every_ad_and_no_title` now builds 4000 segments with wrong or missing offsets and pieces under a millisecond, and checks the result against the truth both ways.
+
+**The repeat session** is no fault of the app. It was reproduced with a trace: the video restarts and plays, and Chromium pauses it 0.3 to 1 s later, with no call to `pause()` and no end. With a page of three lines instead of the bundle it happens too, 7 times in 876; with the bundle, once in 596. The session now looks for the restart instead of the state after 900 ms. Whether the engine of the TV does the same is not known: repeat a short video there and see that it goes on.
+
+**Checks.** 133 Rust tests, Clippy, 571 TypeScript tests, types, lint, docs, 68 whole Chromium sessions twice, and 12 embedded-ad sessions with the x86-64 and the emulated ARMv7 module. **Not verified:** Cobalt build with these changes, TV.
+
+## FluxShield audit after the 0.1.30 release
+
+The published tag and the successful [Cobalt build](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52773598487) point to `64e3252`. Its blocker matches `267a000`. The fixes below are newer and require a new native build.
+
+| Layer | Local evidence and limits |
+|---|---|
+| Rules and updates | Verified the channel manifest signature against the packaged public key, grammar 3 and generation 1798631548. Its 15981 bytes matched the packaged rules. The upstream comparison found no reviewable change across eleven lists. This does not establish coverage of new server formats. |
+| Network and requests | Checked the media exceptions, TV ad initialization, request marking, fallback rotation and the stream start guard. Regression tests cover allowed requests, rejected forms and withdrawal after playback failure. |
+| Responses and UI | Checked endpoint scoping, byte preservation, protected playback, cosmetic selector limits, settings and generation invalidation. The simulated fixtures cannot cover every account experiment. |
+| Transport | The host loader test passed backpressure and byte delivery checks. The service, Java and codec tests passed. There was no new Cobalt build or device measurement. |
+| Stream reader | Five failing regression cases covered reversed submillisecond bounds, offsets reaching back into content, incomplete offset lists, forecasts extending a completed placement and unsupported container metadata. The fixes preserve the previous rule and bridge formats. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md). |
+| Playback | The time and duration checks, protected titles, landing confirmation and retries were exercised with simulated players. Native reader cases included MP4, WebM and part 71 on x86-64. |
+
+Rust formatting, release Clippy with warnings denied, 133 debug and release tests, the module ABI checks, 571 TypeScript tests, and 12 embedded native Chromium sessions passed. No new ARMv7 emulation or physical TV result is claimed. Check the first content frame after a mixed segment, seeking into a break, repeated ads, remote navigation and sustained 4K playback on the target hardware.
+
+The general Chromium suite finished 67/68 on each of two runs. The first quality scenario sent waiting while the element was still seeking at 300 ms. It now waits for playback to advance and passed alone and on the second run. In that second run the repeat-with-queue scenario missed its second restart within the observation window. It passed on the first run and in isolation. This intermittent result is explained in the section above. No production quality or queue logic changed.
+
 ## Real segment format, part 71, one copy and random playback after 8bea4e6
 
 The code of the official web player was read for the first time ([ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#what-the-official-player-reads)). It corrects this branch:
@@ -1852,7 +2074,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.30 release candidate
 
-Base `0647862` includes #253. The packaged rules carry generation `1798631548`, published in the signed channel on 2026-12-30. The APK build and device checks are pending.
+Published [v0.1.30](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.30) on 2026-12-30 from `64e3252`: work merged in #253 and #254. The packaged rules carry generation `1798631548`, published in the signed channel the same day. The device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed, so the engine must be rebuilt. This is the first compilation of the stream reader and of the [loader with one copy](#real-segment-format-part-71-one-copy-and-random-playback-after-8bea4e6). Verify version 0.1.30 (130), package and signing certificate.
 - Run the content engine tests on the same commit.

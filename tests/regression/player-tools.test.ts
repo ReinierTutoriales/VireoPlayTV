@@ -267,6 +267,7 @@ function fakeDocument(): { doc: Document; view: EventTarget; children: FakeEleme
   const view = new EventTarget();
   const children: FakeElement[] = [];
   const doc = {
+    addEventListener: () => undefined,
     defaultView: view,
     body: { appendChild: (el: FakeElement) => children.push(el) },
     createElement: (): FakeElement => ({

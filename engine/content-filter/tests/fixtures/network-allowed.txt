@@ -15,6 +15,8 @@ https://www.youtube.com/youtubei/v1/browse
 https://www.youtube.com/youtubei/v1/search
 https://www.youtube.com/youtubei/v1/guide
 https://www.youtube.com/youtubei/v1/att/get
+https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/Create
+https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/GenerateIT
 https://www.youtube.com/youtubei/v1/account/get_setting
 https://youtubei.googleapis.com/youtubei/v1/player
 https://youtubei.googleapis.com/youtubei/v1/browse

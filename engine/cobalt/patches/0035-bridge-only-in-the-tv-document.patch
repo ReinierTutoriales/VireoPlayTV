@@ -1,0 +1,17 @@
+diff --git a/content/renderer/java/gin_java_bridge_dispatcher.cc b/content/renderer/java/gin_java_bridge_dispatcher.cc
+index ebcff10..6b6924b 100644
+--- a/content/renderer/java/gin_java_bridge_dispatcher.cc
++++ b/content/renderer/java/gin_java_bridge_dispatcher.cc
+@@ -54,6 +54,12 @@ void GinJavaBridgeDispatcher::DidClearWindowObject() {
+         render_frame()->GetWebFrame()->GetDocument().GetSecurityOrigin());
+     bool should_inject =
+         iter->second.matcher.Includes(security_origin.GetURL());
++    // Only the TV document itself uses this object. The browser side checks the
++    // address of the main frame, which a frame inside it would share.
++    if (iter->first == "VireoPlayNativeBridge" &&
++        !render_frame()->IsMainFrame()) {
++      should_inject = false;
++    }
+ 
+     if (should_inject) {
+       GinJavaBridgeObject* object = GinJavaBridgeObject::InjectNamed(

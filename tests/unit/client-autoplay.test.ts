@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clientAutoplays } from '../../core/runtime/client-autoplay.js';
+import { clientAutoplays, clientViewer } from '../../core/runtime/client-autoplay.js';
 
 const KEY = 'yt.leanback.default::';
 const area = (values: Record<string, unknown>) => ({
@@ -9,6 +9,29 @@ const area = (values: Record<string, unknown>) => ({
   },
 });
 const account = (id: string) => ({ data: { effectiveObfuscatedGaiaId: id } });
+
+describe('who uses the client', () => {
+  const viewer = (identity: unknown) => clientViewer(area({ 'last-identity-used': identity }));
+
+  it('has a short name of its own that does not show the account', () => {
+    const ids = Array.from({ length: 2000 }, (_, i) => String(100000000000000000000n + BigInt(i)));
+    const names = ids.map((id) => viewer(account(id)));
+    expect(new Set(names).size).toBe(ids.length);
+    expect(viewer(account(ids[0] ?? ''))).toBe(names[0]);
+    for (const name of names) expect(name).toMatch(/^[0-9a-z]{1,7}-[0-9a-z]{1,7}$/);
+  });
+
+  it('is the guest without a known account', () => {
+    for (const identity of [
+      undefined, '{', '7', { data: [] }, { data: {} }, account(''), { data: { effectiveObfuscatedGaiaId: 7 } },
+      { data: { identityType: 'GUEST', effectiveObfuscatedGaiaId: '111' } },
+      { data: { identityType: 'SIGNED_OUT', effectiveObfuscatedGaiaId: '111' } },
+      { data: { identityType: 'INCOGNITO', effectiveObfuscatedGaiaId: '111' } },
+    ]) {
+      expect(viewer(identity)).toBe('guest');
+    }
+  });
+});
 
 describe("the client's autoplay setting", () => {
   it('is read for the account in use', () => {

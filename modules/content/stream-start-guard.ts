@@ -62,6 +62,8 @@ export class StreamStartGuard {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** The video asked for with the combined start closed. */
   private title: string | null = null;
+  /** Whether the wait for that video ended with an answer. */
+  private settled = false;
   private lastAdTitle: string | null = null;
   private adVideos = 0;
   private cleanVideos = 0;
@@ -102,17 +104,30 @@ export class StreamStartGuard {
   public watch(title: string | null): void {
     this.cancel();
     this.title = this.current === 'closed' ? title : null;
-    if (this.title === null) return;
+    this.settled = false;
+    this.resume();
+  }
+
+  /** The app can load videos again: what is left of the wait starts over. */
+  public resume(): void {
+    if (this.title === null || this.settled || this.timer !== undefined || !this.deps.canStart()) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
+      this.settled = true;
       if (this.deps.hasStarted()) this.noteStarted();
-      else if (this.deps.canStart() && !this.deps.isUnavailable()) this.change('withdrawn', 'timeout');
+      else if (!this.deps.isUnavailable()) this.change('withdrawn', 'timeout');
     }, STREAM_START_TIMEOUT_MS);
   }
 
   /** The video on screen failed before it had metadata. */
   public noteError(): void {
-    if (this.current === 'closed' && !this.deps.isUnavailable()) this.change('withdrawn', 'error');
+    // Without a title, the video on screen was asked for before the start was closed.
+    if (this.current === 'closed' && this.title !== null && !this.deps.isUnavailable()) this.change('withdrawn', 'error');
+  }
+
+  /** Behind Home or without a connection a video cannot start, and that is no failure. */
+  public pause(): void {
+    this.cancel();
   }
 
   public cancel(): void {

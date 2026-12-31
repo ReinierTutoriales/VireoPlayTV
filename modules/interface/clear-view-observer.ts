@@ -116,7 +116,11 @@ export class ClearViewDomObserver {
           const card = target?.closest(CLEAR_VIEW_CARD_SELECTOR);
           if (card && this.observedCards.get(card) && root.contains(card)) {
             const stored = this.originals.get(card);
-            if (!stored || stored.videoId !== extractVideoIdFromElement(card)) {
+            const id = extractVideoIdFromElement(card);
+            // Our own thumbnail can hide the card's only id. The original title then says whose card it is.
+            const same = stored && (stored.videoId === id || (id === null && ownThumbnail(card, stored) !== null &&
+              findTitleElement(card)?.textContent?.trim() === stored.originalTitle.trim()));
+            if (!same) {
               this.enqueueCard(card);
             } else if (stored.appliedTitle && !stored.titleRestored && this.modifiedElements.has(card)
               && !card.contains(stored.titleEl)) {
@@ -166,20 +170,15 @@ export class ClearViewDomObserver {
       if (!el.isConnected) continue;
       const stored = this.originals.get(el);
       if (!stored) continue;
-      const ownsImage = stored.imgEl !== null && el.contains(stored.imgEl) &&
-        stored.imgEl.src === stored.appliedThumb;
-      const ownsBackground = stored.bgThumbEl !== null && el.contains(stored.bgThumbEl) &&
-        extractCssUrl(readBackgroundImageProperty(stored.bgThumbEl)) === stored.appliedThumb;
+      const own = ownThumbnail(el, stored);
       const visibleId = extractVideoIdFromElement(el);
       // An owned data URL can replace the only source of the card's video id.
-      if (visibleId !== stored.videoId && !(visibleId === null && (ownsImage || ownsBackground))) continue;
+      if (visibleId !== stored.videoId && !(visibleId === null && own)) continue;
       if (el.contains(stored.titleEl) && stored.titleEl.textContent === stored.appliedTitle) {
         stored.titleEl.textContent = stored.originalTitle;
       }
-      if (ownsImage && stored.imgEl) stored.imgEl.src = stored.originalSrc;
-      else if (ownsBackground && stored.bgThumbEl) {
-        stored.bgThumbEl.style.backgroundImage = stored.originalBgImage;
-      }
+      if (own && own === stored.imgEl) stored.imgEl.src = stored.originalSrc;
+      else if (own) own.style.backgroundImage = stored.originalBgImage;
     }
     this.modifiedElements.clear();
   }
@@ -344,6 +343,15 @@ export class ClearViewDomObserver {
     } else return;
     this.modifiedElements.add(el);
   }
+}
+
+/** The card's image or background that still shows our replacement, or null. */
+function ownThumbnail(card: Element, stored: StoredCardState): HTMLElement | null {
+  const { imgEl, bgThumbEl, appliedThumb } = stored;
+  if (!appliedThumb) return null;
+  if (imgEl && card.contains(imgEl) && imgEl.src === appliedThumb) return imgEl;
+  return bgThumbEl && card.contains(bgThumbEl) &&
+    extractCssUrl(readBackgroundImageProperty(bgThumbEl)) === appliedThumb ? bgThumbEl : null;
 }
 
 function findTitleElement(el: Element): HTMLElement | null {

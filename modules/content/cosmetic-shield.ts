@@ -29,7 +29,7 @@ export class CosmeticShield {
   }
 
   public setSelectors(selectors: readonly string[]): void {
-    this.selectors = [...new Set(selectors.filter((s) => isSafeCssSelector(s)))];
+    this.selectors = [...new Set(selectors.map((s) => s.trim()).filter(isSafeCssSelector))];
     if (this.enabled) {
       this.applyStylesheet();
     }
@@ -62,7 +62,8 @@ export class CosmeticShield {
     if (!this.sheet) {
       return;
     }
-    this.sheet.replace(`${combined.join(',')}{display:none!important}`);
+    // One rule each: a selector the engine cannot read then drops only itself.
+    this.sheet.replace(combined.map((selector) => `${selector}{display:none!important}`).join('\n'));
     this.lastAppliedSignature = signature;
   }
 
@@ -73,8 +74,7 @@ export class CosmeticShield {
   }
 }
 
-function isSafeCssSelector(selector: string): boolean {
-  const trimmed = selector.trim();
+function isSafeCssSelector(trimmed: string): boolean {
   if (
     trimmed.length === 0 ||
     trimmed.length > 256 ||
@@ -82,6 +82,8 @@ function isSafeCssSelector(selector: string): boolean {
     trimmed.includes('}') ||
     trimmed.includes('<') ||
     trimmed.includes(';') ||
+    trimmed.includes('/*') ||
+    trimmed.endsWith('\\') ||
     trimmed.includes('\n') ||
     trimmed.includes('\r')
   ) {

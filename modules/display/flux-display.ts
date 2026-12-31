@@ -44,6 +44,8 @@ export class FluxDisplayModule implements FeatureModule {
   private lastAttempt: { readonly sessionId: number; readonly fps: number } | null = null;
   private lastSeamlessOnly = true;
   private needsRestore = false;
+  /** The playback whose rate the display was last given, while it still has to be restored. */
+  private givenSession = 0;
   /**
    * Pending restore while the next video of the same watch page loads. The rate of the previous
    * video is kept meanwhile, so consecutive videos do not switch the TV mode twice each.
@@ -147,6 +149,12 @@ export class FluxDisplayModule implements FeatureModule {
     return this.lastRequestedFps;
   }
 
+  /** The app went behind Home: a video held for a switch stays paused until it is back. */
+  public pauseHold(): void {
+    if (this.hold?.holding) clearTimeout(this.hold.timer);
+    else this.endHold(false);
+  }
+
   /** True when a measured frame rate would be used, so callers can skip measuring it. */
   public wantsVideoFrameRate(): boolean {
     const settings = this.config.get().display;
@@ -213,14 +221,16 @@ export class FluxDisplayModule implements FeatureModule {
       sessionId > 0 ? sessionId : undefined,
     );
     if (!result.ok || !result.data) {
-      // The previous video's rate must not stay on this one.
-      if (carried && this.lastAttempt === attempt) await this.restoreIfNeeded();
+      // The previous video's rate must not stay on this one. This video's own rate, kept through a
+      // failed repeat, stays: coming back to the app tries again.
+      if (this.needsRestore && this.givenSession !== sessionId && this.lastAttempt === attempt) await this.restoreIfNeeded();
       return false;
     }
     // A newer hint owns the surface even before its reply. Keep the exit restore
     // obligation in case that hint fails after this one was applied.
     if (this.lastAttempt !== null && this.lastAttempt !== attempt) {
       this.needsRestore = true;
+      this.givenSession = sessionId;
       return false;
     }
     const after = this.playback.getSnapshot();
@@ -231,12 +241,16 @@ export class FluxDisplayModule implements FeatureModule {
       after.phase === 'idle' ||
       after.phase === 'ended'
     ) {
-      if (this.lastRequestedFps === null) {
-        await this.bridge.restoreFrameRate(this.getContext());
-      }
+      // Nothing plays at the rate the display was just given. One kept for the next video of the
+      // page is that video's to change, or goes back when none follows.
+      this.needsRestore = true;
+      this.givenSession = sessionId;
+      if (this.carry === undefined) await this.restoreIfNeeded();
+      else this.lastRequestedFps = normalizedFps;
       return false;
     }
     this.needsRestore = true;
+    this.givenSession = sessionId;
     this.lastRequestedFps = normalizedFps;
     this.lastSeamlessOnly = seamlessOnly;
     if (seamlessOnly && result.data === 'not-seamless' && !this.toldNotSeamless) {
@@ -268,6 +282,7 @@ export class FluxDisplayModule implements FeatureModule {
    * give the video a new surface, which has no frame rate of its own. Same rate, so no hold.
    */
   public async reapplyAfterResume(): Promise<void> {
+    this.endHold(true);
     const attempt = this.lastAttempt;
     if (!attempt || attempt.sessionId !== this.playback.getSnapshot().sessionId) return;
     const { fps, sessionId } = attempt;
@@ -284,7 +299,9 @@ export class FluxDisplayModule implements FeatureModule {
       // The native surface can be recreated after the foreground event.
       await new Promise<void>((resolve) => setTimeout(resolve, 250));
       if (canRetry()) await this.requestFrameRate(fps, undefined, true);
-    } else if (this.lastRequestedFps === fps) {
+    } else if (this.lastRequestedFps === fps && this.carry === undefined &&
+        (this.lastAttempt === null || this.lastAttempt.sessionId === sessionId)) {
+      // Another video at the same rate can have started meanwhile: that rate is its own now.
       await this.restoreIfNeeded();
     }
   }

@@ -3,7 +3,7 @@ import { InMemoryStorageAdapter, type StorageAdapter } from '../../core/configur
 import { PlaybackStateMachine } from '../../core/lifecycle/playback-state-machine.js';
 import { FluxResume } from '../../modules/playback/flux-resume.js';
 
-const KEY = 'vireoplay.resume.v1';
+const KEY = 'vireoplay.resume.v2';
 const VIDEO = 'aaaaaaaaaaa';
 
 function setup(storage: StorageAdapter = new InMemoryStorageAdapter()) {
@@ -19,7 +19,7 @@ function setup(storage: StorageAdapter = new InMemoryStorageAdapter()) {
     playback.updateSession({ sessionId: playback.getSnapshot().sessionId, phase, currentTimeSec });
   };
   const open = (videoId = VIDEO): void => { playback.startSession({ videoId, durationSec: state.length ?? null }); };
-  const stored = (): unknown => JSON.parse(String(storage.read(KEY) ?? '[]'));
+  const stored = (): unknown => (JSON.parse(String(storage.read(KEY) ?? '{}')) as { guest?: unknown }).guest ?? [];
   return { playback, resume, state, seek, at, open, stored, storage };
 }
 
@@ -116,6 +116,24 @@ describe('FluxResume', () => {
     await vi.waitFor(() => expect(t.stored()).toHaveLength(200));
     await t.resume.clear();
     expect(t.stored()).toEqual([]);
+  });
+
+  it('keeps the last second seen when the video is left for another or for Home', async () => {
+    for (const leave of ['another', 'home'] as const) {
+      const t = setup();
+      await t.resume.load();
+      t.open();
+      t.at('playing', 1);
+      t.at('playing', 100);
+      t.at('playing', 110);
+      if (leave === 'home') t.resume.leave();
+      else {
+        // The length the client tells is already that of the next one.
+        t.state.length = 30;
+        t.open('bbbbbbbbbbb');
+      }
+      await vi.waitFor(() => expect(t.stored()).toEqual([[VIDEO, 110, expect.any(Number)]]));
+    }
   });
 
   it('ignores a damaged or outdated store', async () => {

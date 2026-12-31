@@ -71,7 +71,7 @@ Dos pruebas más recorren las direcciones con cada tipo de solicitud que disting
 | `api/stats/playback`, `watchtime` | Permitido: son el historial y el punto donde se dejó el vídeo. Cortarlos los quita. |
 | `api/stats/delayplay` | Permitido: repite el vídeo y la sesión que ya lleva `playback`, así que cortarlo no oculta nada. |
 | `api/stats/atr` | Permitido: es la comprobación del cliente. Dos listas lo bloquearon en 2025, se relacionó con una caída de las visitas contadas a los canales y la regla se retiró. |
-| `att/get`, `jnn-pa.googleapis.com`, `oauth2`, `accounts.google.com`, alta de Widevine en `www.googleapis.com` | Permitido: comprobación del cliente, inicio de sesión y licencias. |
+| `att/get`, `jnn-pa.googleapis.com`, `oauth2`, `accounts.google.com`, alta de Widevine en `www.googleapis.com` | Permitido: comprobación del cliente, inicio de sesión y licencias. Las direcciones están en la lista de prueba de lo que nunca se bloquea, también `Waa/Create` y `Waa/GenerateIT` de `jnn-pa`. |
 | Sonda `*-panelresearch.googlevideo.com` | Permitida: su fallo es lo que inicia el registro en el panel, y ese registro sí está bloqueado. |
 
 **Lo que envía VireoPlayTV por su cuenta.** Ninguna función envía estadísticas de uso.
@@ -102,13 +102,15 @@ Si un anuncio escapa a las capas de red, se distinguen los casos por la duració
 | Caso | Cómo se reconoce | Qué se hace |
 |---|---|---|
 | Anuncio con fuente propia | `ad-showing`, fuente de 180 segundos o menos y al menos 5 segundos más corta que el vídeo, según los datos del propio vídeo | Se salta al final del anuncio. Hasta 6 saltos por pausa. |
-| Anuncio cosido por el servidor dentro del vídeo | `ad-showing`, el reproductor lo declara (`SSAP, AD`) con su posición y duración, y la fuente dura lo que el vídeo más el anuncio | Tras un segundo de comprobación se avanza justo lo que le queda al anuncio. Hasta 6 saltos por pausa. |
+| Anuncio cosido por el servidor dentro del vídeo | `ad-showing`, el reproductor lo declara (`SSAP, AD`) con su posición y duración, y la fuente dura lo que el vídeo más el anuncio | Tras un segundo de comprobación se avanza justo lo que le queda al anuncio. Hasta 6 saltos por pausa y 2 al mismo punto: el decodificador cae siempre en el mismo fotograma, y repetir el salto solo gastaba los que hacían falta para el anuncio siguiente. |
 | Anuncio cosido que el reproductor no declara | `ad-showing` y el flujo marca la pausa, o declara cuánto dura el anuncio y la pausa se vio empezar | Tras un segundo se avanza hasta el final de la pausa marcada o del anuncio. Ver el apartado siguiente. |
 | Anuncio cosido sin ninguno de esos datos | `ad-showing` y ni el reproductor ni el flujo aclaran cuál es | No se salta: se podría perder vídeo. Queda la aceleración residual, si está encendida. |
 
 No se salta en contenido protegido, en directos ni cuando se desconoce la duración del vídeo. Un anuncio más largo que el vídeo tampoco se salta. El servidor puede contar el salto como anuncio no visto; no se ha medido si reacciona. Código: [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
 
 **El final de un anuncio no es el final del vídeo.** Al terminar un anuncio con fuente propia, la sesión del vídeo sigue abierta: la cola, el canal y el temporizador no avanzan. Vale también si el reproductor quita `ad-showing` antes del último `timeupdate` de esa fuente y después llega `seeked` o `ended`. Al cambiar de sesión se descartan los saltos y tiempos anteriores, aunque se reutilice el elemento de vídeo. Un anuncio cosido al final del vídeo sí termina con él, también si el reproductor no lo declara: la fuente que ya mostró el vídeo sin la marca es el vídeo. Código: `endsAd` en [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
+
+**Directos.** Una ventana de directo corta se parece a un anuncio mientras dura la marca. Hasta haber visto el directo, solo se salta una fuente que empieza por su principio y no cambia de duración.
 
 **Por qué se espera un segundo en el anuncio cosido.** Tras un salto, el reproductor puede seguir informando del anuncio anterior. Saltar con ese dato quitaría vídeo. Por eso el inicio calculado del anuncio tiene que ser el mismo en dos lecturas separadas por un segundo de reproducción: un dato atrasado se queda quieto mientras el vídeo avanza, y no pasa la comprobación.
 
@@ -133,7 +135,11 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 
 **Coste.** Con la lectura apagada: el vídeo conserva su canal original. Con la opción activa, el proceso nativo copia el vídeo una vez, de un canal al otro, sin memoria intermedia ni cambio de hilo. Lo que no cabe espera en el canal de la red.
 
-**Qué sigue sin saltarse.** Los títulos protegidos y los directos. Si el servidor no marca la pausa: un anuncio en el que se entra a mitad con un salto y, si el reproductor no nombra el anuncio, varias pausas en un mismo vídeo. Si no avisa antes: el primero que llega a la TV.
+**Pausas acortadas.** Si una pausa de la parte 69 termina antes de lo previsto por la parte 71, limita el anuncio solapado al cierre más temprano. Comprueba ambos órdenes de llegada. Compara los límites en milisegundos para conservar el anuncio que empieza justo al cierre, también cuando llega en un segmento MP4 o WebM.
+
+**Directos.** Se puede saltar el anuncio previo en su propia fuente. Cuando el directo ya está en marcha, compara la fuente del elemento al saltar y al recibir el final. Si la ventana cambia de duración con la misma fuente, conserva la reproducción. Sin una dirección de fuente disponible, una duración menor sigue siendo una señal ambigua que hay que comprobar en TV.
+
+**Qué sigue sin saltarse.** Los títulos protegidos y los anuncios dentro de un directo. Si el servidor no marca la pausa: un anuncio en el que se entra a mitad con un salto y, si el reproductor no nombra el anuncio, varias pausas en un mismo vídeo. Si no avisa antes: el primero que llega a la TV.
 
 **Sin confirmar en TV.** El formato sale de clientes que ya leen este flujo y las pruebas usan flujos construidos con él. No hay ninguna captura de un anuncio embebido en el cliente de TV. La línea `ads.inside` del registro muestra en `named` si el reproductor nombra el anuncio y en `streamed` qué duraciones y pausas (`break:inicio+duración`) declaró el flujo, sin identificadores; `announced`, si el reproductor avisó antes.
 
@@ -178,10 +184,16 @@ La vigilancia diaria cubre las reglas, no el formato del flujo. Estas fuentes se
 
 El **lector de segmentos de FluxShield** vive en `fluxshield_segments.rs`. `SegmentReader` relaciona las cabeceras con los fragmentos. `AdIntervals` agrupa los intervalos publicitarios confirmados por los metadatos. Son nombres internos. Mantén los nombres de los campos y el formato del puente para conservar la compatibilidad. El formato de las listas está en [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#segment-events-when-a-cue-is-missing).
 
-El lector deja de copiar al completar la primera cabecera `moof` o `mdat` en MP4, o `Cluster` en WebM. Si el segmento comienza con una de ellas solo guarda 8 bytes. El contador sigue hasta el cierre para comprobar el tamaño. Al cambiar el lector, prueba también cabeceras partidas entre entregas.
+El lector deja de copiar al completar la primera cabecera `moof` o `mdat` en MP4, o `Cluster` en WebM. Si el segmento empieza directamente con datos de medios, se retiene la cabecera inicial de 8 bytes en MP4 o la cabecera de tamaño variable en WebM. El contador sigue hasta el cierre para comprobar el tamaño. Al cambiar el lector, prueba también cabeceras partidas entre entregas.
+
+Al revisar incidentes, comprueba estos límites del lector.
+
+- En MP4 se admiten eventos de versión 0 o 1. En WebM se sigue la ruta `Tags > Tag > SimpleTag > TagString`. Una cadena suelta no identifica un anuncio.
+- Las duraciones sitúan cada pieza; las posiciones previas solo dicen cuánto se vio antes del segmento. Se usan si hay una por pieza y solo para la que abre el segmento. Si faltan o no cuadran, el anuncio cuenta desde donde empieza en el segmento: no se pierde ni invade el vídeo. Se descartan intervalos que se quedan sin duración al redondear a milisegundos.
+- Si la parte 71 ya confirmó el final de un anuncio, una previsión tardía para el mismo flujo e identificador, con el inicio a un segundo o menos, no puede prolongarlo. Cada segmento redondea su propio inicio y puede variar un milisegundo. Otro inicio puede identificar una pausa nueva.
 
 1. En la TV, compara `ads.inside` con el inicio y el final observados de la pausa. En `ad:inicio+duración` ambos valores están en segundos. La línea se emite una vez por pausa y puede preceder a la llegada del segmento. Guarda la versión, la generación de reglas y los tiempos, sin direcciones ni identificadores.
-2. Si falta un intervalo, revisa [el lector UMP](../engine/content-filter/src/stream_videos.rs) y [el analizador EMSG](../engine/content-filter/src/stream_videos/fluxshield_segments.rs). Comprueba que las partes 20, 21 y 22 comparten clave, que el segmento está completo y que el texto aparece antes de `moof`, `mdat` o `Cluster` en los primeros 4096 bytes. Las listas deben tener el mismo número de entradas y traer la duración de cada una. Conserva el límite de cuatro prefijos por respuesta.
+2. Si falta un intervalo, revisa [el lector UMP](../engine/content-filter/src/stream_videos.rs) y [el analizador EMSG](../engine/content-filter/src/stream_videos/fluxshield_segments.rs). Comprueba que las partes 20, 21 y 22 comparten clave, que el segmento está completo y que el texto aparece antes de `moof`, `mdat` o `Cluster` en los primeros 4096 bytes. Las listas de identificadores y duraciones deben tener el mismo número de entradas. Conserva el límite de cuatro prefijos por respuesta.
 3. Si aparece el intervalo pero falla el salto, comprueba la conversión de milisegundos a segundos en [streamed-ads.ts](../modules/playback/streamed-ads.ts) y la confirmación de llegada en [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts). Una pausa de la parte 69 tiene prioridad si se solapan. Nunca unas intervalos separados por contenido. El intervalo crece mientras llegan segmentos: tras un primer salto, el mismo anuncio puede necesitar otro. El intervalo no pasa del trozo de anuncio que el segmento declara, porque el último puede seguir con el vídeo.
 4. Reproduce el fallo con datos sintéticos. Desde la raíz, ejecuta `npm run check`, `cargo test --locked --release --manifest-path engine/content-filter/Cargo.toml` y `cargo build --locked --release --manifest-path engine/content-filter/Cargo.toml`. Después ejecuta las dos pruebas de integración indicadas arriba. Comprueba un anuncio de tres segmentos contiguos y otro caso con un hueco que debe conservarse.
 5. Si se pierde contenido, desactiva la lectura con las reglas firmadas como se indica arriba. Los cambios del lector requieren un APK. Registra en [VALIDATION.md](VALIDATION.md) qué se comprobó en el equipo de desarrollo y qué se verificó en TV.
@@ -359,7 +371,7 @@ La carga de reglas se programa en `PreCreateThreads` para empezar al liberarse l
 
 Los marcos opacos o de otro origen **dentro de la página de TV** pasan por las reglas de red, y solo por ellas: sus solicitudes no se marcan y sus respuestas no se podan. Fuera de esa página no se interviene. No se vuelve a comprobar una redirección de esos marcos. El contexto lo da `top_frame_origin` de Chromium, no la página ([parche 0001](../engine/cobalt/patches/0001-vireoplay-content-engine.patch)). Requiere APK.
 
-La app retira `VireoPlayNativeBridge` de `window` antes de que se ejecuten los guiones de la página. Reduce la exposición, pero no es una frontera de seguridad: un marco del mismo origen puede obtener otro.
+La app retira `VireoPlayNativeBridge` de `window` antes de que se ejecuten los guiones de la página. Desde el parche 0035 el motor solo entrega el puente al documento principal, así que un marco del mismo origen ya no obtiene otro. El permiso de cada llamada lo decide el hilo de la interfaz al cambiar de página; las llamadas solo leen esa decisión y, si la primera de un documento llega antes, esperan 2 segundos como máximo.
 
 ## Cómo aislar una regresión
 
@@ -388,7 +400,8 @@ python3 tooling/test-codec-preference.py
 python3 tooling/test-content-engine-service.py
 python3 tooling/test-media-host-fallback.py
 (cd engine/content-filter && cargo build --release --locked)
-node tests/browser/run-sessions.mjs
+npm run test:sessions  # sesiones completas y control de que cada función se usa
+node tests/browser/explore.mjs --sessions 60  # uso al azar de la app; otra semilla con --seed
 bash tooling/test-embedded-ads.sh  # anuncios embebidos: módulo y bundle reales en Chromium
 bash tooling/check-content-filter-android.sh "$ANDROID_NDK_HOME" armeabi-v7a
 ```

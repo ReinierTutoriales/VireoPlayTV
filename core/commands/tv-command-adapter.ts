@@ -46,6 +46,8 @@ export class TvCommandAdapter implements CompatibilityAdapter {
   private retriesRemaining = MAX_ATTACH_RETRIES;
   private readonly attachController = new AbortController();
   private disposed = false;
+  /** Looks for the client once more, after the retries at the start. */
+  private attachLate: (() => void) | null = null;
 
   public constructor(
     doc: Document,
@@ -66,6 +68,7 @@ export class TvCommandAdapter implements CompatibilityAdapter {
         this.stopAttaching();
       }
     };
+    this.attachLate = onSignal;
     if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('DOMContentLoaded', onSignal, {
         once: true,
@@ -88,6 +91,12 @@ export class TvCommandAdapter implements CompatibilityAdapter {
     this.tryAttach(view);
   }
 
+  /** Whether the client's dispatcher is there now, also one created after the retries. */
+  public isReady(): boolean {
+    this.attachLate?.();
+    return this.isAttached();
+  }
+
   public isAttached(): boolean {
     return this.target !== null && this.originalResolve !== null;
   }
@@ -106,7 +115,7 @@ export class TvCommandAdapter implements CompatibilityAdapter {
   }
 
   private navigate(command: Record<string, unknown>): boolean {
-    if (!this.originalResolve || !this.target) return false;
+    if (!this.isReady() || !this.originalResolve || !this.target) return false;
     // The client answers false when it refuses the command; the queue then keeps its position.
     try {
       return this.originalResolve.call(this.target, command) !== false;
@@ -189,6 +198,7 @@ export class TvCommandAdapter implements CompatibilityAdapter {
     const label = this.label;
     const settings = this.menu;
     const target = this.target;
+    const isDisposed = (): boolean => this.disposed;
     let inDispatch = false;
     // The choice a player setting started in this command, until it is stored.
     let pendingChoice: Promise<unknown> | null = null;
@@ -203,7 +213,7 @@ export class TvCommandAdapter implements CompatibilityAdapter {
         if ((action.id === 'ui.openChoice' || action.id === 'ui.setChoice') && settings?.playerManaged?.()) return null;
         void dispatcher.execute(action.id, action.args, {
           source: 'ui',
-        });
+        }).catch(() => undefined);
         return null;
       }
       // The player's own quality and surround choices write the same stored preferences.
@@ -212,7 +222,7 @@ export class TvCommandAdapter implements CompatibilityAdapter {
       if (choice && dispatcher.hasCommand('ui.setChoice')) {
         // Record a portable preference but let the original formatId reach this player unchanged.
         if (choice.item === QUALITY_ITEM) settings?.onPlayerLevel?.(choice.value.replace(/-hdr$/, ''));
-        pendingChoice = dispatcher.execute('ui.setChoice', choice, { source: 'ui' });
+        pendingChoice = dispatcher.execute('ui.setChoice', choice, { source: 'ui' }).catch(() => undefined);
       }
       return candidate['openPopupAction'] ? preparePopup(candidate, label, settings) : candidate;
     };
@@ -242,7 +252,9 @@ export class TvCommandAdapter implements CompatibilityAdapter {
             const pending = pendingChoice as Promise<unknown> | null;
             if (pending && isAudioPanelReopen(sub)) {
               // The audio panel reopens to show the new value, so it waits until it is stored.
-              void pending.then(() => orig.call(target, sub as Record<string, unknown>));
+              void pending.then(() => {
+                if (!isDisposed()) orig.call(target, sub as Record<string, unknown>);
+              }).catch(() => undefined);
               remaining ??= commands.slice(0, index);
             } else if (isRecord(sub)) {
               const prepared = handleSingleCommand(sub);

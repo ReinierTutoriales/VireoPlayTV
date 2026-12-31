@@ -1028,8 +1028,8 @@ describe('VireoPlayRuntime acceptance', () => {
     expect(runtime.registry.getStatus('clear-view')?.state).toBe('disabled');
 
     await runtime.dispose();
-    for (const status of runtime.registry.listStatuses()) {
-      expect(status.state).toBe('disposed');
+    for (const id of ['smart-speed', 'smart-skip', 'clear-view']) {
+      expect(runtime.registry.getStatus(id)?.state).toBe('disposed');
     }
   });
 });

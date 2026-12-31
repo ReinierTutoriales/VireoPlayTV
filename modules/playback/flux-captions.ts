@@ -82,7 +82,9 @@ export class FluxCaptionsModule implements FeatureModule {
       return;
     }
     this.sheet ??= createDocumentStylesheet(this.doc, CAPTION_STYLE_ID);
-    this.sheet?.replace(css);
+    // No place for it in the document yet: the next change tries again.
+    if (!this.sheet) return;
+    this.sheet.replace(css);
     this.lastCss = css;
   }
 

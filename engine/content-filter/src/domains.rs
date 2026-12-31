@@ -21,6 +21,16 @@ struct SiteResolver;
 
 impl ResolvesDomain for SiteResolver {
     fn get_host_domain(&self, host: &str) -> (usize, usize) {
+        // `www.youtube.com.` is the same host with the root written out.
+        let host = host.strip_suffix('.').unwrap_or(host);
+        // An address has no parts to leave out. No name ends in a number.
+        if host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.parse::<u8>().is_ok())
+        {
+            return (0, host.len());
+        }
         let mut starts = host.rmatch_indices('.').map(|(dot, _)| dot + 1);
         let start = match (starts.next(), starts.next()) {
             (Some(_), Some(second)) if self.is_public_suffix(&host[second..]) => {
@@ -65,6 +75,10 @@ mod tests {
             ("co.uk", "co.uk"),
             ("ads.co.tv.example", "tv.example"),
             ("localhost", "localhost"),
+            ("www.youtube.com.", "youtube.com"),
+            ("a.example.co.uk.", "example.co.uk"),
+            ("8.8.4.4", "8.8.4.4"),
+            (".", ""),
             ("", ""),
         ] {
             assert_eq!(domain(host), expected);
@@ -91,6 +105,8 @@ mod tests {
             for (host, owner) in [
                 ("www.youtube.com", "youtube"),
                 ("youtube.com", "youtube"),
+                ("www.youtube.com.", "youtube"),
+                ("ads.example.com.", ""),
                 ("adservice.google.com", "google"),
                 ("youtubei.googleapis.com", ""),
                 ("rr1---sn-a.googlevideo.com", ""),

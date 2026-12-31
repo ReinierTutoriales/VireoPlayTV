@@ -200,9 +200,11 @@ export const scenarios = [
       const again = [];
       for (const lead of [0.4, 0]) {
         await host.seekFromEnd(lead);
-        await host.wait(900);
-        again.push(host.video().currentTime < 5 && !host.video().paused);
+        // Chromium itself pauses about 1 in 100 videos restarted twice, half a second later, also
+        // without the bundle. So this looks for the restart, not for the state after a fixed time.
+        again.push(await host.until(() => host.video().currentTime > 0.05 && host.video().currentTime < 5 && !host.video().paused));
       }
+      await host.wait(900);
       return { pressed, again, opened: host.opened() };`,
     expect: { pressed: true, again: [true, true], opened: [] },
   },
@@ -334,6 +336,32 @@ export const scenarios = [
     expect: { dark: true, paused: true, opened: [] },
   },
   {
+    name: 'FluxSleep: the client leaves a moment before the end, and nothing else plays',
+    page: { leaves: ['requested00'], leavesBefore: 1.5 },
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      ${SLEEP_AT_END}
+      await host.seekFromEnd(1.7);
+      await host.wait(2500);
+      return { dark: Boolean(document.getElementById('vireoplay-dim-overlay')), paused: host.video().paused, opened: host.opened() };`,
+    expect: { dark: true, paused: true, opened: ['host:recommend00'] },
+  },
+  {
+    name: 'repeat: a video sent from a phone after the video came back is not replaced',
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      await host.seekFromEnd(0);
+      await host.until(() => host.video().currentTime > 0.05 && host.video().currentTime < 5 && !host.video().paused);
+      host.open('sent0000001');
+      await host.playing('sent0000001');
+      await host.wait(1500);
+      return host.opened();`,
+    expect: ['viewer:sent0000001'],
+  },
+  {
     name: 'FluxSleep: a jump to the end leaves the queued video paused',
     run: `
       await host.playing('requested00');
@@ -393,6 +421,112 @@ export const scenarios = [
       await host.wait(1500);
       return { first, second, undone: host.video().currentTime < 15 };`,
     expect: { first: true, second: true, undone: true },
+  },
+  {
+    name: 'ad: an early mark leaves a live window playing',
+    page: { live: true },
+    run: `
+      await host.playing('requested00');
+      const video = host.video();
+      await host.until(() => video.currentTime > 1);
+      video.closest('.html5-video-player').classList.add('ad-showing');
+      const before = video.currentTime;
+      await host.wait(1100);
+      return { continued: video.currentTime > before && video.currentTime < before + 3 && !video.ended };`,
+    expect: { continued: true },
+  },
+  {
+    name: 'ad: before a live broadcast it is passed over, and nothing of the broadcast is',
+    page: { preroll: { live0000001: { seconds: 15 } } },
+    run: `
+      await host.playing('requested00');
+      host.open('live0000001');
+      await host.until(() => host.video().duration === 15);
+      const passed = await host.until(() => host.video().duration === 40, 3000);
+      await host.wait(1200);
+      return { passed, at: host.video().currentTime < 5 };`,
+    expect: { passed: true, at: true },
+  },
+  {
+    name: "channel: the next key inside an album goes on with it, and the channel follows",
+    page: { channel: ['channel0001', 'channel0002'], lists: { PLalbum0001: ['channel0001', 'albumsong02'] }, cards: { channel0001: 'PLalbum0001' } },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      host.key('MediaTrackNext');
+      await host.playing('albumsong02');
+      await host.wait(150);
+      await host.seekFromEnd(0);
+      await host.playing('channel0002');
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:albumsong02', 'host:recommend00', 'channel0002'],
+  },
+  {
+    name: 'queue: the previous key goes back to the video before, not to an older entry',
+    run: `
+      await host.playing('requested00');
+      await host.queue('queued00001', 'queued00002');
+      for (const id of ['requested00', 'queued00001']) {
+        await host.playing(id);
+        await host.wait(150);
+        await host.seekFromEnd(0);
+      }
+      await host.playing('queued00002');
+      host.open('viewer00001');
+      await host.playing('viewer00001');
+      host.key('MediaTrackPrevious');
+      await host.playing('queued00002');
+      await host.wait(150);
+      host.key('MediaTrackPrevious');
+      await host.playing('queued00001');
+      return host.opened();`,
+    expect: ['queued00001', 'queued00002', 'viewer:viewer00001', 'viewer:queued00002', 'queued00001'],
+  },
+  {
+    name: 'ad: a phone can replace the video just after its opening ad',
+    page: { channel: ['channel0001', 'channel0002'], preroll: { channel0001: { seconds: 15 } } },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      host.open('viewer00001');
+      await host.wait(700);
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:viewer00001'],
+  },
+  {
+    name: 'channel: a video sent from a phone ends it, also just after using the menu',
+    page: { channel: ['channel0001', 'channel0002'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      host.open('viewer00001');
+      await host.playing('viewer00001');
+      await host.wait(150);
+      await host.seekFromEnd(0);
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:viewer00001', 'host:recommend00'],
+  },
+  {
+    name: 'FluxSkip: a part is skipped again after going back before it',
+    settings: ALWAYS_SKIP,
+    segments: { requested00: [SEGMENT(10, 30)] },
+    run: `
+      const skips = async () => {
+        host.video().currentTime = 9.7;
+        return Boolean(await host.until(() => host.video().currentTime > 29));
+      };
+      await host.playing('requested00');
+      await host.wait(300);
+      return [await skips(), await skips()];`,
+    expect: [true, true],
   },
   {
     name: 'FluxSkip: an undone skip stays undone when the source is loaded again',
@@ -526,6 +660,17 @@ export const scenarios = [
     storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
     page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 12, undeclared: true } },
     run: EMBEDDED(10, 22),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ad: the shorter break wins while the player still marks the old forecast',
+    native: true,
+    simulatedStream: 'requested00:40000:0:1,=10000:15000:0:1,+10000:5000:0:1',
+    stream: [['requested00', 40], { playback: 'own', at: 0, seconds: 40 }, { playback: 'one', at: 10, seconds: 15 }, { at: 10, seconds: 5 }],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    // Five seconds here and ten later. The client leaves its mark on for two seconds after the first.
+    page: { joined: { spots: [{ at: 10, seconds: 5 }, { at: 30, seconds: 10 }], undeclared: true, linger: 2 } },
+    run: EMBEDDED(10, 15),
     expect: { onlyAd: true, adLeft: true, watchedAd: true },
   },
   {
@@ -717,6 +862,152 @@ export const scenarios = [
       return host.log.opened;`,
     expect: ['viewer:channel0001', 'channel0002'],
   },
+  ...[['a moment before the end', { leavesBefore: 1 }], ['after a closing ad', { closingAd: AD }]].flatMap(([when, how]) => [
+    {
+      name: `the client leaves ${when}: the queue plays, and the channel after it`,
+      page: { channel: ['channel0001', 'channel0002', 'channel0003'], leaves: ['channel0001', 'queued00001'], ...how },
+      route: CHANNEL,
+      run: `
+        await host.wait(500);
+        host.choose('channel0001');
+        await host.playing('channel0001');
+        await host.queue('queued00001');
+        for (const id of ['channel0001', 'queued00001']) {
+          await host.playing(id);
+          await host.wait(150);
+          await host.seekFromEnd(1.5);
+          await host.until(() => host.adShowing() || location.hash.endsWith('recommend00'), 3000);
+          if (host.adShowing()) {
+            await host.until(() => host.video().duration === 12);
+            await host.seekFromEnd(0);
+          }
+        }
+        await host.playing('channel0002');
+        await host.wait(${AFTER});
+        return host.log.opened.filter((id) => !id.startsWith('host:'));`,
+      expect: ['viewer:channel0001', 'queued00001', 'channel0002'],
+    },
+    {
+      name: `the client leaves ${when}: from Home, playback stays with the channel that is on`,
+      page: { author: 'Mine', suggested: [['other000001', 'Other'], ['mine0000001', 'Mine']], leaves: ['requested00'], ...how },
+      run: `
+        await host.playing('requested00');
+        await host.wait(150);
+        await host.seekFromEnd(1.5);
+        await host.until(() => host.adShowing() || host.opened().length > 0, 3000);
+        if (host.adShowing()) {
+            await host.until(() => host.video().duration === 12);
+            await host.seekFromEnd(0);
+          }
+        await host.playing('mine0000001');
+        await host.wait(${AFTER});
+        return host.opened();`,
+      expect: ['host:recommend00', 'mine0000001'],
+    },
+  ]),
+  {
+    name: 'repeat: the client leaves a moment before the end, and the video comes back',
+    page: { leaves: ['requested00'], leavesBefore: 1 },
+    run: `
+      await host.playing('requested00');
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      await host.seekFromEnd(1.5);
+      await host.until(() => host.opened().length > 1, 3000);
+      await host.wait(${AFTER});
+      return host.opened();`,
+    expect: ['host:recommend00', 'requested00'],
+  },
+  {
+    name: 'channel: a video the viewer chooses at the very end is kept',
+    page: { channel: ['channel0001', 'channel0002'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(1);
+      host.key('Enter');
+      host.open('chosen00001');
+      await host.playing('chosen00001');
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:chosen00001'],
+  },
+  {
+    name: 'channel: a video sent in the middle of another is kept',
+    page: { channel: ['channel0001', 'channel0002'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      host.open('chosen00001');
+      await host.playing('chosen00001');
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:chosen00001'],
+  },
+  {
+    name: 'channel: from a lower section on, down the page, past a live stream, and the top last',
+    page: { channel: [['top00000001'], ['channel0001', 'channel0002', 'live0000001', 'channel0003'], ['below000001']] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0002');
+      for (const id of ['channel0002', 'channel0003', 'below000001', 'top00000001', 'channel0001']) {
+        await host.playing(id);
+        await host.wait(150);
+        await host.seekFromEnd(0);
+        await host.wait(300);
+      }
+      return host.log.opened;`,
+    expect: ['viewer:channel0002', 'channel0003', 'below000001', 'top00000001', 'channel0001'],
+  },
+  {
+    name: 'channel: back to an earlier video, and on from there',
+    page: { channel: ['channel0001', 'channel0002', 'channel0003'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      await host.playing('channel0002');
+      host.open('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      await host.playing('channel0002');
+      await host.seekFromEnd(0);
+      await host.playing('channel0003');
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'channel0002', 'viewer:channel0001', 'channel0002', 'channel0003'],
+  },
+  {
+    name: 'channel: a video that cannot be played is passed over in seconds',
+    page: { channel: ['channel0001', 'channel0002', 'channel0003'], lengths: { channel0002: 0 } },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      const passed = await host.until(() => host.log.opened.includes('channel0003'), 6000);
+      return { passed, opened: host.log.opened };`,
+    expect: { passed: true, opened: ['viewer:channel0001', 'channel0002', 'channel0003'] },
+  },
+  {
+    name: 'channel: the client gives up on a video that cannot be played, and the channel goes on',
+    page: { channel: ['channel0001', 'channel0002', 'channel0003'], lengths: { channel0002: 0 }, leavesErrorAfter: 800 },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      await host.playing('channel0003');
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'channel0002', 'host:recommend00', 'channel0003'],
+  },
   {
     name: 'queue: emptied by the viewer, the client decides',
     page: { author: 'Mine', suggested: [['mine0000001', 'Mine']] },
@@ -741,7 +1032,9 @@ export const scenarios = [
     page: { startAt: 300, lengths: { requested00: 600 }, levels: ['hd1080', 'hd720'] },
     run: `
       await host.playing('requested00');
-      await host.wait(300);
+      // A nonzero start position can satisfy host.playing before the initial seek settles.
+      // The player intentionally ignores waiting during a seek.
+      await host.until(() => !host.video().seeking && host.video().currentTime > 300.05);
       const started = [...new Set(host.log.ranges)];
       host.video().dispatchEvent(new Event('waiting'));
       await host.wait(100);

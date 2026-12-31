@@ -1,5 +1,5 @@
 diff --git a/cobalt/android/BUILD.gn b/cobalt/android/BUILD.gn
-index ce56104df..06711d816 100644
+index ce56104..06711d8 100644
 --- a/cobalt/android/BUILD.gn
 +++ b/cobalt/android/BUILD.gn
 @@ -277,6 +277,7 @@ android_library("cobalt_main_java") {
@@ -11,10 +11,10 @@ index ce56104df..06711d816 100644
        "apk/app/src/main/java/dev/cobalt/coat/CobaltMediaSession.java",
        "apk/app/src/main/java/dev/cobalt/coat/NetworkStatus.java",
 diff --git a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
-index ab8b9adb7..2bcb31499 100644
+index 3c969e7..c006003 100644
 --- a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
 +++ b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
-@@ -286,6 +286,15 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -297,6 +297,15 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
          }
        };
    private boolean mWasDisplayOn = true;
@@ -30,7 +30,7 @@ index ab8b9adb7..2bcb31499 100644
    private static boolean sIsMemoryPressureInitialized = false;
    // Tracks which singleTask CobaltActivity owns the process-wide StartupGuard timer, so an
    // older stopping/destroying instance cannot pause or disarm a newer one. UI thread only.
-@@ -2038,8 +2047,10 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -2109,8 +2118,10 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
  
      if (isNvidiaShield()) {
        mWasDisplayOn = isDisplayOn();
@@ -42,7 +42,7 @@ index ab8b9adb7..2bcb31499 100644
  
      super.onStart();
  
-@@ -2084,9 +2095,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -2155,9 +2166,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
        StartupGuard.getInstance().pause();
      }
      long stopTimestamp = System.nanoTime() / 1000L;
@@ -54,7 +54,7 @@ index ab8b9adb7..2bcb31499 100644
      mVireoPlayDisplayGeneration.incrementAndGet();
      clearVireoPlayPendingFrameRate();
      mCachedCapabilitiesJson = null;
-@@ -2153,9 +2163,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -2224,9 +2234,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
        sStartupGuardOwner = null;
      }
      unregisterNetworkRecoveryObserver();
@@ -66,7 +66,7 @@ index ab8b9adb7..2bcb31499 100644
      mVireoPlayDisplayGeneration.incrementAndGet();
      clearVireoPlayPendingFrameRate();
      mVireoPlayUpdater.close();
-@@ -2472,6 +2481,10 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -2544,6 +2553,10 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
  
    private void checkDisplayState() {
      boolean isDisplayOn = isDisplayOn();
@@ -79,7 +79,7 @@ index ab8b9adb7..2bcb31499 100644
        Log.i(TAG, "Display state changed: isDisplayOn = " + isDisplayOn);
 diff --git a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/VireoPlayOutputWatch.java b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/VireoPlayOutputWatch.java
 new file mode 100644
-index 000000000..8c821c07c
+index 0000000..8c821c0
 --- /dev/null
 +++ b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/VireoPlayOutputWatch.java
 @@ -0,0 +1,127 @@

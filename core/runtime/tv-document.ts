@@ -24,7 +24,8 @@ import { StreamStartGuard } from '../../modules/content/stream-start-guard.js';
 import { effectiveVideoCodec, VireoPlayRuntime } from './vireoplay-runtime.js';
 import { alternateAudioRole, currentAudioTrackId, findPlayerApi, findPlayerWith } from './player-api.js';
 import { SharpThumbnails } from '../../modules/interface/sharp-thumbnails.js';
-import { clientAutoplays } from './client-autoplay.js';
+import { GUEST } from '../configuration/viewer-records.js';
+import { clientAutoplays, clientViewer } from './client-autoplay.js';
 import { holdAccountQuestion, isHomeRoute, START_PAGE_BROWSE_IDS } from './startup-choices.js';
 import { speedCeiling } from './speed-quality.js';
 import { StallWatch } from './stall-watch.js';
@@ -36,6 +37,8 @@ import {
   stopPlayerResizeTransition,
 } from './client-environment.js';
 import { createDiagnosticLog, type DiagnosticLog, type DiagnosticValue } from './diagnostics.js';
+
+const FRAME_RATE_RESTORE = 'display.frame-rate-restore';
 
 const FRAME_RATE_ANSWERS: ReadonlyMap<string, FrameRateHintResult> = new Map<string, FrameRateHintResult>([
   ['accepted', true],
@@ -129,8 +132,8 @@ type NativeBridgeObject = NonNullable<WindowWithNativeBridge['VireoPlayNativeBri
 
 /**
  * Keeps the native bridge for this bundle and takes it off the page, before any page script when the
- * bundle runs at document start. It narrows who can turn FluxShield off; a frame of the same origin
- * still gets its own bridge, so it is no security boundary.
+ * bundle runs at document start. The engine gives it to the main frame only (patch 0035); this also
+ * takes it off a frame of the same origin, should an engine give it one.
  */
 function takeNativeBridge(view: WindowWithNativeBridge): NativeBridgeObject | undefined {
   const bridge = view.VireoPlayNativeBridge;
@@ -142,6 +145,14 @@ const SUPPORTED_ABIS: readonly SupportedAbi[] = ['arm64-v8a', 'armeabi-v7a', 'x8
 const HARDWARE_CODECS: readonly VideoCodecPreference[] = ['av1', 'vp9', 'avc'];
 /** A video opened from the queue or the channel that has no metadata after this long is skipped. */
 const ADVANCE_TIMEOUT_MS = 20_000;
+/** An opened video the service says cannot be played is skipped this soon. */
+const UNPLAYABLE_MS = 4000;
+/** The client can leave a video this close to its end without reporting the end. */
+const END_LEAD_SEC = 2;
+/** The client goes on by itself within this long of the end of a video. */
+const CLIENT_NEXT_MS = 15_000;
+/** A video that opens this soon after OK, a click or a media key is the viewer's choice. */
+const CHOICE_MS = 5000;
 /** How long the suggestions read under a video are used before they are read again. */
 const SIBLINGS_MS = 3000;
 /** Videos skipped in a row before playback is left as it is: the connection is the likely cause. */
@@ -470,13 +481,17 @@ const QUALITY_API_MAP = new Map<string, string>(VIDEO_LEVELS.map(([, label, api]
 export function activateTvDocument(view: Window): void {
   const url = new URL(view.location.href);
   if (view !== view.top || url.origin !== 'https://www.youtube.com' ||
-      (url.pathname !== '/tv' && !url.pathname.startsWith('/tv/'))) return;
+      (url.pathname !== '/tv' && !url.pathname.startsWith('/tv/'))) {
+    takeNativeBridge(view);
+    return;
+  }
 
   const doc = view.document;
   if (!claimDocument(doc)) return;
   const nativeBridge = takeNativeBridge(view);
   try {
-    holdAccountQuestion(view.localStorage);
+    const asked = holdAccountQuestion(view.localStorage);
+    if (asked !== 'off') nativeDiagnosticLog(nativeBridge)('accounts.question', { found: asked === 'held' });
   } catch {
     // No storage in this document.
   }
@@ -578,6 +593,9 @@ function startTvRuntime(
   ): Promise<FrameRateHintResult> =>
     new Promise((resolve) => {
       if (signal.aborted) {
+        // Nobody waits for the answer any more, but the TV must not stay at the rate of a video
+        // whose page is gone: the native side only gives it back when the app is stopped.
+        try { if (event === FRAME_RATE_RESTORE) send(++frameRateToken); } catch { /* The page is leaving. */ }
         resolve(false);
         return;
       }
@@ -627,7 +645,11 @@ function startTvRuntime(
         if (detail?.token === token) finish(detail.entered === true, detail.entered === true ? 'entered' : 'refused');
       }, { signal: listening.signal });
       signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted || nativeBridge?.enterPictureInPicture?.(width, height, token) !== true) finish(false, 'not-sent');
+      try {
+        if (signal.aborted || nativeBridge?.enterPictureInPicture?.(width, height, token) !== true) finish(false, 'not-sent');
+      } catch {
+        finish(false, 'not-sent');
+      }
     });
   const startup = readStartupCapabilities(nativeBridge);
   // The output mode can change while the app is stopped (a resolution change in system settings,
@@ -649,6 +671,9 @@ function startTvRuntime(
   const runtime = new VireoPlayRuntime({
     document: doc,
     storage: settingsStorage,
+    getViewer: () => {
+      try { return clientViewer(view.localStorage); } catch { return GUEST; }
+    },
     ...(startup.appVersion !== undefined ? { appVersion: startup.appVersion } : {}),
     ...(startup.abi !== undefined ? { abi: startup.abi } : {}),
     ...(startup.androidApi !== undefined ? { androidApi: startup.androidApi } : {}),
@@ -715,6 +740,7 @@ function startTvRuntime(
       });
     },
     getContentLength: () => contentLength(),
+    isLive: () => knownLength?.title === currentTitle && knownLength?.seconds === undefined,
     getStitchedAd: (video, length) => declaredAd(video, length),
     getStreamedAd: (video, at) => currentTitle === null ? undefined
       : findStreamedAd(streamedMedia(), currentTitle, readPlayerVideoId(video), at),
@@ -729,7 +755,8 @@ function startTvRuntime(
         const videos = channel.upcoming(count);
         return videos.length ? videos : sameChannel().slice(0, count);
       },
-      next: () => channel.next(currentTitle ?? '', openVideo) || openSameChannel(),
+      // With nothing to go to, inside an album for example, a press of the key does not end the channel.
+      next: () => (channel.upcoming(1).length > 0 && channel.next(currentTitle ?? '', openVideo)) || openSameChannel(),
       clear: () => {
         channel.clear();
         clearedTitle = currentTitle;
@@ -784,7 +811,7 @@ function startTvRuntime(
                 return false;
               }
               if (operation === 'display.restoreFrameRate') {
-                return requestFrameRate('display.frame-rate-restore', {}, (token) =>
+                return requestFrameRate(FRAME_RATE_RESTORE, {}, (token) =>
                   nativeBridge.restoreFrameRate?.(token));
               }
               if (operation === 'content.getCosmeticSelectors') {
@@ -946,6 +973,7 @@ function startTvRuntime(
   let startTimer: ReturnType<typeof setTimeout> | undefined;
   let rateTimer: ReturnType<typeof setTimeout> | undefined;
   signal.addEventListener('abort', () => {
+    playerCss?.remove();
     cancelRecovery();
     streamStart.cancel();
     stall.settle();
@@ -974,7 +1002,7 @@ function startTvRuntime(
       // A live stream has none for as long as it is on: asked once, not on every time update.
       const live = details['isLive'] === true;
       const seconds = Number(details['lengthSeconds']);
-      if (!live && !(seconds > 0)) return undefined;
+      if (!live && (!Number.isFinite(seconds) || seconds <= 0)) return undefined;
       knownLength = { title: currentTitle, seconds: live ? undefined : seconds };
     }
     return knownLength.seconds;
@@ -1326,8 +1354,10 @@ function startTvRuntime(
   let dataPlayer: HTMLElement | null = null;
   const watchPlayerData = (): void => {
     const player = doc.getElementById?.(TV_PLAYER_ELEMENT_ID) ?? null;
-    if (player === dataPlayer || typeof player?.addEventListener !== 'function') return;
+    if (player === dataPlayer) return;
     unwatchPlayerData();
+    dataPlayer = null;
+    if (typeof player?.addEventListener !== 'function') return;
     dataPlayer = player;
     for (const event of PLAYER_DATA_EVENTS) player.addEventListener(event, onPlayerData);
   };
@@ -1365,27 +1395,51 @@ function startTvRuntime(
     clearTimeout(advanceTimer);
     const videoId = openedVideo;
     if (videoId === null) return;
-    advanceTimer = setTimeout(() => {
-      // Skipping now would only use up the queue.
-      if (signal.aborted || !canLoad()) return;
+    const skip = (): void => {
       openedVideo = null;
-      if (watchId(new URL(view.location.href)) !== videoId) return;
-      if ((runtime.player.getBoundVideo(videoId)?.readyState ?? 0) > 0) {
-        skippedVideos = 0;
-        return;
-      }
       if (skippedVideos >= MAX_SKIPPED_VIDEOS) return;
       skippedVideos += 1;
       log('playback.skipUnavailable', { count: skippedVideos });
       channel.leaveList();
       runtime.playNext();
-    }, ADVANCE_TIMEOUT_MS);
+    };
+    const onScreen = (): boolean => watchId(new URL(view.location.href)) === videoId;
+    advanceTimer = setTimeout(() => {
+      // Skipping now would only use up the queue.
+      if (signal.aborted || !canLoad()) return;
+      if (onScreen() && unplayable(videoId)) {
+        skip();
+        return;
+      }
+      advanceTimer = setTimeout(() => {
+        if (signal.aborted || !canLoad()) return;
+        if ((runtime.player.getBoundVideo(videoId)?.readyState ?? 0) > 0) skippedVideos = 0;
+        else if (onScreen()) {
+          skip();
+          return;
+        }
+        openedVideo = null;
+      }, ADVANCE_TIMEOUT_MS - UNPLAYABLE_MS);
+    }, UNPLAYABLE_MS);
+  };
+  /** The service's own answer for a removed, blocked or members-only video. A sign-in request can pass. */
+  const unplayable = (videoId: string): boolean => {
+    const status = readPlayerMetadata(doc, videoId)?.response['playabilityStatus'];
+    return isRecord(status) && (status['status'] === 'ERROR' || status['status'] === 'UNPLAYABLE');
+  };
+  /** The video opened is on screen, or the viewer went elsewhere: nothing is left to wait for. */
+  const forgetOpenedVideo = (): void => {
+    clearTimeout(advanceTimer);
+    openedVideo = null;
   };
   const openVideo = (video: SequenceVideo): boolean => {
     clearTimeout(advanceTimer);
-    openedVideo = null;
-    if (!(tvAdapter?.dispatchWatchVideo(video.videoId, 0, video.playlistId) ?? false)) return false;
+    // Told before the command: the route can change inside that call, and this change is ours.
     openedVideo = video.videoId;
+    if (!(tvAdapter?.dispatchWatchVideo(video.videoId, 0, video.playlistId) ?? false)) {
+      openedVideo = null;
+      return false;
+    }
     watchOpenedVideo();
     return true;
   };
@@ -1398,11 +1452,12 @@ function startTvRuntime(
   /** Other videos of the open video's channel, not played lately. None inside a list or a mix. */
   function sameChannel(): readonly SequenceVideo[] {
     const title = currentTitle;
-    if (title === null || title === clearedTitle || routeList() !== null) return [];
+    if (title === null || title === clearedTitle || titleList !== null) return [];
     if (siblings?.title === title && Date.now() - siblings.at < SIBLINGS_MS) return siblings.videos;
     const metadata = readPlayerMetadata(doc, title);
     const details = metadata?.response['videoDetails'];
-    if (!isRecord(details)) return [];
+    // The player already moved on: what was known, and announced, under this video still holds.
+    if (!isRecord(details)) return siblings?.title === title ? siblings.videos : [];
     const name = typeof details['author'] === 'string' && details['author'].trim() ? details['author'].trim() : null;
     const found = suggestedFrom(doc, { id: metadata?.channelId ?? null, name });
     const videos = found.filter(({ videoId }) => videoId !== title && !runtime.hasPlayed(videoId));
@@ -1417,11 +1472,58 @@ function startTvRuntime(
     const { searchParams } = tvRoute(new URL(view.location.href));
     return searchParams.get('list') ?? searchParams.get('playlistId');
   }
+  /** The list the video on screen was opened with. */
+  let titleList: string | null = null;
+  let endedAt = -Infinity;
+  /** The title that has played something of its own. Until then, what ends is an opening ad. */
+  let shownTitle: string | null = null;
+  /** When the viewer last chose something: OK, a click, or a key that changes the video. */
+  let chosenAt = -Infinity;
+  /**
+   * Whether the client went on to `id` by itself. It has more ways to do so than the `ended` event
+   * we answer: after a closing ad, a moment before the end, or past a video that does not load.
+   * Without this, one of them ended the channel for good and left the queue waiting behind a
+   * recommendation.
+   */
+  const clientWentOn = (id: string): boolean => {
+    if (currentTitle === null || id === currentTitle || id === openedVideo) return false;
+    const now = Date.now();
+    if (now - chosenAt <= CHOICE_MS) return false;
+    // An end counts until something plays again: a repeated video, or the one after an opening ad.
+    const media = runtime.player.getActiveVideo();
+    const midway = media !== null && media.readyState > 0 && !media.ended && (media.paused || media.currentTime > 1) &&
+      media.duration - media.currentTime > END_LEAD_SEC * Math.max(1, media.playbackRate);
+    if (!midway && now - endedAt <= CLIENT_NEXT_MS) return true;
+    // A video we opened that never loaded: the client gave up on it first.
+    if (currentTitle === openedVideo && !runtime.player.getBoundVideo(currentTitle)?.readyState) return true;
+    const { videoId, phase, currentTimeSec, durationSec, playbackRate } = runtime.playback.getSnapshot();
+    return videoId === currentTitle && (phase === 'playing' || phase === 'buffering') && durationSec !== null &&
+      durationSec - currentTimeSec <= END_LEAD_SEC * Math.max(1, playbackRate);
+  };
+  /** Follows the route. It runs before `currentTitle` changes, so it still knows the video that ended. */
   const followChannel = (route: URL, id: string | null): void => {
-    if (!channel.follow(route, id) || !id) return;
+    const before = currentTitle;
+    const left = id !== null && clientWentOn(id);
+    if (left) runtime.sleep.noteEnd();
+    const repeated = left && runtime.isRepeating();
+    const sibling = left ? sameChannel()[0] : undefined;
+    const strayed = channel.follow(route, id, left);
+    const queued = left && runtime.queue.getPending().length > 0;
+    // Inside a list or a mix the client goes on by itself, and nothing of ours is waiting.
+    if (!id || !(repeated || queued || strayed || sibling)) return;
+    log('playback.clientWentOn', {
+      ended: Date.now() - endedAt <= CLIENT_NEXT_MS,
+      next: repeated ? 'repeat' : queued ? 'queue' : strayed ? 'channel' : 'suggested',
+    });
+    // The client's video can be bound before ours opens again, and must not end the repeat.
+    if (repeated) runtime.keepRepeating(id);
     // The client is still inside its own navigation: a second one now would be mixed with it.
     setTimeout(() => {
-      if (!signal.aborted && watchId(new URL(view.location.href)) === id) channel.next(id, openVideo);
+      if (signal.aborted || watchId(new URL(view.location.href)) !== id) return;
+      if (repeated && before !== null) openVideo({ videoId: before });
+      else if (runtime.queue.getPending().length > 0) runtime.playNext();
+      else if (!autoplays() || (strayed && channel.next(id, openVideo))) return;
+      else if (sibling && sibling.videoId !== id) openVideo(sibling);
     }, 0);
   };
 
@@ -1433,8 +1535,14 @@ function startTvRuntime(
       protectedTitle = null;
       void syncResponseOptions();
     }
+    if (id) followChannel(tvRoute(current), id);
+    titleList = routeList();
     if (currentTitle !== id) {
       currentTitle = id;
+      if (id !== null && id !== openedVideo) forgetOpenedVideo();
+      knownLength = undefined;
+      endedAt = -Infinity;
+      chosenAt = -Infinity; // That choice opened this video.
       runtime.stitchedAds.changeTitle();
       titleSince = Date.now();
       streamed = { at: -Infinity, media: { videos: [], breaks: [] } };
@@ -1446,10 +1554,7 @@ function startTvRuntime(
     watchPlayerData();
     contentLength();
     runtime.setPlayerHudRoute(id !== null);
-    if (id) {
-      followChannel(tvRoute(current), id);
-      noteRouteId(id);
-    }
+    if (id) noteRouteId(id);
     let video = pageVideo(id);
     if (id && video && holdsEarlierVideo(video, id)) video = null;
     // A route-matched response can disappear before the new element has metadata.
@@ -1468,6 +1573,12 @@ function startTvRuntime(
     // On a DRM title only the blocker acts: format, speed and display rate stay with the player.
     runtime.smartSpeed.setPlayerManaged(protectedTitle !== null);
     if (id && video && (video.readyState > 0 || video.error !== null)) {
+      // From here on, coming back from Home or a route to the same video is no failed start.
+      // With the error page of a video nobody can play, the element still holds the one before.
+      if (id === openedVideo && video.readyState > 0 && metadata && !unplayable(id)) {
+        skippedVideos = 0;
+        forgetOpenedVideo();
+      }
       runtime.player.bind(video, { videoId: id, channelId: metadata?.channelId ?? null });
       const nextSession = runtime.playback.getSnapshot().sessionId;
       if (nextSession !== lastLoggedSession) {
@@ -1515,7 +1626,7 @@ function startTvRuntime(
         return;
       }
       const ready = doc.querySelector('ytlr-tile-renderer, yt-lockup-view-model') !== null || waited >= START_PAGE_WAIT_MS;
-      if (!ready || !tvAdapter?.isAttached()) {
+      if (!ready || !tvAdapter?.isReady()) {
         if (waited >= 2 * START_PAGE_WAIT_MS) waiting.abort();
         return;
       }
@@ -1678,7 +1789,7 @@ function startTvRuntime(
       pageContentChanged = false;
       if (!showsPlaybackRoute(view.location.href)) {
         void runtime.ui.settled().then(syncResponseOptions).then(() => {
-          if (!signal.aborted && !runtime.ui.isOpen()) tvAdapter?.refreshPage();
+          if (!signal.aborted && !runtime.ui.isOpen() && !showsPlaybackRoute(view.location.href)) tvAdapter?.refreshPage();
         });
       }
     });
@@ -1739,6 +1850,9 @@ function startTvRuntime(
         adaptive = false;
         adaptiveCeiling = undefined;
         sync();
+      } else if (current.smartSpeed.preferOriginalAudio && !previous.smartSpeed.preferOriginalAudio) {
+        // The playing video was left as it was while this was off.
+        sync();
       }
       if (matchingIs && !matchingWas) {
         // Turning Display on enables its module asynchronously; probe once the module accepts requests.
@@ -1754,7 +1868,13 @@ function startTvRuntime(
         pageContentChanged = true;
       }
       syncSharpThumbnails();
-      if (previous.ui.skipAccountQuestion !== current.ui.skipAccountQuestion) holdAccountQuestion(view.localStorage);
+      if (previous.ui.skipAccountQuestion !== current.ui.skipAccountQuestion) {
+        try {
+          holdAccountQuestion(view.localStorage);
+        } catch {
+          // Without storage the client asks as usual; the changes below still apply.
+        }
+      }
       // Deduplicated by value; unrelated changes send nothing.
       void syncResponseOptions();
       syncVideoCodec();
@@ -1782,6 +1902,8 @@ function startTvRuntime(
       const video = runtime.player.getActiveVideo();
       if (!video || event.target !== video || video.seeking || video.paused || video.ended ||
           doc.visibilityState === 'hidden') return;
+      // An opening ad ended, but the title has already started. A phone can replace it immediately.
+      if (event.type === 'playing' && endedAt !== -Infinity && !showsAd(findAdStateElement(video))) endedAt = -Infinity;
       if (event.type === 'waiting' && video.currentTime > 0) relaxRange(video, 'waiting');
       else watchFixedRange(video);
     };
@@ -1805,13 +1927,18 @@ function startTvRuntime(
     }
     for (const event of ['playing', 'pause', 'ended']) {
       doc.addEventListener(event, (e) => {
-        if (e.target === runtime.player.getActiveVideo()) stall.settle();
+        const video = runtime.player.getActiveVideo();
+        if (!video || e.target !== video) return;
+        stall.settle();
+        if (event === 'playing' && !showsAd(findAdStateElement(video))) shownTitle = currentTitle;
       }, { capture: true, signal });
     }
     view.addEventListener('online', () => {
       noteWaiting();
       watchOpenedVideo();
+      if (canLoad()) streamStart.resume();
     }, { signal });
+    view.addEventListener('offline', () => streamStart.pause(), { signal });
     for (const event of ['pause', 'seeking', 'ended']) {
       doc.addEventListener(event, (e) => {
         if (e.target === runtime.player.getActiveVideo()) cancelRecovery();
@@ -1843,10 +1970,13 @@ function startTvRuntime(
           // The app stays in memory behind Home: a panel left open would be there on return.
           runtime.ui.close();
           flushSettingsCopy();
+          streamStart.pause();
+          runtime.display.pauseHold();
         }
         if (doc.visibilityState === 'visible') {
           noteWaiting();
           watchOpenedVideo();
+          if (canLoad()) streamStart.resume();
           const capabilities = readStartupCapabilities(nativeBridge);
           outputLines = capabilities.displayModeLines;
           const ceiling = autoQualityCeiling(outputLines);
@@ -1868,6 +1998,9 @@ function startTvRuntime(
     );
     const selectCard = (event: Event): void => {
       const target = event.target as Element | null;
+      // A row of our own menu chooses no video.
+      if (target?.closest?.('.vf-panel')) return;
+      chosenAt = Date.now();
       const url = new URL(view.location.href);
       const route = tvRoute(url);
       if (route.origin !== url.origin) return;
@@ -1884,22 +2017,35 @@ function startTvRuntime(
       if (event.key === 'Enter' && !event.repeat) selectCard(event);
     }, { capture: true, signal });
     doc.addEventListener('click', selectCard, { capture: true, signal });
-    // The remote's next-track key would start a recommendation even with a video waiting.
+    // The remote's track keys would start a recommendation, or the last video that played, even with
+    // one of ours waiting. While such a key is held, its repeats belong to the press we took.
+    let heldKey: string | null = null;
     doc.addEventListener('keydown', (event) => {
-      if (event.key !== 'MediaTrackNext' || event.repeat || watchId(new URL(view.location.href)) === null ||
-          !runtime.hasNext() || !runtime.playNext()) return;
+      const { key } = event;
+      if (key !== 'MediaTrackNext' && key !== 'MediaTrackPrevious') return;
+      if (!event.repeat) {
+        const taken = watchId(new URL(view.location.href)) !== null &&
+          (key === 'MediaTrackNext' ? runtime.hasNext() && runtime.playNext() : runtime.playPrevious());
+        heldKey = taken ? key : null;
+      }
+      if (heldKey !== key) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, { capture: true, signal });
     // The client shows its controls, shelves and menus on remote input; the HUD steps aside.
-    doc.addEventListener('keydown', () => {
+    doc.addEventListener('keydown', ({ key }) => {
+      if (/^MediaTrack/.test(key)) chosenAt = Date.now();
       runtime.notePlayerHudInput();
       runtime.noteDiscoveryInput();
       channel.noteInput();
     }, { capture: true, signal });
     doc.addEventListener('ended', (event) => {
       const video = runtime.player.getActiveVideo();
-      if (!video || event.target !== video || !video.ended || runtime.stitchedAds.endsAd(video)) return;
+      if (!video || event.target !== video || !video.ended) return;
+      const adEnded = runtime.stitchedAds.endsAd(video);
+      // Nothing of the video has ended with an opening ad: one sent from a phone just then is a choice.
+      if (!adEnded || shownTitle === currentTitle) endedAt = Date.now();
+      if (adEnded) return;
       const { videoId, sessionId } = runtime.playback.getSnapshot();
       const url = new URL(view.location.href);
       if (!videoId || watchId(url) !== videoId) return;
@@ -1907,6 +2053,7 @@ function startTvRuntime(
       if (runtime.isRepeating()) {
         // The player never sees the end, so it starts nothing else.
         event.stopPropagation();
+        endedAt = -Infinity;
         const player = findPlayer(video, 'seekTo');
         if (player?.seekTo) player.seekTo(0, true);
         else video.currentTime = 0;
@@ -1936,8 +2083,10 @@ function startTvRuntime(
       runtime.playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: video.currentTime });
     }, { capture: true, signal });
     const onRouteChange = (): void => {
+      runtime.syncViewer();
       const url = new URL(view.location.href);
-      followChannel(tvRoute(url), watchId(url));
+      // `sync` follows a video; leaving the player ends the channel.
+      if (watchId(url) === null) followChannel(tvRoute(url), null);
       sync();
       syncClearViewObserver();
     };

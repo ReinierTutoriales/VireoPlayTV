@@ -263,7 +263,7 @@ def added_source(patches: tuple[pathlib.Path, ...], target: str, marks: tuple[st
 
 
 def extract_method(source: str, name: str) -> str:
-    match = re.search(rf"^(?:  @VisibleForTesting\n)?(?:  @Nullable\n)?  (?:static|private|public|boolean) [^\n]*\b{name}\(", source, re.M)
+    match = re.search(rf"^(?:  @VisibleForTesting\n)?(?:  @Nullable\n)?  (?:static|private|public|boolean|String) [^\n]*\b{name}\(", source, re.M)
     if not match:
         sys.exit(f"method {name} not found")
     start = match.start()
@@ -885,6 +885,7 @@ def main() -> None:
     run_output_watch_test()
     run_vsync_test()
     run_frame_size_test()
+    run_authorization_test()
 
 
 def extract_block(source: str, header: str) -> str:
@@ -959,6 +960,117 @@ COMMUNITY_CANCEL_MAIN = r"""
     }
   }
 """
+
+
+def run_authorization_test() -> None:
+    source = added_source((PATCHES[0],), TARGET)
+    names = ("updateVireoPlayAuthorizedUrl", "getVireoPlayAuthorizedUrl", "isAuthorizedTvUrl")
+    methods = "\n".join(extract_method(source, name) for name in names)
+    methods = re.sub(r"@Nullable\s+", "", methods)
+    run_java_class("AuthorizationTest", """
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class AuthorizationTest {
+  static volatile Thread ui;
+  static final class Looper {
+    static Object myLooper() { return Thread.currentThread() == ui ? "ui" : null; }
+    static Object getMainLooper() { return "ui"; }
+  }
+  static final class SystemClock { static long elapsedRealtime() { return System.nanoTime() / 1_000_000; } }
+  record GURL(String getScheme, String getHost, String getPort, String getPath) {
+    boolean isValid() { return true; }
+    String getSpec() { return getScheme + "://" + getHost + getPath; }
+  }
+  /** Like the real one, it may be read on the UI thread only. */
+  static final class WebContents {
+    GURL committed;
+    boolean destroyed;
+    boolean isDestroyed() { onUi(); return destroyed; }
+    GURL getLastCommittedUrl() { onUi(); return committed; }
+  }
+  static void onUi() { if (Thread.currentThread() != ui) throw new AssertionError("WebContents read off the UI thread"); }
+  static void check(boolean ok, String name) { if (!ok) throw new AssertionError(name); }
+
+  final ExecutorService uiThread = Executors.newSingleThreadExecutor(r -> { ui = new Thread(r); return ui; });
+  static final long VIREOPLAY_AUTHORIZATION_WAIT_MS = 400;
+  final Object mVireoPlayAuthorizedLock = new Object();
+  volatile String mVireoPlayAuthorizedUrl;
+  long mVireoPlayAuthorizationSeq;
+  WebContents mVireoPlayObservedWebContents = new WebContents();
+  WebContents active = mVireoPlayObservedWebContents;
+  volatile boolean finishing;
+  boolean isFinishing() { return finishing; }
+  boolean isDestroyed() { return false; }
+  WebContents getActiveWebContents() { onUi(); return active; }
+  void runOnUiThread(Runnable task) { uiThread.execute(task); }
+""" + methods + """
+  static GURL page(String host, String path) { return new GURL("https", host, "", path); }
+  void commit(GURL url) throws Exception {
+    uiThread.submit(() -> { active.committed = url; updateVireoPlayAuthorizedUrl(); }).get();
+  }
+
+  public static void main(String[] args) throws Exception {
+    AuthorizationTest t = new AuthorizationTest();
+    try {
+      GURL tv = page("www.youtube.com", "/tv");
+      t.commit(tv);
+      check("https://www.youtube.com/tv".equals(t.getVireoPlayAuthorizedUrl()), "TV document");
+      check(t.uiThread.submit(t::getVireoPlayAuthorizedUrl).get() != null, "also from the UI thread");
+
+      // Sign-in, another page of the site, and back. Must refuse promptly once UI checks, not wait out the timeout.
+      for (GURL other : new GURL[] {page("accounts.google.com", "/tv"), page("www.youtube.com", "/watch"),
+          page("www.youtube.com", "/tvs"), new GURL("http", "www.youtube.com", "", "/tv"),
+          new GURL("https", "www.youtube.com", "8443", "/tv"), null}) {
+        t.commit(other);
+        long refusedAt = System.nanoTime();
+        check(t.getVireoPlayAuthorizedUrl() == null, "refused " + other);
+        long refusedMs = (System.nanoTime() - refusedAt) / 1_000_000;
+        check(refusedMs < 200, "refused promptly " + other + " (" + refusedMs + "ms)");
+      }
+
+      // The page calls first; the UI thread is busy and sees the navigation later.
+      CountDownLatch called = new CountDownLatch(1);
+      t.uiThread.execute(() -> {
+        try { called.await(); Thread.sleep(100); } catch (InterruptedException e) { throw new AssertionError(e); }
+        t.active.committed = tv;
+      });
+      called.countDown();
+      check(t.getVireoPlayAuthorizedUrl() != null, "first call of a new document");
+
+      // A UI thread that never answers does not hold the page for long.
+      t.commit(null);
+      CountDownLatch free = new CountDownLatch(1);
+      t.uiThread.execute(() -> { try { free.await(); } catch (InterruptedException e) { throw new AssertionError(e); } });
+      long start = System.nanoTime();
+      check(t.getVireoPlayAuthorizedUrl() == null, "no answer");
+      long waited = (System.nanoTime() - start) / 1_000_000;
+      check(waited >= 390 && waited < 2000, "bounded wait " + waited);
+      free.countDown();
+
+      // Another WebContents on screen, a destroyed one and a closing activity.
+      t.commit(tv);
+      t.uiThread.submit(() -> { t.active = new WebContents(); t.updateVireoPlayAuthorizedUrl(); }).get();
+      check(t.getVireoPlayAuthorizedUrl() == null, "another WebContents");
+      t.uiThread.submit(() -> {
+        t.active = t.mVireoPlayObservedWebContents; t.active.destroyed = true; t.updateVireoPlayAuthorizedUrl();
+      }).get();
+      check(t.getVireoPlayAuthorizedUrl() == null, "destroyed");
+      t.uiThread.submit(() -> { t.active.destroyed = false; }).get();
+      t.commit(tv);
+      t.finishing = true;
+      check(t.getVireoPlayAuthorizedUrl() == null, "closing");
+      System.out.println("Bridge authorization: threads, sign-in pages, first call and bounded wait passed");
+    } finally {
+      t.uiThread.shutdownNow();
+    }
+  }
+}
+""")
+    # No bridge method reads the page from its own thread.
+    bridge = source[source.index("class VireoPlayBridgeObject"):]
+    if "getLastCommittedUrl" in bridge or "getActiveWebContents" in bridge:
+        raise SystemExit("A bridge method reads WebContents off the UI thread")
 
 
 def run_community_cancel_test() -> None:

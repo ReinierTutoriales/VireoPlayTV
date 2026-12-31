@@ -28,6 +28,8 @@ export class DocumentCommandAdapter implements CompatibilityAdapter {
         if (event.defaultPrevented || isTextEntry(event.target)) {
           return;
         }
+        // A held key changes the video once.
+        if (event.repeat && event.key.startsWith('MediaTrack')) return;
         const cmd = mapKeyToCommand(event.key);
         if (!cmd) {
           return;

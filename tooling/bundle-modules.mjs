@@ -15,6 +15,8 @@ const outDir = path.join(root, 'dist/modules');
 fs.mkdirSync(outDir, { recursive: true });
 
 const bundleFile = path.join(outDir, 'vireoplay-modules.js');
+// One of an earlier build would name the wrong functions.
+fs.rmSync(`${bundleFile}.map`, { force: true });
 await build({
   entryPoints: [path.join(root, 'core/runtime/tv-document.ts')],
   outfile: bundleFile,
@@ -23,7 +25,9 @@ await build({
   globalName: 'VireoPlayRuntime',
   target: ['chrome138'],
   platform: 'browser',
-  sourcemap: false,
+  // With --map, the map to the sources goes next to the bundle, for tests/browser/coverage.mjs. The
+  // bundle itself is the same.
+  sourcemap: process.argv.includes('--map') ? 'external' : false,
   minifySyntax: true,
   minifyWhitespace: true,
   minifyIdentifiers: true,

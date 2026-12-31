@@ -295,7 +295,14 @@ export class MirroredSettingsStorage implements StorageAdapter {
     if (value !== null || key !== SETTINGS_STORAGE_KEY) return value;
     try {
       const snapshot = this.mirror.read();
-      return snapshot !== '' ? snapshot : null;
+      if (snapshot === '') return null;
+      try {
+        // What runs before the settings load reads the page's storage, not this copy.
+        await this.primary.writeAtomic(key, snapshot);
+      } catch {
+        // The copy is still read this time.
+      }
+      return snapshot;
     } catch {
       return null;
     }
@@ -515,9 +522,6 @@ export class ConfigurationStore {
   public update(
     updater: (current: VireoPlaySettings) => VireoPlaySettings,
   ): Promise<VireoPlaySettings> {
-    if (this.disposed) {
-      return Promise.reject(new Error('ConfigurationStore is disposed'));
-    }
     return this.enqueue(async () => {
       const next = updater(this.current);
       if (next === this.current) return this.current;
@@ -577,10 +581,19 @@ export class ConfigurationStore {
     const previous = JSON.stringify(this.current);
     if (serialized === previous) return;
     if (keepBackup) {
+      const kept = await this.storage.read(SETTINGS_BACKUP_KEY);
       await this.storage.writeAtomic(SETTINGS_BACKUP_KEY, previous);
+      try {
+        await this.storage.writeAtomic(SETTINGS_STORAGE_KEY, serialized);
+      } catch (error) {
+        // Nothing was replaced, so the earlier backup is still the one to keep.
+        if (kept !== null) await this.storage.writeAtomic(SETTINGS_BACKUP_KEY, kept);
+        throw error;
+      }
       this.backupKept = true;
+    } else {
+      await this.storage.writeAtomic(SETTINGS_STORAGE_KEY, serialized);
     }
-    await this.storage.writeAtomic(SETTINGS_STORAGE_KEY, serialized);
     this.commit(next);
   }
 
@@ -599,8 +612,12 @@ export class ConfigurationStore {
     this.bus.emit('changed', { previous, current: next });
   }
 
-  /** Runs `task` after every earlier task; a failed task does not block later ones. */
+  /**
+   * Runs `task` after every earlier task; a failed task does not block later ones. A disposed store
+   * takes no more, but finishes those it took: the last change before the page closes is stored.
+   */
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    if (this.disposed) return Promise.reject(new Error('ConfigurationStore is disposed'));
     const run = this.queue.then(task);
     this.queue = run.catch(() => undefined);
     return run;

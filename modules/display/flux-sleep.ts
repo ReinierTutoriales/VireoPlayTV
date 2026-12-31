@@ -15,6 +15,8 @@ export interface FluxSleepOptions {
   readonly getVideo: () => { readonly paused: boolean; pause(): void } | null;
   /** The element may hold an ad's time and duration while the player shows one. */
   readonly isAdShowing: () => boolean;
+  /** A live broadcast has no end to stop at, whatever length its element reports. */
+  readonly isLive: () => boolean;
   /** Turns the screen black until a key is pressed. */
   readonly darken: () => void;
   readonly isDark: () => boolean;
@@ -58,6 +60,16 @@ export class FluxSleep {
     }, choice * 60_000 - SLEEP_WARNING_MS);
   }
 
+  /** The client left the video at its end without reporting one. */
+  public noteEnd(): void {
+    if (this.choice === 'end' && !this.paused) this.finish();
+  }
+
+  /** The picture is back: a screen turned off later is another matter, and pauses nothing. */
+  public noteWake(): void {
+    this.paused = null;
+  }
+
   public dispose(): void {
     this.playbackSub();
     this.clearTimer();
@@ -69,7 +81,7 @@ export class FluxSleep {
     if (phase === 'ended') return true;
     if (phase !== 'playing' || !durationSec) return false;
     if (durationSec - currentTimeSec > END_LEAD_SEC * Math.max(1, playbackRate)) return false;
-    return !this.options.isAdShowing();
+    return !this.options.isAdShowing() && !this.options.isLive();
   }
 
   private finish(): void {

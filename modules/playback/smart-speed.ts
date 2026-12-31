@@ -30,6 +30,7 @@ export class SmartSpeedModule implements FeatureModule {
 
   private readonly config: ConfigurationStore;
   private readonly playback: PlaybackStateMachine;
+  private readonly isAdShowing: () => boolean;
   private mediaTarget: MediaSpeedTarget | null = null;
   private enabled = false;
   private applyingInternalChange = false;
@@ -71,7 +72,10 @@ export class SmartSpeedModule implements FeatureModule {
   public constructor(deps: {
     readonly config: ConfigurationStore;
     readonly playback: PlaybackStateMachine;
+    /** The element may hold an ad, whose start is not the video's. */
+    readonly isAdShowing?: () => boolean;
   }) {
+    this.isAdShowing = deps.isAdShowing ?? (() => false);
     this.config = deps.config;
     this.playback = deps.playback;
   }
@@ -95,7 +99,10 @@ export class SmartSpeedModule implements FeatureModule {
     );
     this.cleanups.push(
       this.playback.on('stateChanged', ({ previous, current }) => {
-        if (current.phase === 'playing') this.startedAt ??= performance.now() + START_WINDOW_MS;
+        if (this.isAdShowing()) {
+          this.startReapplies = 0;
+          this.startedAt = null;
+        } else if (current.phase === 'playing') this.startedAt ??= performance.now() + START_WINDOW_MS;
         if (previous.sessionId === current.sessionId && previous.channelId !== current.channelId) {
           this.applyEffectiveRate();
         }
@@ -192,7 +199,9 @@ export class SmartSpeedModule implements FeatureModule {
         },
       };
     });
-    return this.mediaTarget ? this.mediaTarget.playbackRate : normalized;
+    // Not applied now: an ad or a protected title keeps its rate, and another channel's is only stored.
+    const applied = this.enabled && !this.held && !this.playerManaged && this.resolveTargetRate() === normalized;
+    return applied && this.mediaTarget ? this.mediaTarget.playbackRate : normalized;
   }
 
   /** Pauses rate management while held; releasing reapplies the effective rate. */

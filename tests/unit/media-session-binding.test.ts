@@ -1614,8 +1614,10 @@ it.each(['highlight', 'manual', 'expired'])('defers FluxSkip until content resum
         categoryPolicies: { ...c.smartSkip.categoryPolicies, intro: 'manual' } },
     }));
     runtime.player.bind(video, { videoId: 'abcDEF12345' });
-    await vi.waitFor(() => expect(runtime.smartSkip.canGoToHighlight()).toBe(true));
+    await vi.waitFor(() => expect((runtime.smartSkip as unknown as { wholeVideo: unknown; highlight: unknown; activeSegments: unknown[] }))
+      .toSatisfy((skip: { highlight: unknown; activeSegments: unknown[] }) => skip.highlight !== null || skip.activeSegments.length > 0));
     expect(runtime.stitchedAds.isActive()).toBe(true);
+    expect(runtime.smartSkip.canGoToHighlight()).toBe(false);
     ad = false;
     runtime.stitchedAds.sync();
     video.dispatchEvent(new Event('ratechange'));

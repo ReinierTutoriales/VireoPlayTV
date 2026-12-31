@@ -84,8 +84,9 @@ export class StallWatch {
       return;
     }
     if (this.reloaded) return;
+    if (!this.deps.reload(video)) return;
     this.reloaded = true;
-    if (this.deps.reload(video)) this.deps.onStep('reload');
+    this.deps.onStep('reload');
   }
 }
 

@@ -1,5 +1,5 @@
 diff --git a/cobalt/BUILD.gn b/cobalt/BUILD.gn
-index 5f475c1..969f888 100644
+index 5f475c1..d054796 100644
 --- a/cobalt/BUILD.gn
 +++ b/cobalt/BUILD.gn
 @@ -57,7 +57,10 @@ group("gn_all") {
@@ -15,7 +15,7 @@ index 5f475c1..969f888 100644
      deps += [ ":cobalt" ]
    } else if (!is_cobalt_hermetic_build) {
 diff --git a/cobalt/android/BUILD.gn b/cobalt/android/BUILD.gn
-index f1c7588..b9266f0 100644
+index f1c7588..a2794ad 100644
 --- a/cobalt/android/BUILD.gn
 +++ b/cobalt/android/BUILD.gn
 @@ -334,23 +334,35 @@ android_library("cobalt_apk_java") {
@@ -69,7 +69,7 @@ index f1c7588..b9266f0 100644
      configs += [ "//build/config/compiler:strip_debug" ]
    }
 diff --git a/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java b/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java
-index cfc24f8..111dc2d 100644
+index cfc24f8..0b4511e 100644
 --- a/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java
 +++ b/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java
 @@ -15,11 +15,20 @@
@@ -230,7 +230,7 @@ index cfc24f8..111dc2d 100644
  }
 diff --git a/cobalt/android/apk/app/src/app/java/dev/cobalt/app/VireoPlayRulesUpdater.java b/cobalt/android/apk/app/src/app/java/dev/cobalt/app/VireoPlayRulesUpdater.java
 new file mode 100644
-index 0000000..6a86c51
+index 0000000..77bfcd1
 --- /dev/null
 +++ b/cobalt/android/apk/app/src/app/java/dev/cobalt/app/VireoPlayRulesUpdater.java
 @@ -0,0 +1,402 @@
@@ -725,7 +725,7 @@ index 9e4cefe..8afbd8c 100644
 +  }
  }
 diff --git a/cobalt/browser/BUILD.gn b/cobalt/browser/BUILD.gn
-index 74c728b..1d06128 100644
+index 74c728b..e88e1ff 100644
 --- a/cobalt/browser/BUILD.gn
 +++ b/cobalt/browser/BUILD.gn
 @@ -98,6 +98,7 @@ source_set("browser") {
@@ -737,7 +737,7 @@ index 74c728b..1d06128 100644
      "//cobalt/common/features",
      "//cobalt/media/service",
 diff --git a/cobalt/browser/cobalt_browser_main_parts.cc b/cobalt/browser/cobalt_browser_main_parts.cc
-index 6781748..4a5cf92 100644
+index 6781748..3496a55 100644
 --- a/cobalt/browser/cobalt_browser_main_parts.cc
 +++ b/cobalt/browser/cobalt_browser_main_parts.cc
 @@ -47,6 +47,7 @@
@@ -748,7 +748,9 @@ index 6781748..4a5cf92 100644
  #include "cobalt/memory/cobalt_memory_attribution_manager.h"
  #include "cobalt/shell/browser/migrate_storage_record/migration_manager.h"
  #include "cobalt/shell/browser/shell_content_browser_client.h"
-@@ -648,6 +649,9 @@
+@@ -646,6 +647,9 @@ CobaltBrowserMainParts::CobaltBrowserMainParts(const std::string& deep_link,
+ CobaltBrowserMainParts::~CobaltBrowserMainParts() = default;
+ 
  int CobaltBrowserMainParts::PreCreateThreads() {
 +  // Queue before the browser releases its worker threads. Never wait for
 +  // rule compilation on the startup or URL loader sequence.
@@ -756,10 +758,8 @@ index 6781748..4a5cf92 100644
  #if !BUILDFLAG(COBALT_IS_RELEASE_BUILD)
    LOG(INFO) << "Native CommandLine: "
              << base::CommandLine::ForCurrentProcess()->GetCommandLineString();
- #endif
- #if BUILDFLAG(IS_ANDROIDTV)
 diff --git a/cobalt/browser/cobalt_content_browser_client.cc b/cobalt/browser/cobalt_content_browser_client.cc
-index 7326022..0c1cb4c 100644
+index 7326022..e307e3c 100644
 --- a/cobalt/browser/cobalt_content_browser_client.cc
 +++ b/cobalt/browser/cobalt_content_browser_client.cc
 @@ -16,6 +16,7 @@
@@ -898,7 +898,7 @@ index 7326022..0c1cb4c 100644
      // hint headers itself (see ConfigureNetworkContextParams()).
 diff --git a/cobalt/browser/vireoplay_content_engine/BUILD.gn b/cobalt/browser/vireoplay_content_engine/BUILD.gn
 new file mode 100644
-index 0000000..ea3c778
+index 0000000..ffd0fc5
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/BUILD.gn
 @@ -0,0 +1,213 @@
@@ -1117,10 +1117,10 @@ index 0000000..ea3c778
 +}
 diff --git a/cobalt/browser/vireoplay_content_engine/content_engine_service.cc b/cobalt/browser/vireoplay_content_engine/content_engine_service.cc
 new file mode 100644
-index 0000000..a999d76
+index 0000000..24cedbf
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service.cc
-@@ -0,0 +1,752 @@
+@@ -0,0 +1,762 @@
 +#include "cobalt/browser/vireoplay_content_engine/content_engine_service.h"
 +
 +#include <array>
@@ -1607,7 +1607,8 @@ index 0000000..a999d76
 +    return std::nullopt;
 +  }
 +  // A compressed body is read in full or not at all. Its declared size bounds
-+  // the memory; the caller then sends the marked body uncompressed.
++  // the memory. The marked body is compressed again, so the request keeps
++  // the form the client gave it.
 +  std::string inflated;
 +  if (gzip) {
 +    constexpr size_t kSmallestGzip = 18;  // Header and trailer.
@@ -1631,6 +1632,15 @@ index 0000000..a999d76
 +    return std::nullopt;
 +  }
 +  marked.resize(marked_length);
++  if (gzip) {
++    std::string compressed;
++    if (!compression::GzipCompress(base::span<const uint8_t>(marked),
++                                   &compressed)) {
++      RecordUnmarkedRequest(url, ContentEngineCounter::kUnmarkedForm);
++      return std::nullopt;
++    }
++    marked.assign(compressed.begin(), compressed.end());
++  }
 +  DVLOG(1) << "VireoPlay ContentEngine: marked a player request";
 +  Count(ContentEngineCounter::kRequestsMarked);
 +  return marked;
@@ -1875,7 +1885,7 @@ index 0000000..a999d76
 +}  // namespace cobalt::vireoplay
 diff --git a/cobalt/browser/vireoplay_content_engine/content_engine_service.h b/cobalt/browser/vireoplay_content_engine/content_engine_service.h
 new file mode 100644
-index 0000000..2984285
+index 0000000..c1c799f
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service.h
 @@ -0,0 +1,224 @@
@@ -2028,7 +2038,7 @@ index 0000000..2984285
 +  // enabled and the active snapshot marks player requests (`!vf-request`) under
 +  // the current options; std::nullopt leaves the request unchanged. Reads at
 +  // most vireoplay_request_max_bytes(), so it may run on the request sequence.
-+  // With |gzip| the body is compressed and the result is not.
++  // With |gzip| the body and the result are compressed.
 +  std::optional<std::vector<uint8_t>> MarkPlayerRequest(
 +      const GURL& url,
 +      base::span<const uint8_t> body,
@@ -2105,7 +2115,7 @@ index 0000000..2984285
 +#endif  // COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_CONTENT_ENGINE_SERVICE_H_
 diff --git a/cobalt/browser/vireoplay_content_engine/content_engine_service_android.cc b/cobalt/browser/vireoplay_content_engine/content_engine_service_android.cc
 new file mode 100644
-index 0000000..641def6
+index 0000000..a99b947
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_service_android.cc
 @@ -0,0 +1,11 @@
@@ -2122,10 +2132,10 @@ index 0000000..641def6
 +}  // namespace cobalt::vireoplay
 diff --git a/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc b/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc
 new file mode 100644
-index 0000000..bb2deb4
+index 0000000..1878014
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/content_engine_unittest.cc
-@@ -0,0 +1,1170 @@
+@@ -0,0 +1,1174 @@
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
@@ -2642,13 +2652,17 @@ index 0000000..bb2deb4
 +      base::as_byte_span(std::string(
 +          R"({"playbackContext":{"contentPlaybackContext":{"vis":0}}})")),
 +      &compressed));
-+  EXPECT_EQ(send(compressed),
-+            R"({"playbackContext":{"contentPlaybackContext":)"
-+            R"({"isInlinePlaybackNoAd":true,"vis":0}}})");
-+  EXPECT_EQ(terminal.last_content_encoding(), "");
-+  const std::string expected = terminal.last_request_body();
-+  EXPECT_EQ(send(compressed, "GZip", true), expected);
-+  EXPECT_EQ(terminal.last_content_encoding(), "");
++  // The marked request stays compressed, as the client sent it.
++  const std::string expected =
++      R"({"playbackContext":{"contentPlaybackContext":)"
++      R"({"isInlinePlaybackNoAd":true,"vis":0}}})";
++  std::string read;
++  ASSERT_TRUE(compression::GzipUncompress(send(compressed), &read));
++  EXPECT_EQ(read, expected);
++  EXPECT_EQ(terminal.last_content_encoding(), "gzip");
++  ASSERT_TRUE(compression::GzipUncompress(send(compressed, "GZip", true), &read));
++  EXPECT_EQ(read, expected);
++  EXPECT_EQ(terminal.last_content_encoding(), "GZip");
 +  const std::string plain =
 +      R"({"playbackContext":{"contentPlaybackContext":{"vis":0}}})";
 +  EXPECT_EQ(send(plain, nullptr, true), expected);
@@ -3298,10 +3312,10 @@ index 0000000..bb2deb4
 +}  // namespace cobalt::vireoplay
 diff --git a/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc
 new file mode 100644
-index 0000000..0348ca8
+index 0000000..56d5abb
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.cc
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,920 @@
 +#include "cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h"
 +
 +#include <algorithm>
@@ -4075,9 +4089,6 @@ index 0000000..0348ca8
 +        request.request_body->contains_sensitive_info());
 +    // The network stack derives the length from the new body.
 +    marked.headers.RemoveHeader(net::HttpRequestHeaders::kContentLength);
-+    if (gzip) {
-+      marked.headers.RemoveHeader(kContentEncoding);
-+    }
 +    return marked;
 +  }
 +
@@ -4227,7 +4238,7 @@ index 0000000..0348ca8
 +}  // namespace cobalt::vireoplay
 diff --git a/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h
 new file mode 100644
-index 0000000..528efb0
+index 0000000..224b5fb
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/filtering_url_loader_factory.h
 @@ -0,0 +1,35 @@
@@ -4268,7 +4279,7 @@ index 0000000..528efb0
 +#endif  // COBALT_BROWSER_VIREOPLAY_CONTENT_ENGINE_FILTERING_URL_LOADER_FACTORY_H_
 diff --git a/cobalt/browser/vireoplay_content_engine/stage_default_rules.py b/cobalt/browser/vireoplay_content_engine/stage_default_rules.py
 new file mode 100644
-index 0000000..6d8dead
+index 0000000..8e9bf16
 --- /dev/null
 +++ b/cobalt/browser/vireoplay_content_engine/stage_default_rules.py
 @@ -0,0 +1,93 @@
@@ -4379,7 +4390,7 @@ index f098770..4ca0cc6 100644
    deps = [ "//third_party/androidx:androidx_leanback_leanback_java" ]
 diff --git a/cobalt/shell/android/java/res/values-es/strings.xml b/cobalt/shell/android/java/res/values-es/strings.xml
 new file mode 100644
-index 0000000..d103e50
+index 0000000..70b5dfc
 --- /dev/null
 +++ b/cobalt/shell/android/java/res/values-es/strings.xml
 @@ -0,0 +1,6 @@
@@ -4390,7 +4401,7 @@ index 0000000..d103e50
 +    <string name="vireoplay_settings_close">Cerrar</string>
 +</resources>
 diff --git a/cobalt/shell/android/java/res/values/strings.xml b/cobalt/shell/android/java/res/values/strings.xml
-index 58dd9d4..5983d05 100644
+index 58dd9d4..966dd1b 100644
 --- a/cobalt/shell/android/java/res/values/strings.xml
 +++ b/cobalt/shell/android/java/res/values/strings.xml
 @@ -35,4 +35,7 @@
