@@ -1460,7 +1460,11 @@ function startTvRuntime(
     if (currentTitle === null || id === currentTitle || id === openedVideo) return false;
     const now = Date.now();
     if (now - chosenAt <= CHOICE_MS) return false;
-    if (now - endedAt <= CLIENT_NEXT_MS) return true;
+    // An end counts until something plays again: a repeated video, or the one after an opening ad.
+    const media = runtime.player.getActiveVideo();
+    const midway = media !== null && media.readyState > 0 && !media.ended && media.currentTime > 1 &&
+      media.duration - media.currentTime > END_LEAD_SEC * Math.max(1, media.playbackRate);
+    if (!midway && now - endedAt <= CLIENT_NEXT_MS) return true;
     // A video we opened that never loaded: the client gave up on it first.
     if (currentTitle === openedVideo && !runtime.player.getBoundVideo(currentTitle)?.readyState) return true;
     const { videoId, phase, currentTimeSec, durationSec, playbackRate } = runtime.playback.getSnapshot();
@@ -1471,6 +1475,7 @@ function startTvRuntime(
   const followChannel = (route: URL, id: string | null): void => {
     const before = currentTitle;
     const left = id !== null && clientWentOn(id);
+    if (left) runtime.sleep.noteEnd();
     const repeated = left && runtime.isRepeating();
     const sibling = left ? sameChannel()[0] : undefined;
     const strayed = channel.follow(route, id, left);
@@ -1979,6 +1984,7 @@ function startTvRuntime(
       if (runtime.isRepeating()) {
         // The player never sees the end, so it starts nothing else.
         event.stopPropagation();
+        endedAt = -Infinity;
         const player = findPlayer(video, 'seekTo');
         if (player?.seekTo) player.seekTo(0, true);
         else video.currentTime = 0;

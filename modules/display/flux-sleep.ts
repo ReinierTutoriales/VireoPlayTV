@@ -58,6 +58,11 @@ export class FluxSleep {
     }, choice * 60_000 - SLEEP_WARNING_MS);
   }
 
+  /** The client left the video at its end without reporting one. */
+  public noteEnd(): void {
+    if (this.choice === 'end' && !this.paused) this.finish();
+  }
+
   public dispose(): void {
     this.playbackSub();
     this.clearTimer();

@@ -14,6 +14,7 @@
     "lint": "oxlint --type-aware core modules tests tooling/*.mjs vitest.config.ts",
     "test": "vitest run",
     "test:sessions": "npm run build:modules && node tests/browser/run-sessions.mjs",
+    "test:explore": "npm run build:modules && node tests/browser/explore.mjs --sessions 100000 --seconds 60 --seed",
     "build:modules": "node tooling/bundle-modules.mjs",
     "verify:docs": "node tooling/verify-docs-and-locks.mjs",
     "check": "npm run verify:docs && npm run typecheck && npm run lint && npm test && npm run build:modules"

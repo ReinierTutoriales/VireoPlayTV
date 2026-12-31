@@ -336,6 +336,32 @@ export const scenarios = [
     expect: { dark: true, paused: true, opened: [] },
   },
   {
+    name: 'FluxSleep: the client leaves a moment before the end, and nothing else plays',
+    page: { leaves: ['requested00'], leavesBefore: 1.5 },
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      ${SLEEP_AT_END}
+      await host.seekFromEnd(1.7);
+      await host.wait(2500);
+      return { dark: Boolean(document.getElementById('vireoplay-dim-overlay')), paused: host.video().paused, opened: host.opened() };`,
+    expect: { dark: true, paused: true, opened: ['host:recommend00'] },
+  },
+  {
+    name: 'repeat: a video sent from a phone after the video came back is not replaced',
+    run: `
+      await host.playing('requested00');
+      await host.wait(300);
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      await host.seekFromEnd(0);
+      await host.until(() => host.video().currentTime > 0.05 && host.video().currentTime < 5 && !host.video().paused);
+      host.open('sent0000001');
+      await host.playing('sent0000001');
+      await host.wait(1500);
+      return host.opened();`,
+    expect: ['viewer:sent0000001'],
+  },
+  {
     name: 'FluxSleep: a jump to the end leaves the queued video paused',
     run: `
       await host.playing('requested00');
@@ -395,6 +421,20 @@ export const scenarios = [
       await host.wait(1500);
       return { first, second, undone: host.video().currentTime < 15 };`,
     expect: { first: true, second: true, undone: true },
+  },
+  {
+    name: 'FluxSkip: a part is skipped again after going back before it',
+    settings: ALWAYS_SKIP,
+    segments: { requested00: [SEGMENT(10, 30)] },
+    run: `
+      const skips = async () => {
+        host.video().currentTime = 9.7;
+        return Boolean(await host.until(() => host.video().currentTime > 29));
+      };
+      await host.playing('requested00');
+      await host.wait(300);
+      return [await skips(), await skips()];`,
+    expect: [true, true],
   },
   {
     name: 'FluxSkip: an undone skip stays undone when the source is loaded again',

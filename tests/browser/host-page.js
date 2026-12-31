@@ -37,6 +37,8 @@
     return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
   }
 
+  /** The client's own next video; with `recommends`, one it has not opened. */
+  const recommended = () => scenario.recommends?.find((id) => !log.opened.includes(`host:${id}`)) ?? 'recommend00';
   const lengthOf = (id) => lengths[id] ?? 40;
   const authorOf = (id) => scenario.suggested?.find(([known]) => known === id)?.[1] ?? scenario.author ?? '';
   /** The breaks joined to the video: `joined` itself, or each of its `spots`. */
@@ -54,7 +56,7 @@
   function playVideo(id, at = 0) {
     ad = null;
     if (lengthOf(id) === 0) { // An unavailable video: the error page, with no media at all.
-      if (scenario.leavesErrorAfter) setTimeout(() => open('recommend00', 'host'), scenario.leavesErrorAfter);
+      if (scenario.leavesErrorAfter) setTimeout(() => open(recommended(), 'host'), scenario.leavesErrorAfter);
       return;
     }
     play(lengthOf(id) + spots.reduce((sum, { seconds }) => sum + seconds, 0), at);
@@ -92,7 +94,7 @@
       return;
     }
     log.hostEnds += 1;
-    if (!scenario.autoplayOff) open('recommend00', 'host');
+    if (!scenario.autoplayOff) open(recommended(), 'host');
   }
 
   /** Suggestions under the video: each one an ID and the channel its card names. */
@@ -114,7 +116,7 @@
     const next = document.createElement('button');
     next.id = 'next';
     next.__instance = { props: { data: { icon: { iconType: 'SKIP_NEXT' } } } };
-    next.addEventListener('keydown', (event) => { if (event.key === 'Enter') open('recommend00', 'host'); });
+    next.addEventListener('keydown', (event) => { if (event.key === 'Enter') open(recommended(), 'host'); });
     page.append(row, next);
     document.body.append(page);
   }
@@ -173,7 +175,7 @@
         if (ad || leaving === current || !scenario.leaves.includes(current) || video.src !== contentSource ||
             !(video.duration - video.currentTime <= (scenario.leavesBefore ?? 0.6))) return;
         leaving = current;
-        const next = () => open(scenario.leavesTo ?? 'recommend00', 'host');
+        const next = () => open(scenario.leavesTo ?? recommended(), 'host');
         if (scenario.closingAd) playAd(scenario.closingAd, next);
         else next();
       });
@@ -223,6 +225,7 @@
     log,
     wait,
     until,
+    recommended,
     open: (id) => open(id, 'viewer'),
     video: () => video,
     adShowing: () => player.classList.contains('ad-showing'),

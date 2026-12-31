@@ -538,6 +538,25 @@ describe('ads that only the stream declares', () => {
     expect(h.asked.every(({ start }) => start === null)).toBe(true);
   });
 
+  it('passes over a marked break entered by a seek from an earlier one', () => {
+    const root = new FakeRoot();
+    root.classes.add('ad-showing');
+    const video = { duration: 634, currentTime: 0, closest: () => root };
+    const media = { videos: [], breaks: [{ start: 0, length: 19 }, { start: 29, length: 15 }] };
+    const skipper = new StitchedAdSkipper({
+      isEnabled: () => false, isCounting: () => true, contentLength: () => 600,
+      streamedAd: (_, at) => findStreamedAd(media, 'title', null, at),
+      holdSpeed: () => undefined,
+    });
+    skipper.syncVideo(video as unknown as HTMLVideoElement);
+    const positions = [0, 0.5, 31, 31.5, 32].map((time) => {
+      video.currentTime = time;
+      skipper.onTimeUpdate();
+      return video.currentTime;
+    });
+    expect(positions).toEqual([0, 0.5, 31, 31.5, 44]);
+  });
+
   it('finds the start again when the viewer goes back before the ad', () => {
     const h = session(100, [15], { from: 90 });
     h.play(1);

@@ -2,6 +2,29 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## Random use of the app (2026-12-31)
+
+Owner report: faults keep appearing, and the app should be simulated as a whole. The written sessions repeat cases somebody had thought of, one function at a time. The faults were in combinations.
+
+`tests/browser/explore.mjs` uses the real bundle in Chromium as a viewer would, at random. Each seed makes a different client and 4 to 13 actions, and after each one, and during playback, rules that must always hold are checked. A session that fails is repeated and cut down to the fewest actions that still fail.
+
+- **The client.** Ads with their own source or joined to the video, told in four ways; marked parts; protected titles; channels of one to three rows, with a live broadcast; suggestions of the same channel or another; videos that cannot be played; a client that leaves before the end or after a closing ad; speed; autoplay off.
+- **The actions.** Queue, next, end of the video, seek, pause, repeat, menu, another source, ad in the middle, FluxSleep, and another video chosen with the remote or sent from a phone.
+- **The rules.** The right video follows and plays. No part of the video is lost. Playback goes back or pauses only when asked. Ads and marked parts are passed over. Protected titles are not moved. Speed and sound come back after an ad. The menu closes. FluxSleep stops at the end.
+
+| Fault found | Cause | Now |
+|---|---|---|
+| After going back, FluxSkip did not skip the part again | A part counted once per video | Counts again before its start, unless its skip was undone |
+| A video sent from a phone within 15 s of an opening ad or of a repeated video was replaced | Any earlier end was taken for the client leaving | An end stops counting once something plays again |
+| From one joined ad, a seek into the middle of another left the second one playing | The start of the first was kept | After a seek, the server's mark decides |
+| FluxSleep at the end of the video let the next one play when the client left a moment before | It waited for an end that never came | The client leaving counts as the end |
+
+**It finds known faults.** With the published 0.1.30 (`64e3252`), 10 of 59 sessions fail, 7 of them because the wrong video follows. With 0.1.29 (`b00dd68`), 7 of 25. The same seeds pass now.
+
+**Use.** `npm run test:explore -- <seed>` runs for a minute from that seed, and `node tests/browser/explore.mjs --sessions 1 --seed <n> --trace` plays one again. CI runs 60 fixed ones. A failure that does not happen again is told as `ONCE` and does not fail the run: a busy machine can cause it, but one that comes back in other runs deserves a look.
+
+**Limits.** The client is simulated: what the real one does otherwise, YouTube's answers, Cobalt and the decoder of a TV are not covered. Not in it yet: the previous key, playlists and mixes, loss of network, the app in the background, live playback, audio and captions, and an own-source ad in a video with joined ones. A rule nobody wrote is not checked.
+
 ## The client that leaves by itself (2026-12-31)
 
 Owner report: queues and channels still do not go on naturally. Base `4f445e5`. No example was given, so the whole decision was reviewed.
@@ -1915,7 +1938,7 @@ Release validation requires a gold ARMv7 APK and verification of its signature a
 
 ### 0.1.30 release candidate
 
-Base `0647862` includes #253. The packaged rules carry generation `1798631548`, published in the signed channel on 2026-12-30. The APK build and device checks are pending.
+Published [v0.1.30](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.30) on 2026-12-30 from `64e3252`: work merged in #253 and #254. The packaged rules carry generation `1798631548`, published in the signed channel the same day. The device checks are pending.
 
 - Build `android-arm` gold `full-apk` from the integrated commit. Patch 0001 and the native content filter changed, so the engine must be rebuilt. This is the first compilation of the stream reader and of the [loader with one copy](#real-segment-format-part-71-one-copy-and-random-playback-after-8bea4e6). Verify version 0.1.30 (130), package and signing certificate.
 - Run the content engine tests on the same commit.

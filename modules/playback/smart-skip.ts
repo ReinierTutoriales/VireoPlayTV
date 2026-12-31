@@ -197,6 +197,12 @@ export class SmartSkipModule implements FeatureModule {
         const manual = this.manualSegment;
         const at = current.currentTimeSec;
         const moved = at !== previous.currentTimeSec;
+        // Back before a part, it counts again, unless its skip was undone.
+        if (moved && at < previous.currentTimeSec && previous.sessionId === current.sessionId) {
+          for (const { uuid, startSec } of this.activeSegments) {
+            if (at < startSec && !this.undone.uuids.has(uuid)) this.skippedUuidsInSession.delete(uuid);
+          }
+        }
         if (manual && moved && at < manual.startSec) this.rewindManual(manual);
         else if (manual && ((moved && at >= manual.endSec) || this.deferForAd?.() ||
             !this.isEffectiveEnabled(current))) this.dismissManual();
