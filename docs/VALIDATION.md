@@ -2072,6 +2072,15 @@ Build review before dispatch (cobalt-engine runs on `main` from 2026-12-18 to 20
 
 Release validation requires a gold ARMv7 APK and verification of its signature and version. The owner then uses it on TV; problems found are reported and fixed.
 
+### 0.1.31 release candidate
+
+Base `15ef30f` includes #255. The packaged rules carry generation `1798631548`, already published in the signed channel. The APK build and device checks are pending.
+
+- Run `content-engine-tests` on the integrated commit (patches 0001, 0004 and 0035, plus the native content filter changes).
+- Build `android-arm` gold `full-apk` from the same integrated commit. Verify version `0.1.31` (131), package `com.reiniertutoriales.vireoplaytv` and the release signing certificate.
+- TV checks follow publication. Install over `0.1.30` and verify preferences and sign-in survive, then sign in with the TV code and with a phone, switch account, sign out, and play as an account and as a guest (protected titles included).
+- Verify stitched/embedded ads (`ads.inside` in `adb logcat -s VireoPlay`), repeat across early client navigation, queue/channel follow-up and `4K60` playback on hardware.
+
 ### 0.1.30 release candidate
 
 Published [v0.1.30](https://github.com/ReinierTutoriales/VireoPlayTV/releases/tag/v0.1.30) on 2026-12-30 from `64e3252`: work merged in #253 and #254. The packaged rules carry generation `1798631548`, published in the signed channel the same day. The device checks are pending.
