@@ -9,16 +9,18 @@ function harness(state: Partial<Record<'readyState' | 'currentTime', number>> = 
   };
   const calls: string[] = [];
   let allowed = true;
+  let loads = true;
   const watch = new StallWatch({
     canRecover: () => allowed,
     seek: () => { calls.push('seek'); },
-    reload: () => { calls.push('reload'); return true; },
+    reload: () => { calls.push('reload'); return loads; },
     onStep: () => undefined,
   });
   return {
     watch, video, calls,
     element: video as unknown as HTMLVideoElement,
     receive: () => { end += 1; },
+    refuse: (on: boolean) => { loads = !on; },
     deny: () => { allowed = false; },
   };
 }
@@ -45,6 +47,17 @@ describe('StallWatch', () => {
     h.watch.noteWaiting(h.element);
     vi.advanceTimersByTime(STALL_STEP_MS * 2);
     expect(h.calls).toEqual(['seek', 'reload', 'seek', 'reload']);
+  });
+
+  it('tries to load the title again when the player refused the first time', () => {
+    const h = harness();
+    h.refuse(true);
+    h.watch.noteWaiting(h.element);
+    vi.advanceTimersByTime(STALL_STEP_MS * 2);
+    h.refuse(false);
+    h.watch.noteWaiting(h.element);
+    vi.advanceTimersByTime(STALL_STEP_MS * 5);
+    expect(h.calls).toEqual(['seek', 'reload', 'reload']);
   });
 
   it('leaves a slow connection that still receives data alone', () => {

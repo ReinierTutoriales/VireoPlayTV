@@ -102,13 +102,15 @@ Si un anuncio escapa a las capas de red, se distinguen los casos por la duració
 | Caso | Cómo se reconoce | Qué se hace |
 |---|---|---|
 | Anuncio con fuente propia | `ad-showing`, fuente de 180 segundos o menos y al menos 5 segundos más corta que el vídeo, según los datos del propio vídeo | Se salta al final del anuncio. Hasta 6 saltos por pausa. |
-| Anuncio cosido por el servidor dentro del vídeo | `ad-showing`, el reproductor lo declara (`SSAP, AD`) con su posición y duración, y la fuente dura lo que el vídeo más el anuncio | Tras un segundo de comprobación se avanza justo lo que le queda al anuncio. Hasta 6 saltos por pausa. |
+| Anuncio cosido por el servidor dentro del vídeo | `ad-showing`, el reproductor lo declara (`SSAP, AD`) con su posición y duración, y la fuente dura lo que el vídeo más el anuncio | Tras un segundo de comprobación se avanza justo lo que le queda al anuncio. Hasta 6 saltos por pausa y 2 al mismo punto: el decodificador cae siempre en el mismo fotograma, y repetir el salto solo gastaba los que hacían falta para el anuncio siguiente. |
 | Anuncio cosido que el reproductor no declara | `ad-showing` y el flujo marca la pausa, o declara cuánto dura el anuncio y la pausa se vio empezar | Tras un segundo se avanza hasta el final de la pausa marcada o del anuncio. Ver el apartado siguiente. |
 | Anuncio cosido sin ninguno de esos datos | `ad-showing` y ni el reproductor ni el flujo aclaran cuál es | No se salta: se podría perder vídeo. Queda la aceleración residual, si está encendida. |
 
 No se salta en contenido protegido, en directos ni cuando se desconoce la duración del vídeo. Un anuncio más largo que el vídeo tampoco se salta. El servidor puede contar el salto como anuncio no visto; no se ha medido si reacciona. Código: [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
 
 **El final de un anuncio no es el final del vídeo.** Al terminar un anuncio con fuente propia, la sesión del vídeo sigue abierta: la cola, el canal y el temporizador no avanzan. Vale también si el reproductor quita `ad-showing` antes del último `timeupdate` de esa fuente y después llega `seeked` o `ended`. Al cambiar de sesión se descartan los saltos y tiempos anteriores, aunque se reutilice el elemento de vídeo. Un anuncio cosido al final del vídeo sí termina con él, también si el reproductor no lo declara: la fuente que ya mostró el vídeo sin la marca es el vídeo. Código: `endsAd` en [stitched-ad-skipper.ts](../modules/playback/stitched-ad-skipper.ts).
+
+**Directos.** Una ventana de directo corta se parece a un anuncio mientras dura la marca. Hasta haber visto el directo, solo se salta una fuente que empieza por su principio y no cambia de duración.
 
 **Por qué se espera un segundo en el anuncio cosido.** Tras un salto, el reproductor puede seguir informando del anuncio anterior. Saltar con ese dato quitaría vídeo. Por eso el inicio calculado del anuncio tiene que ser el mismo en dos lecturas separadas por un segundo de reproducción: un dato atrasado se queda quieto mientras el vídeo avanza, y no pasa la comprobación.
 

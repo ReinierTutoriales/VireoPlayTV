@@ -12,6 +12,56 @@ Of seeds 201–300, 99 passed and seed 290 reproduced a navigation fault. After 
 
 Checks included 579 app tests with two workers, type checking, lint and 13 embedded ad sessions with the native x86_64 filter. One test of randomized placements exceeded its five-second limit under concurrent load. The timeout was unchanged for the successful run.
 
+## External audit of bce8590: 55 findings (2026-12-31)
+
+Each finding was checked against the code, and each proposed change against what it could break. 54 lead to a change and one to none. "As proposed" means the same effect, not always the same lines. The 21 cases first written in `tests/unit/edge-cases.test.ts` were also run on `bce8590`, and all fail there; so do the new sessions for 2, 4, 5, 24, 25, 26 and 42. Points 35, 36, 43, 46 and 47 are guards with no test of their own.
+
+| No. | Finding | Result |
+|---|---|---|
+| 1 | Two views of one buffer in the response filter | As proposed: a single mutable view when the answer is written in place |
+| 2 | A press on the card of a selector blocked `settled()` | True. A page whose content changed was then never drawn again. The press takes the next option, and a row waits only for its own change |
+| 3 | Late return to a video took the rate from the next one | As proposed, and a rate kept for the next video is left alone too |
+| 4 | Track keys reached the client first, and repeated | One press moves one video, both ways, before the client. **Not taken:** seek and number keys stay after the client, whose own seek would otherwise add to ours |
+| 5 | Repeat lost after the first cycle | True with a player that does not name its video; seen in the simulator |
+| 6 | One-second step at 4x | As proposed |
+| 7 | Short landing taken for a seek | The real landing is kept, and a landing inside the ad just passed is no seek. **Not taken:** dropping the start after a seek. That start is only ever too early, so the jump falls short and never passes video; dropping it loses ads |
+| 8 | The same jump again after a short landing | True and larger than told. See below |
+| 9 | Short live window taken for an ad | A source under an ad mark must begin at its start and keep its length before it is passed as one |
+| 10, 11, 27, 28 | Reader of the stream | As proposed: unknown sizes, empty names, a first piece that is really the first, addresses with `#` |
+| 29, 30, 31 | JSON scanners, directives, host names | As proposed. One strict reader for text and numbers serves the three scanners |
+| 12 | Highlight and undo during an ad | Refused during an ad. The offer goes away when the ad starts and comes back after it |
+| 13, 33 | Speed at the start of a video, and the value returned | As proposed. The start counts from the end of the opening ad |
+| 14, 15 | Joined start given up without cause | As proposed. The wait stops behind Home and without a connection, and starts over |
+| 16 | A video opened after FluxSleep | **No change.** Whatever opens in the dark is paused already. Without ours, the client's recommendation would be the one waiting. A session with a queue and a client that leaves early proves it, on `bce8590` too |
+| 17 | The video opened was watched after it had started | Settled once the player has it and the service does not refuse it |
+| 18 | Row marked in the quality list without Auto | As proposed |
+| 19 | Backup lost when a restore cannot be stored | The earlier backup is put back. Writing the settings first would lose the current ones if the copy failed. A disposed store takes nothing more, but stores the change it had accepted |
+| 20 | Settings restored by Android not in the page storage | As proposed |
+| 21 | Work after the page is gone | As proposed |
+| 22 | Position of an ad stored for the video | True: 45 s of an ad replaced 300 s of the video. The last position outside an ad is stored |
+| 23 | Rate of the TV left behind | Given back when the video ended first, or when the new video's request fails. **Not taken:** giving it back when a repeat for the same video fails, because the return from Home tries again |
+| 24, 25, 41 | Caption sample over a list, questions, small menu faults | As proposed. A question names what it asks |
+| 26 | Title drawn again over our picture | Replaced again only if the text is the original title of that video, so a recycled card keeps its own |
+| 34, 35, 36, 42 | Page rules, option count, caption style, thumbnails | As proposed |
+| 37, 38, 39, 40 | Idle timer, repeated writes, tall rows, late counters | As proposed |
+| 43, 46, 47, 48, 49 | Guards around the page, the bridge and a second load | As proposed |
+| 44 | Back key after a queued video opened over another | The mark goes only when the current entry was not playing. The proposed line broke going back twice |
+| 45 | Modules enabled half made | A failed start is tried again on request and never enabled before it works |
+| 50 | An ad that ends without a forecast | As proposed |
+| 51 | Announced ads inside the part a stop cut off | As proposed. One the server tells again counts again |
+| 52 | Black screen on return from Home | The picture returns, also after FluxSleep: opening the app is the viewer's act. A pointer wakes it too, and its press does not reach the client |
+| 53 | FluxSleep at the edge of a live broadcast, and after waking | As proposed |
+| 54 | Hold for a mode switch behind Home | The video stays paused behind Home and goes on at return. Only cancelling would leave it paused for good |
+| 55 | Nested answers, and the player kept after it left the page | As proposed, two levels |
+
+**The jump repeated in one place (8).** The simulated ad breaks now land where a decoder would: always on the same earlier frame for the same target. On `bce8590`, between 35 and 79 of every 300 breaks, over four sets of 300, let an ad play or spent every jump of the break. Now none of the 1,200 does. The earlier simulation landed on a new random frame each time, so a repeated jump always got lucky. That was a fault of the test.
+
+**Found while checking.** The first version of 17 took a video nobody can play for a started one, because the element still held the video before. Random use found it; a written session keeps it. A false alarm of the random use was also corrected: a seek key that lands in a marked part goes on from the end of that part.
+
+**Checks.** 611 app tests, types, lint, docs, 139 Rust tests in debug and release, Clippy, three host tests, 236 whole sessions with every function used or its reason given, 13 embedded-ad sessions with the x86-64 module, and 192 random sessions (60 fixed; seeds 330000 to 360000).
+
+**Not verified.** No Cobalt build and no TV. If the client loads its next video before it changes the route, our side takes it for the viewer's choice; whether the real one does so is not known, and `playback.clientWentOn` in the log tells.
+
 ## Every function in the simulator (2026-12-31)
 
 Owner request: the simulator must cover all our technology and stay in step with it. Until `a92d6ef` it covered playback, queue, channels and ads. The random use changed 5 of 99 menu rows, and the sessions ran 72 % of the functions.

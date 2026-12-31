@@ -388,7 +388,13 @@ function adoptQualityList(cmd: Record<string, unknown>, items: unknown[], menu: 
   const popup = isRecord(cmd['openPopupAction']) ? cmd['openPopupAction']['popup'] : undefined;
   const panel = isRecord(popup) ? overlayPanel(popup) : null;
   const list = panel && isRecord(panel['content']) ? panel['content']['overlayPanelItemListRenderer'] : undefined;
-  if (isRecord(list) && selected >= 0) list['selectedIndex'] = selected;
+  if (!isRecord(list)) return;
+  const before = list['selectedIndex'];
+  if (selected >= 0) list['selectedIndex'] = selected;
+  // With no level of ours to point at, the player's own mark follows its row past those taken out.
+  else if (typeof before === 'number') {
+    list['selectedIndex'] = Math.max(0, Math.min(items.length - 1, before - automatic.filter((index) => index < before).length));
+  }
 }
 
 function adoptSurroundRow(items: unknown[], menu: FluxMenuState): void {

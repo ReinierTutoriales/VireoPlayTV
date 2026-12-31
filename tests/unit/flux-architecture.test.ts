@@ -647,7 +647,7 @@ describe('FluxBridge -> CosmeticShield end-to-end', () => {
     }
 
     expect(appended).toHaveLength(1);
-    expect(appended[0]?.textContent).toBe('ytlr-ad-slot-renderer,.valid-ad{display:none!important}');
+    expect(appended[0]?.textContent).toBe('ytlr-ad-slot-renderer{display:none!important}\n.valid-ad{display:none!important}');
     expect(shield.getActiveSelectors()).toEqual(['ytlr-ad-slot-renderer', '.valid-ad']);
 
     // Empty result (e.g. cosmetic exception) must remove stylesheet rather than invent static fallback.
@@ -1547,6 +1547,42 @@ describe('FluxBridge -> CosmeticShield end-to-end', () => {
     });
     return { adapter, resolve: (cmd: unknown) => instance.resolveCommand(cmd) };
   };
+
+  it('keeps the mark of the player on its row when Auto is taken out and no level is stored', async () => {
+    const runtime = new VireoPlayRuntime({ storage: new InMemoryStorageAdapter() });
+    const forwarded: unknown[] = [];
+    try {
+      await runtime.start();
+      const { adapter, resolve } = syncedAdapter(runtime, forwarded);
+      const level = (title: string, quality: string) => ({ compactLinkRenderer: {
+        title: { simpleText: title },
+        serviceEndpoint: { commandExecutorCommand: { commands: [clientSetting('PLAYBACK_QUALITY', { stringValue: quality })] } },
+      } });
+      const marks = [0, 1, 2].map((selectedIndex) => {
+        const list = overlayPopup('quality-selector', [level('Auto', 'auto'), level('720p', 'hd720'), level('1080p', 'hd1080')]);
+        listOf(list).selectedIndex = selectedIndex;
+        resolve(list);
+        return listOf(forwarded.at(-1) as typeof list).selectedIndex;
+      });
+      expect(marks).toEqual([0, 0, 1]);
+
+      // A choice that cannot be stored, or that ends after the page is gone, throws nothing and reopens nothing.
+      const reopen = { openClientOverlayAction: { type: 'CLIENT_OVERLAY_TYPE_AUDIO' } };
+      const surround = { commandExecutorCommand: { commands: [clientSetting('USER_AUDIO_51_PREFERENCE', { boolValue: true }), reopen] } };
+      const reopened = () => forwarded.filter((command) => JSON.stringify(command) === JSON.stringify(reopen)).length;
+      const execute = vi.spyOn(runtime.commands, 'execute').mockRejectedValue(new Error('full'));
+      resolve(surround);
+      await new Promise((done) => setTimeout(done, 0));
+      expect(reopened()).toBe(1);
+      resolve(surround);
+      adapter.dispose();
+      await new Promise((done) => setTimeout(done, 0));
+      expect(reopened()).toBe(1);
+      execute.mockRestore();
+    } finally {
+      await runtime.dispose();
+    }
+  });
 
   it('keeps reusable player menus intact across clear, protected and clear playback', async () => {
     const runtime = new VireoPlayRuntime({ storage: new InMemoryStorageAdapter() });

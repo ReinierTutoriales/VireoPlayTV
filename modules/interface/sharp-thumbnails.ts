@@ -74,7 +74,8 @@ export class SharpThumbnails {
       this.waiting.delete(element);
       const before = element.style.backgroundImage;
       const target = sharperThumbnail(before);
-      if (element.isConnected && target) this.load(element, before, target);
+      // Another card can have found meanwhile that this size does not exist.
+      if (element.isConnected && target && !this.missing.has(target)) this.load(element, before, target);
     }
   }
 

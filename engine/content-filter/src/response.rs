@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use crate::json;
 use crate::rotation::PlayerResponse;
 
 /// Largest response body that is inspected. Larger bodies pass through unchanged.
@@ -26,10 +27,10 @@ const API_PREFIXES: [&str; 3] = [
 /// Keeps player ads so the bundle can speed them up, the only option that does.
 pub(crate) const FAST_FORWARD: &str = "ads.fast-forward";
 /// Line prefix of a prune rule inside the rule list.
-pub(crate) const RULE_PREFIX: &str = "!vf-prune ";
+pub(crate) const RULE_PREFIX: &str = "!vf-prune";
 /// A `member` rule for a key that `element` rules also name. Engines before 0.1.27 removed only the
 /// member and left an empty list item, so the line has a name they read as a comment.
-const LOOSE_RULE_PREFIX: &str = "!vf-prune-loose ";
+const LOOSE_RULE_PREFIX: &str = "!vf-prune-loose";
 const MAX_RULES: usize = 256;
 const MAX_PATH_STEPS: usize = 16;
 const MAX_TOKEN_BYTES: usize = 128;
@@ -217,12 +218,10 @@ impl PruneRules {
         let mut rules = Vec::new();
         for line in list.lines() {
             let line = line.trim();
-            let Some(rest) = line
-                .strip_prefix(RULE_PREFIX)
-                .or_else(|| line.strip_prefix(LOOSE_RULE_PREFIX))
-            else {
+            let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            if name != RULE_PREFIX && name != LOOSE_RULE_PREFIX {
                 continue;
-            };
+            }
             if rules.len() == MAX_RULES {
                 return None;
             }
@@ -573,6 +572,12 @@ pub(crate) fn parse_literal(text: &str) -> Option<Vec<u8>> {
 /// top level, in `playerResponse` and in the elements of a combined response. `None` when the body
 /// holds no player response or cannot be read.
 pub(crate) fn player_response(body: &[u8]) -> Option<PlayerResponse> {
+    player_response_within(body, 2)
+}
+
+/// `levels` is how many containers deeper to look: an element of a list, and its `playerResponse`.
+/// Each level reads its part again, so the depth cannot be left to the body.
+fn player_response_within(body: &[u8], levels: usize) -> Option<PlayerResponse> {
     let mut status = None;
     let mut ads = false;
     let mut inner = None;
@@ -580,7 +585,9 @@ pub(crate) fn player_response(body: &[u8]) -> Option<PlayerResponse> {
         b"adPlacements" | b"adSlots" | b"playerAds" => ads |= !is_empty_array(value),
         b"playabilityStatus" => status = Some(value),
         // An array element has no key.
-        b"" | b"playerResponse" if inner.is_none() => inner = player_response(value),
+        b"" | b"playerResponse" if inner.is_none() && levels > 0 => {
+            inner = player_response_within(value, levels - 1);
+        }
         _ => {}
     })?;
     let Some(status) = status else {
@@ -928,57 +935,7 @@ impl<'a, 'r> Scanner<'a, 'r> {
     /// Scans a string and returns its raw contents. Keys containing escapes never equal a
     /// rule key, which keeps matching conservative.
     fn string(&mut self) -> Option<&'a [u8]> {
-        self.expect(b'"')?;
-        let start = self.pos;
-        loop {
-            self.skip_plain();
-            match self.peek()? {
-                b'"' => {
-                    let raw: &'a [u8] = &self.input[start..self.pos];
-                    self.pos += 1;
-                    return Some(raw);
-                }
-                b'\\' => {
-                    self.pos += 1;
-                    match self.peek()? {
-                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => self.pos += 1,
-                        b'u' => {
-                            let hex = self.input.get(self.pos + 1..self.pos + 5)?;
-                            if !hex.iter().all(u8::is_ascii_hexdigit) {
-                                return None;
-                            }
-                            self.pos += 5;
-                        }
-                        _ => return None,
-                    }
-                }
-                0x00..=0x1f => return None,
-                _ => self.pos += 1,
-            }
-        }
-    }
-
-    /// Moves to the next quote, backslash or control byte, one machine word at a time. Stops
-    /// early only when less than a word is left, where `string` goes on byte by byte.
-    #[inline(always)]
-    fn skip_plain(&mut self) {
-        const WORD: usize = size_of::<usize>();
-        const ONES: usize = usize::MAX / 255;
-        const HIGH_BITS: usize = ONES << 7;
-        while let Some((word, _)) = self.input[self.pos..].split_first_chunk::<WORD>() {
-            let word = usize::from_le_bytes(*word);
-            // The lowest high bit set by `x - n & !x` marks the first byte of `x` below `n`.
-            let below = |x: usize, n: usize| x.wrapping_sub(ONES * n) & !x;
-            let stops = (below(word ^ (ONES * 0x22), 1)
-                | below(word ^ (ONES * 0x5c), 1)
-                | below(word, 0x20))
-                & HIGH_BITS;
-            if stops != 0 {
-                self.pos += stops.trailing_zeros() as usize / 8;
-                return;
-            }
-            self.pos += WORD;
-        }
+        json::string(self.input, &mut self.pos)
     }
 
     fn literal(&mut self, word: &[u8]) -> Option<()> {
@@ -987,39 +944,7 @@ impl<'a, 'r> Scanner<'a, 'r> {
     }
 
     fn number(&mut self) -> Option<()> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek()? {
-            b'0' => self.pos += 1,
-            b'1'..=b'9' => self.digits(),
-            _ => return None,
-        }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            self.require_digits()?;
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            self.require_digits()?;
-        }
-        (self.pos > start).then_some(())
-    }
-
-    fn digits(&mut self) {
-        while matches!(self.peek(), Some(b'0'..=b'9')) {
-            self.pos += 1;
-        }
-    }
-
-    fn require_digits(&mut self) -> Option<()> {
-        let start = self.pos;
-        self.digits();
-        (self.pos > start).then_some(())
+        json::number(self.input, &mut self.pos)
     }
 }
 
@@ -1071,6 +996,12 @@ mod tests {
             ("[]".into(), None),
             (String::new(), None),
             ("1".into(), None),
+            (
+                format!(r#"[{{"playerResponse":{{{ok}}}}}]"#),
+                Some(WithoutAds),
+            ),
+            // Each level reads its part again.
+            (format!("[[[{{{ok}}}]]]"), None),
         ] {
             assert_eq!(player_response(body.as_bytes()), expected, "{body}");
         }
@@ -1095,33 +1026,6 @@ mod tests {
             let mut buf = *b"a[1]b[22]c";
             assert_eq!(Removals { ranges, removed }.compact(&mut buf), None);
             assert_eq!(&buf, b"a[1]b[22]c");
-        }
-    }
-
-    #[test]
-    fn word_scan_stops_where_a_byte_scan_does() {
-        // Every byte value at every offset of three words, alone and before a second stop.
-        const LEN: usize = 3 * size_of::<usize>();
-        for start in 0..size_of::<usize>() {
-            for at in start..LEN {
-                for byte in 0..=u8::MAX {
-                    for filler in [b' ', b'a', 0x7f, 0x80, 0xff] {
-                        let mut input = [filler; LEN];
-                        input[at] = byte;
-                        input[LEN - 1] = b'"';
-                        let mut scanner = Scanner::new(&input, Vec::new(), Vec::new());
-                        scanner.pos = start;
-                        scanner.skip_plain();
-                        let stop = input[start..]
-                            .iter()
-                            .position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f))
-                            .map(|offset| start + offset)
-                            .unwrap();
-                        let words_end = LEN - (LEN - start) % size_of::<usize>();
-                        assert_eq!(scanner.pos, stop.min(words_end), "{input:?} from {start}");
-                    }
-                }
-            }
         }
     }
 
@@ -1373,6 +1277,9 @@ mod tests {
     #[test]
     fn rejects_malformed_rule_lines_as_a_whole() {
         for line in [
+            "!vf-prune",
+            "!vf-prune-loose",
+            "!vf-prune\tplayer member",
             "!vf-prune player member",
             "!vf-prune player remove adSlots",
             "!vf-prune player member ad-slots",

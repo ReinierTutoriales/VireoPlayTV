@@ -39,9 +39,10 @@ export class FluxPlaybackQueue {
   private openAt(index: number): boolean {
     const item = this.items[index];
     if (!item) return false;
-    const follows = index > this.currentIndex && this.isPlaying();
+    const playing = this.isPlaying();
     if (!this.onOpenVideo(item)) return false;
-    if (follows) this.chained.add(item);
+    if (!playing) this.chained.delete(item);
+    else if (index > this.currentIndex) this.chained.add(item);
     this.currentIndex = this.items.indexOf(item);
     return true;
   }

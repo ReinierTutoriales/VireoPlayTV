@@ -129,6 +129,8 @@ export class SmartSkipModule implements FeatureModule {
   private activeSegments: readonly SponsorSegment[] = [];
   private highlight: HighlightMark | null = null;
   private highlightPrompted = false;
+  /** When the highlight was offered, until another prompt or the jump replaces the offer. */
+  private highlightAtMs = -PROMPT_GAP_MS;
   private wholeVideo: WholeVideoLabel | null = null;
   private lastPromptAtMs = -PROMPT_GAP_MS;
   private activeSessionId = 0;
@@ -206,6 +208,12 @@ export class SmartSkipModule implements FeatureModule {
         if (manual && moved && at < manual.startSec) this.rewindManual(manual);
         else if (manual && ((moved && at >= manual.endSec) || this.deferForAd?.() ||
             !this.isEffectiveEnabled(current))) this.dismissManual();
+        else if (this.scheduler.nowMs() - this.highlightAtMs < PROMPT_GAP_MS && this.deferForAd?.()) {
+          // An ad opened over the offer: it comes back with the video.
+          this.highlightAtMs = -PROMPT_GAP_MS;
+          this.highlightPrompted = false;
+          this.onManualDismiss?.();
+        }
         if (previous.sessionId === current.sessionId && previous.channelId !== current.channelId &&
             !this.isEffectiveEnabled(previous) && this.isEffectiveEnabled(current)) {
           const signal = this.playback.getActiveSignal();
@@ -262,7 +270,7 @@ export class SmartSkipModule implements FeatureModule {
   /** Whether the playing video has a highlight ahead of the current position. */
   public canGoToHighlight(): boolean {
     const snapshot = this.playback.getSnapshot();
-    return this.highlight !== null && snapshot.sessionId > 0 && snapshot.sessionId === this.activeSessionId &&
+    return this.highlight !== null && !this.deferForAd?.() && snapshot.sessionId > 0 && snapshot.sessionId === this.activeSessionId &&
       MANUAL_SKIP_PHASES.has(snapshot.phase) && this.isEffectiveEnabled(snapshot) &&
       (snapshot.durationSec === null || this.highlight.timeSec < snapshot.durationSec) &&
       this.highlight.timeSec > snapshot.currentTimeSec + MIN_HIGHLIGHT_LEAD_SEC;
@@ -272,20 +280,22 @@ export class SmartSkipModule implements FeatureModule {
   public goToHighlight(sessionId?: number): boolean {
     const snapshot = this.playback.getSnapshot();
     const mark = this.highlight;
+    this.highlightAtMs = -PROMPT_GAP_MS;
     if (!mark || !this.canGoToHighlight() || (sessionId !== undefined && sessionId !== snapshot.sessionId)) return false;
     return this.seekWithUndo(snapshot, mark.uuid, mark.timeSec);
   }
 
   /** Whether the playing video has a skip that can be undone. */
   public canUndoSkip(): boolean {
-    return this.lastSkipRecord !== null &&
+    // During an ad the element can hold the ad's own time.
+    return this.lastSkipRecord !== null && !this.deferForAd?.() &&
       this.lastSkipRecord.sessionId === this.playback.getSnapshot().sessionId;
   }
 
   public undoLastSkip(): boolean {
     const record = this.lastSkipRecord;
     const snap = this.playback.getSnapshot();
-    if (!record || record.sessionId !== snap.sessionId) {
+    if (!record || !this.canUndoSkip()) {
       return false;
     }
     this.lastSkipRecord = null;
@@ -546,6 +556,7 @@ export class SmartSkipModule implements FeatureModule {
         !this.canGoToHighlight()) return;
     this.manualSegment = null;
     this.highlightPrompted = true;
+    this.highlightAtMs = this.scheduler.nowMs();
     this.onHighlightPrompt?.(snapshot.sessionId);
   }
 
@@ -557,6 +568,7 @@ export class SmartSkipModule implements FeatureModule {
 
     if (segment.policy === 'manual') {
       this.lastPromptAtMs = this.scheduler.nowMs();
+      this.highlightAtMs = -PROMPT_GAP_MS;
       this.manualSegment = segment;
       this.onManualPrompt?.({
         sessionId: snapshot.sessionId,
@@ -634,6 +646,7 @@ export class SmartSkipModule implements FeatureModule {
     this.highlightPrompted = false;
     this.wholeVideo = null;
     this.lastPromptAtMs = -PROMPT_GAP_MS;
+    this.highlightAtMs = -PROMPT_GAP_MS;
     this.activeSessionId = 0;
     this.skippedUuidsInSession.clear();
     this.lastSkipRecord = null;

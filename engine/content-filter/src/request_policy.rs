@@ -26,6 +26,7 @@ use adblock::url_parser::parse_url;
 
 use std::time::Instant;
 
+use crate::json;
 use crate::response::{self, FAST_FORWARD, Options};
 use crate::rotation::{PlayerResponse, Rotation};
 
@@ -608,20 +609,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn string(&mut self) -> Option<&'a [u8]> {
-        self.expect(b'"')?;
-        let start = self.pos;
-        loop {
-            match self.peek()? {
-                b'"' => {
-                    let text = &self.bytes[start..self.pos];
-                    self.pos += 1;
-                    return Some(text);
-                }
-                b'\\' => self.pos += 2,
-                byte if byte < 0x20 => return None,
-                _ => self.pos += 1,
-            }
-        }
+        json::string(self.bytes, &mut self.pos)
     }
 
     fn literal(&mut self, word: &[u8]) -> Option<()> {
@@ -632,14 +620,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn number(&mut self) -> Option<()> {
-        let start = self.pos;
-        while matches!(
-            self.peek(),
-            Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-        ) {
-            self.pos += 1;
-        }
-        (self.pos > start).then_some(())
+        json::number(self.bytes, &mut self.pos)
     }
 }
 

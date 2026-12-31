@@ -11,19 +11,23 @@ function setup() {
   const keys: Listener[] = [];
   const element = () => ({ setAttribute: () => undefined, remove: () => undefined });
   const doc = {
+    addEventListener: () => undefined,
     defaultView: { addEventListener: (type: string, listener: Listener) => { if (type === 'keydown') keys.push(listener); } },
     head: { appendChild: () => undefined },
     body: { appendChild: () => undefined },
     getElementById: () => null,
     createElement: element,
   } as unknown as Document;
-  const dim = new FluxDim({ document: doc, playback, getDimAfterMinutes: () => 0 });
+  const dim: FluxDim = new FluxDim({
+    document: doc, playback, getDimAfterMinutes: () => 0, onWake: () => sleep.noteWake(),
+  });
   const video = { paused: true, pause: vi.fn(() => { video.paused = true; report('paused'); }) };
   let ad = false;
+  let live = false;
   const onWarning = vi.fn();
   const onDone = vi.fn();
-  const sleep = new FluxSleep({
-    playback, getVideo: () => video, isAdShowing: () => ad,
+  const sleep: FluxSleep = new FluxSleep({
+    playback, getVideo: () => video, isAdShowing: () => ad, isLive: () => live,
     darken: () => { dim.showBlackScreen(true); },
     isDark: () => dim.getState() === 'black',
     brighten: () => dim.restore(),
@@ -46,7 +50,7 @@ function setup() {
     const event = { key: 'ArrowUp', timeStamp: 1, preventDefault: () => undefined, stopImmediatePropagation: () => undefined, stopPropagation: () => undefined };
     for (const listener of keys) listener(event as unknown as KeyboardEvent);
   };
-  return { playback, dim, sleep, video, onWarning, onDone, report, start, press, setAd: (on: boolean) => { ad = on; } };
+  return { playback, dim, sleep, video, onWarning, onDone, report, start, press, setAd: (on: boolean) => { ad = on; }, setLive: () => { live = true; } };
 }
 
 describe('FluxSleep', () => {
@@ -133,6 +137,29 @@ describe('FluxSleep', () => {
     t.report('playing', 5000);
     expect(t.dim.getState()).toBe('off');
     expect(t.sleep.getChoice()).toBe('end');
+  });
+
+  it('does not take the edge of a live broadcast for its end', () => {
+    const t = setup();
+    t.setLive();
+    t.start('aaaaaaaaaaa', 7200);
+    t.sleep.set('end');
+    t.report('playing', 7199.8);
+    expect(t.dim.getState()).toBe('off');
+    t.report('ended', 7200);
+    expect(t.dim.getState()).toBe('black');
+  });
+
+  it('lets go once woken, so a screen turned off by hand later pauses nothing', () => {
+    const t = setup();
+    t.start('aaaaaaaaaaa', 600);
+    t.sleep.set('end');
+    t.report('playing', 599.5);
+    expect(t.video.pause).toHaveBeenCalledTimes(1);
+    t.press();
+    t.dim.showBlackScreen();
+    t.start('bbbbbbbbbbb');
+    expect(t.video.pause).toHaveBeenCalledTimes(1);
   });
 
   it('is chosen in the menu and never stored', async () => {

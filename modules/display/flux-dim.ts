@@ -18,6 +18,8 @@ export interface FluxDimOptions {
   readonly playback: PlaybackStateMachine;
   /** Minutes of playback without remote input before dimming; 0 turns dimming off. */
   readonly getDimAfterMinutes: () => number;
+  /** The picture came back, by a key or by itself. */
+  readonly onWake?: () => void;
   readonly timers?: FluxDimTimers;
 }
 
@@ -36,7 +38,7 @@ function isVolumeKey(event: KeyboardEvent): boolean {
 const OVERLAY_ID = 'vireoplay-dim-overlay';
 const STYLE_ID = 'vireoplay-dim-styles';
 const CSS =
-  `#${OVERLAY_ID}{position:fixed;inset:0;z-index:2147483647;background:#000;pointer-events:none}` +
+  `#${OVERLAY_ID}{position:fixed;inset:0;z-index:2147483647;background:#000}` +
   `#${OVERLAY_ID}[data-state="dimmed"]{opacity:.75}`;
 
 const DEFAULT_TIMERS: FluxDimTimers = {
@@ -91,6 +93,24 @@ export class FluxDim {
       },
       { capture: true, signal: this.controller.signal },
     );
+    // A pointer wakes it as a key does. The layer takes the press, so the client never gets it.
+    view.addEventListener('pointerdown', (event) => {
+      this.idleSince = performance.now();
+      if (this.state === 'off') {
+        if (this.timer !== null) this.arm();
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.wake();
+    }, { capture: true, signal: this.controller.signal });
+    // Opening the app again is the viewer's doing: it must not come back dark.
+    options.document?.addEventListener('visibilitychange', () => {
+      if (options.document?.visibilityState !== 'visible') return;
+      this.idleSince = performance.now();
+      if (this.state !== 'off') this.wake();
+      else if (this.timer !== null) this.arm();
+    }, { signal: this.controller.signal });
   }
 
   public getState(): FluxDimState {
@@ -153,9 +173,11 @@ export class FluxDim {
   }
 
   private arm(): void {
+    // Off the picture, the timer is the one that brings it back.
+    if (this.state !== 'off') return;
     this.clearTimer();
     const minutes = this.options.getDimAfterMinutes();
-    if (minutes <= 0 || this.phase !== 'playing' || this.state !== 'off') return;
+    if (minutes <= 0 || this.phase !== 'playing') return;
     this.timer = this.timers.setTimeout(() => {
       this.timer = null;
       this.show('dimmed');
@@ -191,6 +213,7 @@ export class FluxDim {
     this.clearTimer();
     this.hide();
     this.state = 'off';
+    this.options.onWake?.();
     if (rearm) this.arm();
   }
 

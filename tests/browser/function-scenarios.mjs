@@ -50,7 +50,7 @@ const BAR = '<ytlr-progress-bar style="display:block;position:relative;width:90v
 const card = (id, title) => `<ytlr-tile-renderer><a href="/tv#/watch?v=${id}"></a>
   <ytlr-thumbnail-details style="display:block;width:200px;height:100px;background-image:url('https://i.ytimg.com/vi/${id}/hqdefault.jpg')"></ytlr-thumbnail-details>
   <h3>${title}</h3></ytlr-tile-renderer>`;
-const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+export const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 const APK = 'VireoPlayTV-1.3.0-armeabi-v7a-gold.apk';
 const RELEASE = {

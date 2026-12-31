@@ -1,6 +1,7 @@
 mod channel;
 mod codec;
 mod domains;
+mod json;
 mod request_policy;
 mod response;
 mod rotation;
@@ -538,12 +539,6 @@ pub unsafe extern "C" fn vireoplay_content_filter_prune_response(
     }) else {
         return VireoplayResponseStatus::InvalidInput;
     };
-    let input: &[u8] = if length == 0 {
-        &[]
-    } else {
-        // SAFETY: body is non-null and readable for length bytes.
-        unsafe { slice::from_raw_parts(body, length) }
-    };
 
     catch_unwind(AssertUnwindSafe(|| {
         let Some(filter) = filter else {
@@ -552,32 +547,52 @@ pub unsafe extern "C" fn vireoplay_content_filter_prune_response(
         let Ok(active) = filter.active.read() else {
             return VireoplayResponseStatus::InternalError;
         };
-        let plan = active.prune.plan(url_str, &Options::parse(options), input);
-        if let Some(rule) = &active.no_ad_playback {
-            rule.observe_response(url_str, input, matches!(plan, Plan::Remove(_)));
-        }
-        let removals = match plan {
-            Plan::Remove(removals) => removals,
-            Plan::Nothing => return VireoplayResponseStatus::Unchanged,
-            Plan::KeptByOption => return VireoplayResponseStatus::KeptByOption,
-            Plan::Unreadable => return VireoplayResponseStatus::Unreadable,
+        let decide = |input: &[u8]| {
+            let plan = active.prune.plan(url_str, &Options::parse(options), input);
+            if let Some(rule) = &active.no_ad_playback {
+                rule.observe_response(url_str, input, matches!(plan, Plan::Remove(_)));
+            }
+            match plan {
+                Plan::Remove(removals) => Ok(removals),
+                Plan::Nothing => Err(VireoplayResponseStatus::Unchanged),
+                Plan::KeptByOption => Err(VireoplayResponseStatus::KeptByOption),
+                Plan::Unreadable => Err(VireoplayResponseStatus::Unreadable),
+            }
         };
-        let rewritten_len = removals.output_len(input.len());
-        // SAFETY: out_len is non-null and writable.
-        unsafe { *out_len = rewritten_len };
-        if rewritten_len > out_cap {
-            return VireoplayResponseStatus::BufferTooSmall;
-        }
         if in_place {
-            // SAFETY: out_buf is the body pointer, writable for out_cap >= length bytes, and
-            // `input` is not used past the plan above.
+            // One exclusive slice for reading and writing: a shared one still in scope would make
+            // the writes undefined.
+            // SAFETY: out_buf is the body pointer, non-null and writable for out_cap >= length
+            // bytes, and nothing else borrows it during this call.
             let buf = unsafe { slice::from_raw_parts_mut(out_buf, length) };
+            let removals = match decide(buf) {
+                Ok(removals) => removals,
+                Err(status) => return status,
+            };
+            // SAFETY: out_len is non-null and writable. The kept bytes never outgrow the body.
+            unsafe { *out_len = removals.output_len(length) };
             // compact checks the ranges before its first write, so a refusal leaves the body
-            // untouched, and on success it returns exactly `rewritten_len`.
+            // untouched, and on success it returns exactly that length.
             return match removals.compact(buf) {
                 Some(_) => VireoplayResponseStatus::Pruned,
                 None => VireoplayResponseStatus::InternalError,
             };
+        }
+        let input: &[u8] = if length == 0 {
+            &[]
+        } else {
+            // SAFETY: body is non-null and readable for length bytes.
+            unsafe { slice::from_raw_parts(body, length) }
+        };
+        let removals = match decide(input) {
+            Ok(removals) => removals,
+            Err(status) => return status,
+        };
+        let rewritten_len = removals.output_len(length);
+        // SAFETY: out_len is non-null and writable.
+        unsafe { *out_len = rewritten_len };
+        if rewritten_len > out_cap {
+            return VireoplayResponseStatus::BufferTooSmall;
         }
         if rewritten_len > 0 {
             // SAFETY: out_buf is non-null (out_cap > 0), writable for out_cap >= rewritten_len

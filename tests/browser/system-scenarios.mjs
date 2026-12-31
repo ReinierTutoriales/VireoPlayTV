@@ -1,6 +1,6 @@
 // Sessions for what goes on around playback: the player's own menus, a pointer, the app behind Home,
 // a page that is left and shown again, data that stops arriving, and a native side that never answers.
-import { LEVELS, FORMATS, PICTURE, CHANNEL_ID, READY, part } from './function-scenarios.mjs';
+import { LEVELS, FORMATS, PICTURE, CHANNEL_ID, READY, PNG, part } from './function-scenarios.mjs';
 
 const native = true;
 const CHANNEL = `/tv#/channel?id=${CHANNEL_ID}`;
@@ -86,6 +86,14 @@ export const system = [
       seen.push(stored());
       return seen;`),
     expect: [['2160p HDR', '1080p', '720p', 'Premium'], ['2160p HDR'], 0, ['720p', false], ['720p'], true, ['2160p', true], ['2160p HDR'], ['1080p', true], ['1080p', true]],
+  },
+  {
+    name: 'player menu: with no level stored or known, its quality list keeps the row it was on',
+    native, page: { tv: { facts: { displayMode: null } }, levels: LEVELS, formats: FORMATS, ...PICTURE },
+    run: dataOf(READY, MENU, `
+      const list = host.popup('quality-selector', ${QUALITY_LIST}, 2);
+      return [checked(list), text(list.items[list.selectedIndex])];`),
+    expect: [[], '1080p'],
   },
   {
     name: 'player menu: the surround switch of its audio panel stores the channels, and reopens with them',
@@ -682,6 +690,16 @@ export const system = [
     expect: ['viewer:second00000', 'viewer:requested00', 'host:second00000', 'third000000'],
   },
   {
+    name: 'queue: one nobody can play is left behind, though the video before is still in the player',
+    native, page: { lengths: { broken00000: 0 } },
+    run: dataOf(READY, `
+      await host.queue('broken00000', 'queued00002');
+      await host.tap('MediaTrackNext');
+      const next = await host.until(() => host.opened().includes('queued00002'), 6000);
+      return [next, host.opened()];`),
+    expect: [true, ['broken00000', 'queued00002']],
+  },
+  {
     name: 'queue: a queued video that never loads is left behind',
     native, hurry: { from: 3900, by: 20 }, page: { neverStarts: ['queued00001'], withoutLoad: true },
     run: dataOf(READY, `
@@ -964,5 +982,163 @@ export const system = [
       await host.wait(500);
       return host.opened();`),
     expect: ['viewer:second00000', 'viewer:third000000'],
+  },
+  {
+    name: 'menu: a press on the card of a selector takes the next option, and the page still follows the change',
+    native, route: '/tv', page: { home: true },
+    run: dataOf('await host.wait(300);', `
+      const size = await host.find('captions.fontSizePercent');
+      const values = [size.getAttribute('aria-valuetext')];
+      size.click();
+      await host.wait(500);
+      values.push(document.querySelector('[data-id="captions.fontSizePercent"]').getAttribute('aria-valuetext'), host.settings()?.captions?.fontSizePercent);
+      host.closeMenu();
+      await host.wait(100);
+      await host.use('contentFilter.hideShorts');
+      const reloads = () => host.log.commands.filter((command) => JSON.stringify(command).includes('SOFT_RELOAD_PAGE')).length;
+      await host.until(() => reloads() > 0, 1500);
+      return [...values, reloads()];`),
+    expect: ['100%', '125%', 125, 1],
+  },
+  {
+    name: 'menu: an open list has no caption sample over it, and the tab of its page closes it',
+    native, settings: { ui: { menuSize: 'largest' } },
+    run: dataOf(READY, `
+      const sample = () => document.querySelector('.vf-sample') !== null;
+      const view = () => document.querySelector('.vf-pane').dataset.view;
+      const row = await host.find('smartSpeed.audioLanguage');
+      const seen = [view(), sample()];
+      row.click();
+      await host.wait(50);
+      seen.push(view(), sample());
+      document.querySelector('[role=tab][data-page="Audio"]').click();
+      await host.wait(50);
+      seen.push(view(), sample());
+      return seen;`),
+    expect: ['Audio', true, 'choice', false, 'Audio', true],
+  },
+  {
+    name: 'menu: a question says what it asks, and a quality nobody knows yet is said as automatic',
+    native, page: { tv: { facts: { displayMode: null } }, levels: LEVELS, formats: FORMATS, ...PICTURE },
+    run: dataOf(READY, `
+      const quality = (await host.find('smartSpeed.preferredQuality')).getAttribute('aria-valuetext');
+      const row = await host.find('discover.clear');
+      const name = row.querySelector('.vf-row-label').textContent;
+      row.click();
+      await host.wait(50);
+      const answers = [...document.querySelectorAll('.vf-list [data-value]')];
+      return [quality, answers.map((answer) => answer.getAttribute('aria-label').startsWith(name + '. ')), answers.some((answer) => answer.hasAttribute('aria-selected'))];`),
+    expect: ['Auto', [true, true], false],
+  },
+  {
+    name: 'menu: a message shown in it goes with it',
+    native,
+    run: dataOf(READY, `
+      const row = await host.find('ui.showResolution');
+      Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+      row.click();
+      await host.until(() => host.toast() !== '', 1500);
+      const said = host.toast();
+      host.closeMenu();
+      const left = host.toast();
+      return [said.length > 0, left];`),
+    expect: [true, ''],
+  },
+  {
+    name: 'keys: a held next or previous key moves one video, inside the queue',
+    native, page: { lengths: { requested00: 60, queued00001: 60, queued00002: 60 } },
+    run: dataOf(READY, `
+      await host.queue('queued00001', 'queued00002');
+      const hold = async (key) => {
+        for (const repeat of [false, true, true, true]) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }));
+          await host.wait(40);
+        }
+        document.body.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
+      };
+      await hold('MediaTrackNext');
+      await host.playing('queued00001');
+      await hold('MediaTrackNext');
+      await host.playing('queued00002');
+      await hold('MediaTrackPrevious');
+      await host.playing('queued00001');
+      return host.opened();`),
+    expect: ['queued00001', 'queued00002', 'queued00001'],
+  },
+  ...[['', {}], [', nor a player that does not name its video', { unnamed: true }]].map(([what, how]) => ({
+    name: `repeat: a client that leaves before each end does not stop it${what}`,
+    native, page: { lengths: { requested00: 20 }, leaves: ['requested00'], leavesBefore: 1, ...how },
+    run: dataOf(READY, `
+      await host.use('playback.repeat');
+      const cycles = [];
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        await host.seekFromEnd(0.9);
+        await host.until(() => host.opened().length > cycle * 2 + 1, 3000);
+        cycles.push(await host.playing('requested00'));
+        await host.wait(150);
+      }
+      return [cycles, host.opened()];`),
+    expect: [[true, true, true], ['host:recommend00', 'requested00', 'host:recommend00', 'requested00', 'host:recommend00', 'requested00']],
+  })),
+  {
+    name: 'FluxSleep: at the end with a queue and a client that leaves early, the screen stays dark over the queued video',
+    native, page: { lengths: { requested00: 20 }, leaves: ['requested00'], leavesBefore: 1.6 },
+    run: dataOf(READY, `
+      await host.queue('queued00001');
+      await host.use('playback.sleep', 'At end');
+      await host.seekFromEnd(1.5);
+      await host.until(() => host.opened().includes('queued00001'), 3000);
+      await host.until(() => host.video().readyState > 1 && host.video().paused, 3000);
+      await host.wait(500);
+      return [document.querySelector('#vireoplay-dim-overlay')?.dataset.state, host.video().paused, host.opened().at(-1)];`),
+    expect: ['black', true, 'queued00001'],
+  },
+  {
+    name: 'FluxDim: a dark screen is lit again on return from Home, and by a pointer',
+    native,
+    run: dataOf(READY, `
+      const dark = () => document.querySelector('#vireoplay-dim-overlay')?.dataset.state ?? 'on';
+      const seen = [];
+      await host.use('display.blackScreen');
+      seen.push(dark());
+      host.visible(false);
+      host.visible(true);
+      seen.push(dark());
+      await host.use('display.blackScreen');
+      seen.push(dark());
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+      return [...seen, dark()];`),
+    expect: ['black', 'on', 'black', 'on'],
+  },
+  {
+    name: 'home: a sharper thumbnail that does not exist is asked for once, however many cards show it',
+    native, serves: { 'sddefault': { status: 404, type: 'text/plain' } }, settings: { ui: { sharpThumbnails: true } },
+    page: { home: true, markup: Array.from({ length: 6 }, (_, i) => thumbnail(i < 4 ? `tile000000${i}` : 'tile0000000')).join('') },
+    route: '/tv',
+    run: `await host.wait(700);
+      return performance.getEntriesByType('resource').filter(({ name }) => name.includes('tile0000000/sddefault')).length;`,
+    expect: 1,
+  },
+  {
+    name: 'ClearView: a title drawn again over our own picture is replaced again, and one of another video is not',
+    native, route: '/tv',
+    page: { home: true, markup: `<ytlr-app style="display:block"><ytlr-tile-renderer>${thumbnail('tile0000001')}<h3>SHOCKING!!</h3></ytlr-tile-renderer></ytlr-app>` },
+    settings: { clearView: { enabled: true, replaceTitles: true, replaceThumbnails: true } },
+    serves: {
+      '/api/branding/': { body: { tile0000001: { titles: [{ title: 'What NASA found', votes: 3, locked: false }], thumbnails: [{ timestamp: 12.345, votes: 2 }] } } },
+      '/api/v1/getThumbnail': { type: 'text/plain', body: PNG },
+    },
+    run: `const card = document.querySelector('ytlr-tile-renderer');
+      const title = () => card.querySelector('h3').textContent;
+      const ours = () => card.querySelector('ytlr-thumbnail-details').style.backgroundImage.includes('data:image');
+      await host.until(() => ours() && title() === 'What NASA found', 3000);
+      const seen = [title(), ours()];
+      card.querySelector('h3').outerHTML = '<h3>SHOCKING!!</h3>';
+      await host.wait(100);
+      seen.push(title());
+      card.querySelector('h3').outerHTML = '<h3>Another video</h3>';
+      await host.wait(100);
+      return [...seen, title()];`,
+    expect: ['What NASA found', true, 'What NASA found', 'Another video'],
   },
 ];

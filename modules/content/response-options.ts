@@ -34,6 +34,7 @@ export const RESPONSE_OPTION_NAMES = [
 
 /** Same bound the native bridge enforces before it applies or persists options. */
 export const MAX_RESPONSE_OPTIONS_CHARS = 8192;
+const MAX_RESPONSE_OPTIONS = 32;
 
 const KNOWN_NAMES: ReadonlySet<string> = new Set(RESPONSE_OPTION_NAMES);
 
@@ -74,7 +75,8 @@ export function encodeResponseOptions(
 export function isValidResponseOptions(options: string): boolean {
   if (options === '') return true;
   if (options.length > MAX_RESPONSE_OPTIONS_CHARS) return false;
-  return options.split(',').every((entry) => {
+  const entries = options.split(',');
+  return entries.length <= MAX_RESPONSE_OPTIONS && entries.every((entry) => {
     const eq = entry.indexOf('=');
     const name = eq < 0 ? entry : entry.slice(0, eq);
     if (!KNOWN_NAMES.has(name)) return false;

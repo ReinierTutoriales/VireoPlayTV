@@ -28,6 +28,9 @@ enum Element {
     Unreadable,
 }
 
+/// Longest piece taken for an ad.
+const MAX_AD_MS: u64 = 180_000;
+
 const WEBM_SEGMENT: u64 = 0x1853_8067;
 const WEBM_CLUSTER: u64 = 0x1F43_B675;
 const WEBM_TAGS: u64 = 0x1254_C367;
@@ -78,9 +81,13 @@ fn webm_element(bytes: &[u8]) -> (u64, Element) {
     if id == WEBM_SEGMENT {
         return (id, Element::Enter(header));
     }
-    let size = number(rest) & ((1 << (7 * size_bytes)) - 1);
+    // All bits set means that the size is not known.
+    let unknown = (1 << (7 * size_bytes)) - 1;
+    let size = number(rest) & unknown;
     let element = match usize::try_from(size) {
-        Ok(size) if size <= MAX_PART_BYTES => Element::Whole(header, header + size),
+        Ok(size) if size as u64 != unknown && size <= MAX_PART_BYTES => {
+            Element::Whole(header, header + size)
+        }
         _ => Element::Unreadable,
     };
     (id, element)
@@ -203,7 +210,7 @@ impl SegmentReader {
         if let (Some(start), Some(length)) = (start, length)
             && usable
             && self.0.len() < 4
-            && (1..=180_000).contains(&length)
+            && (1..=MAX_AD_MS).contains(&length)
             && start <= MAX_MS - length
         {
             self.0.push(Segment {
@@ -363,12 +370,16 @@ impl SegmentText {
                 _ => continue,
             };
             let value = value.trim();
-            *list = value
-                .strip_suffix(',')
-                .unwrap_or(value)
-                .split(',')
-                .map(|entry| entry.trim().to_owned())
-                .collect();
+            let value = value.strip_suffix(',').unwrap_or(value);
+            // A line without entries is a list the server did not fill in.
+            *list = if value.is_empty() {
+                Vec::new()
+            } else {
+                value
+                    .split(',')
+                    .map(|entry| entry.trim().to_owned())
+                    .collect()
+            };
         }
     }
 
@@ -391,18 +402,21 @@ impl SegmentText {
             let length = self.lengths_us[i].parse::<u64>().ok()?;
             let id = self.ids.get(i);
             let of = self.playbacks.get(i);
-            let name = read_id(of.or(id)?.as_bytes())?;
             // No piece counts past its segment: the next one tells how it goes on.
             let until = at.saturating_add(length).min(end);
             let video = id.is_some_and(|id| *id == s.title)
                 || of.is_some_and(|of| !playback.is_empty() && of == playback);
             if !video && until > at {
+                // The place of a playback can be empty.
+                let name = read_id(of.filter(|of| !of.is_empty()).or(id)?.as_bytes())?;
                 // Only what opens the segment can continue from a previous one: a later offset would
                 // reclaim time of the pieces before it. The lengths place the piece without the
                 // offsets, so wrong ones only leave the ad starting here.
-                let before = (at == s.start * 1000 && self.before_us.len() == pieces)
+                let before = (i == 0 && self.before_us.len() == pieces)
                     .then(|| self.before_us[i].parse::<u64>().ok())
-                    .flatten();
+                    .flatten()
+                    // Longer than any ad: a wrong offset.
+                    .filter(|before| *before <= MAX_AD_MS * 1000);
                 let start = at.checked_sub(before.unwrap_or(0)).unwrap_or(at);
                 let start_ms = start.div_ceil(1000);
                 let end_ms = until / 1000;

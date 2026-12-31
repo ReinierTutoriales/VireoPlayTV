@@ -218,7 +218,7 @@
     player.append(video);
     document.body.append(player);
     if (scenario.channel) showPage(scenario.channel);
-    player.getVideoData = () => ({ video_id: current });
+    player.getVideoData = () => (scenario.unnamed ? {} : { video_id: current });
     player.seekTo = (seconds) => { video.currentTime = seconds; };
     player.loadVideoById = (id, seconds) => {
       log.loads.push([id, Math.round(seconds)]);
@@ -273,9 +273,9 @@
     if (scenario.leavesBefore || scenario.closingAd) {
       let leaving = null;
       video.addEventListener('timeupdate', () => {
-        if (ad || leaving === current || !scenario.leaves.includes(current) || video.src !== contentSource ||
+        if (ad || leaving === video.src || !scenario.leaves.includes(current) || video.src !== contentSource ||
             !(video.duration - video.currentTime <= (scenario.leavesBefore ?? 0.6))) return;
-        leaving = current;
+        leaving = video.src;
         const next = () => (scenario.leavesTo ? open(scenario.leavesTo, 'host') : goOn());
         if (scenario.closingAd) playAd(scenario.closingAd, next);
         else next();
@@ -383,9 +383,9 @@
     /** Runs a command as the client's own controls do. */
     command: (command) => window._yttv.main.instance.resolveCommand(command),
     /** The client opens one of its menus: what it gets to draw after our code saw it. */
-    popup(uniqueId, items) {
+    popup(uniqueId, items, selectedIndex) {
       this.command({ openPopupAction: { uniqueId, popup: { overlaySectionRenderer: { overlay: { overlayTwoPanelRenderer: { actionPanel: {
-        overlayPanelRenderer: { content: { overlayPanelItemListRenderer: { items } } } } } } } } } });
+        overlayPanelRenderer: { content: { overlayPanelItemListRenderer: { items, selectedIndex } } } } } } } } } });
       const { popup } = log.commands.at(-1).openPopupAction;
       return popup.overlaySectionRenderer.overlay.overlayTwoPanelRenderer.actionPanel.overlayPanelRenderer.content.overlayPanelItemListRenderer;
     },

@@ -27,6 +27,8 @@ export interface ModuleRegistryOptions {
 interface ManagedModuleEntry {
   readonly module: FeatureModule;
   state: ModuleLifecycleState;
+  /** Set once `initialize` succeeded, whatever happened to the module later. */
+  initialized: boolean;
   lastError: string | null;
 }
 
@@ -55,6 +57,7 @@ export class ModuleRegistry {
     this.entries.set(module.id, {
       module,
       state: 'registered',
+      initialized: false,
       lastError: null,
     });
   }
@@ -64,11 +67,16 @@ export class ModuleRegistry {
       if (entry.state !== 'registered') {
         continue;
       }
-      await this.runIsolated(entry, 'initialize', async () => {
-        await entry.module.initialize();
-        entry.state = 'initialized';
-      });
+      await this.initialize(entry);
     }
+  }
+
+  private initialize(entry: ManagedModuleEntry): Promise<boolean> {
+    return this.runIsolated(entry, 'initialize', async () => {
+      await entry.module.initialize();
+      entry.initialized = true;
+      entry.state = 'initialized';
+    });
   }
 
   public async setEnabled(moduleId: string, enabled: boolean): Promise<boolean> {
@@ -81,15 +89,8 @@ export class ModuleRegistry {
       if (entry.state === 'enabled') {
         return true;
       }
-      if (entry.state === 'registered') {
-        const initOk = await this.runIsolated(entry, 'initialize', async () => {
-          await entry.module.initialize();
-          entry.state = 'initialized';
-        });
-        if (!initOk) {
-          return false;
-        }
-      }
+      // One that failed to initialize is tried again, and is never enabled half made.
+      if (!entry.initialized && !await this.initialize(entry)) return false;
       return this.runIsolated(entry, 'enable', async () => {
         await entry.module.enable();
         entry.state = 'enabled';

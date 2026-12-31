@@ -12,7 +12,6 @@ export const WITHOUT_SESSION = [
   { file: 'flux-bridge.ts', text: 'private localFallback(', reason: NO_NATIVE, test: 'tests/unit/flux-architecture.test.ts' },
   { file: 'document-stylesheet.ts', text: 'replace: (css) => {', reason: 'For an engine without adopted style sheets.', test: 'tests/unit/flux-architecture.test.ts' },
   { file: 'document-stylesheet.ts', text: 'remove: () => el.remove()', reason: 'For an engine without adopted style sheets.', test: 'tests/unit/flux-architecture.test.ts' },
-  { file: 'module-registry.ts', text: "const initOk = await this.runIsolated(entry, 'initialize'", reason: 'Every module of the app is registered before the start.', test: 'tests/unit/core-contracts.test.ts' },
   { file: 'module-registry.ts', text: 'public getStatus(', reason: READERS, test: 'tests/unit/core-contracts.test.ts' },
   { file: 'tv-document.ts', text: 'let syncResponseOptions = ()', reason: 'Holds the place of the real one until the settings are read; nothing plays before.', test: 'none: it does nothing' },
   { file: 'vireoplay-runtime.ts', text: '() => sleepValue(this.sleep.getChoice()),', reason: 'The name of a list; the menu shows this row as segments.', test: 'tests/unit/flux-sleep.test.ts' },

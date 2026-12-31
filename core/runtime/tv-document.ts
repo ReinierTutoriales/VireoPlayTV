@@ -640,7 +640,11 @@ function startTvRuntime(
         if (detail?.token === token) finish(detail.entered === true, detail.entered === true ? 'entered' : 'refused');
       }, { signal: listening.signal });
       signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted || nativeBridge?.enterPictureInPicture?.(width, height, token) !== true) finish(false, 'not-sent');
+      try {
+        if (signal.aborted || nativeBridge?.enterPictureInPicture?.(width, height, token) !== true) finish(false, 'not-sent');
+      } catch {
+        finish(false, 'not-sent');
+      }
     });
   const startup = readStartupCapabilities(nativeBridge);
   // The output mode can change while the app is stopped (a resolution change in system settings,
@@ -1342,8 +1346,10 @@ function startTvRuntime(
   let dataPlayer: HTMLElement | null = null;
   const watchPlayerData = (): void => {
     const player = doc.getElementById?.(TV_PLAYER_ELEMENT_ID) ?? null;
-    if (player === dataPlayer || typeof player?.addEventListener !== 'function') return;
+    if (player === dataPlayer) return;
     unwatchPlayerData();
+    dataPlayer = null;
+    if (typeof player?.addEventListener !== 'function') return;
     dataPlayer = player;
     for (const event of PLAYER_DATA_EVENTS) player.addEventListener(event, onPlayerData);
   };
@@ -1412,6 +1418,11 @@ function startTvRuntime(
   const unplayable = (videoId: string): boolean => {
     const status = readPlayerMetadata(doc, videoId)?.response['playabilityStatus'];
     return isRecord(status) && (status['status'] === 'ERROR' || status['status'] === 'UNPLAYABLE');
+  };
+  /** The video opened is on screen, or the viewer went elsewhere: nothing is left to wait for. */
+  const forgetOpenedVideo = (): void => {
+    clearTimeout(advanceTimer);
+    openedVideo = null;
   };
   const openVideo = (video: SequenceVideo): boolean => {
     clearTimeout(advanceTimer);
@@ -1496,6 +1507,8 @@ function startTvRuntime(
       ended: Date.now() - endedAt <= CLIENT_NEXT_MS,
       next: repeated ? 'repeat' : queued ? 'queue' : strayed ? 'channel' : 'suggested',
     });
+    // The client's video can be bound before ours opens again, and must not end the repeat.
+    if (repeated) runtime.keepRepeating(id);
     // The client is still inside its own navigation: a second one now would be mixed with it.
     setTimeout(() => {
       if (signal.aborted || watchId(new URL(view.location.href)) !== id) return;
@@ -1518,6 +1531,7 @@ function startTvRuntime(
     titleList = routeList();
     if (currentTitle !== id) {
       currentTitle = id;
+      if (id !== null && id !== openedVideo) forgetOpenedVideo();
       knownLength = undefined;
       endedAt = -Infinity;
       chosenAt = -Infinity; // That choice opened this video.
@@ -1551,6 +1565,12 @@ function startTvRuntime(
     // On a DRM title only the blocker acts: format, speed and display rate stay with the player.
     runtime.smartSpeed.setPlayerManaged(protectedTitle !== null);
     if (id && video && (video.readyState > 0 || video.error !== null)) {
+      // From here on, coming back from Home or a route to the same video is no failed start.
+      // With the error page of a video nobody can play, the element still holds the one before.
+      if (id === openedVideo && video.readyState > 0 && metadata && !unplayable(id)) {
+        skippedVideos = 0;
+        forgetOpenedVideo();
+      }
       runtime.player.bind(video, { videoId: id, channelId: metadata?.channelId ?? null });
       const nextSession = runtime.playback.getSnapshot().sessionId;
       if (nextSession !== lastLoggedSession) {
@@ -1761,7 +1781,7 @@ function startTvRuntime(
       pageContentChanged = false;
       if (!showsPlaybackRoute(view.location.href)) {
         void runtime.ui.settled().then(syncResponseOptions).then(() => {
-          if (!signal.aborted && !runtime.ui.isOpen()) tvAdapter?.refreshPage();
+          if (!signal.aborted && !runtime.ui.isOpen() && !showsPlaybackRoute(view.location.href)) tvAdapter?.refreshPage();
         });
       }
     });
@@ -1840,7 +1860,13 @@ function startTvRuntime(
         pageContentChanged = true;
       }
       syncSharpThumbnails();
-      if (previous.ui.skipAccountQuestion !== current.ui.skipAccountQuestion) holdAccountQuestion(view.localStorage);
+      if (previous.ui.skipAccountQuestion !== current.ui.skipAccountQuestion) {
+        try {
+          holdAccountQuestion(view.localStorage);
+        } catch {
+          // Without storage the client asks as usual; the changes below still apply.
+        }
+      }
       // Deduplicated by value; unrelated changes send nothing.
       void syncResponseOptions();
       syncVideoCodec();
@@ -1902,7 +1928,9 @@ function startTvRuntime(
     view.addEventListener('online', () => {
       noteWaiting();
       watchOpenedVideo();
+      if (canLoad()) streamStart.resume();
     }, { signal });
+    view.addEventListener('offline', () => streamStart.pause(), { signal });
     for (const event of ['pause', 'seeking', 'ended']) {
       doc.addEventListener(event, (e) => {
         if (e.target === runtime.player.getActiveVideo()) cancelRecovery();
@@ -1934,10 +1962,13 @@ function startTvRuntime(
           // The app stays in memory behind Home: a panel left open would be there on return.
           runtime.ui.close();
           flushSettingsCopy();
+          streamStart.pause();
+          runtime.display.pauseHold();
         }
         if (doc.visibilityState === 'visible') {
           noteWaiting();
           watchOpenedVideo();
+          if (canLoad()) streamStart.resume();
           const capabilities = readStartupCapabilities(nativeBridge);
           outputLines = capabilities.displayModeLines;
           const ceiling = autoQualityCeiling(outputLines);
@@ -1978,10 +2009,18 @@ function startTvRuntime(
       if (event.key === 'Enter' && !event.repeat) selectCard(event);
     }, { capture: true, signal });
     doc.addEventListener('click', selectCard, { capture: true, signal });
-    // The remote's next-track key would start a recommendation even with a video waiting.
+    // The remote's track keys would start a recommendation, or the last video that played, even with
+    // one of ours waiting. While such a key is held, its repeats belong to the press we took.
+    let heldKey: string | null = null;
     doc.addEventListener('keydown', (event) => {
-      if (event.key !== 'MediaTrackNext' || event.repeat || watchId(new URL(view.location.href)) === null ||
-          !runtime.hasNext() || !runtime.playNext()) return;
+      const { key } = event;
+      if (key !== 'MediaTrackNext' && key !== 'MediaTrackPrevious') return;
+      if (!event.repeat) {
+        const taken = watchId(new URL(view.location.href)) !== null &&
+          (key === 'MediaTrackNext' ? runtime.hasNext() && runtime.playNext() : runtime.playPrevious());
+        heldKey = taken ? key : null;
+      }
+      if (heldKey !== key) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     }, { capture: true, signal });

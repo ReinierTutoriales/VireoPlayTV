@@ -216,8 +216,9 @@ window.explore = async ({ rate, chosen, steps }) => {
         await host.wait(100);
         jumping = false;
       });
-      // An ad or a marked part where it lands is passed over as always.
-      const landing = spotAt(wanted) || segments().some(([start, end]) => wanted > start - 3 && wanted < end);
+      // An ad or a marked part where a press lands is passed over as always, and the next press goes on from there.
+      const landing = Array.from({ length: times }, (_, press) => at + (back ? -10 : 10) * (press + 1))
+        .some((to) => spotAt(to) || segments().some(([start, end]) => to > start - 3 && to < end));
       if (!landing && !spotAt(video.currentTime) && (video.currentTime < wanted - 0.5 || video.currentTime > wanted + 3 * rate)) {
         fault('a seek key moves ten seconds', `${at.toFixed(1)} ${back ? '-' : '+'}${10 * times}: ${video.currentTime.toFixed(1)}`);
       }

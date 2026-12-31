@@ -355,7 +355,8 @@ export function listScrollOffset(
   if (top - margin < next) {
     next = top - margin;
   } else if (top + height + margin > next + view) {
-    next = top + height + margin - view;
+    // Without room for the margin too, the start of the row stays in sight.
+    next = Math.min(top, top + height + margin - view);
   }
   return Math.round(Math.min(Math.max(0, content - view), Math.max(0, next)));
 }
@@ -1285,6 +1286,9 @@ interface RowView {
   readonly choice?: string;
   /** For an `info` row: the text read for it, once it has arrived. */
   info?: string | undefined;
+  /** Reads started for that text, and the newest one shown. */
+  reads?: number;
+  shownRead?: number;
 }
 
 /**
@@ -1348,7 +1352,7 @@ export class FluxUIModule implements FeatureModule {
   private column = 0;
   private previousFocus: Element | null = null;
   /** A selector option chosen but not stored yet. */
-  private pending: { readonly item: FluxUISettingItem; readonly choice: FluxChoice } | null = null;
+  private pending: { readonly item: FluxUISettingItem; readonly choice: FluxChoice; stored?: Promise<void> } | null = null;
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
   private liveTimer: ReturnType<typeof setInterval> | null = null;
   private overlayEl: HTMLElement | null = null;
@@ -1514,7 +1518,7 @@ export class FluxUIModule implements FeatureModule {
     const item = this.items[itemIndex];
     const pageIndex = this.pages.findIndex((page) => page.itemIndexes.includes(itemIndex));
     if (pageIndex < 0 || !item || !(item.getChoices || item.confirm)) return;
-    this.commitPending();
+    void this.commitPending();
     this.pageIndex = pageIndex;
     this.onCategories = false;
     this.choiceIndex = itemIndex;
@@ -1571,10 +1575,10 @@ export class FluxUIModule implements FeatureModule {
   }
 
   private pickSegment(item: FluxUISettingItem, choice: FluxChoice): void {
-    if (this.pending && this.pending.item !== item) this.commitPending();
+    if (this.pending && this.pending.item !== item) void this.commitPending();
     if (this.pendingTimer !== null) clearTimeout(this.pendingTimer);
     this.pending = { item, choice };
-    this.pendingTimer = setTimeout(() => this.commitPending(), SELECT_REST_MS);
+    this.pendingTimer = setTimeout(() => void this.commitPending(), SELECT_REST_MS);
     this.refreshRows();
   }
 
@@ -1583,17 +1587,18 @@ export class FluxUIModule implements FeatureModule {
     else await this.config.update((current) => applyIfChanged(current, choice));
   }
 
-  /** Stores the option a selector is on. */
-  private commitPending(): void {
+  /** Stores the option a selector is on, once; settles when the store has answered. */
+  private commitPending(): Promise<void> {
     if (this.pendingTimer !== null) clearTimeout(this.pendingTimer);
     this.pendingTimer = null;
     const { pending } = this;
-    if (!pending) return;
-    this.trackWork(this.storeChoice(pending.choice).finally(() => {
+    if (!pending) return Promise.resolve();
+    pending.stored ??= this.trackWork(this.storeChoice(pending.choice).finally(() => {
       // Kept until the store answers, so the row never shows the earlier option in between.
       if (this.pending === pending) this.pending = null;
       if (this.isOpenState) this.refreshRows();
     }));
+    return pending.stored;
   }
 
   public getItemIndex(id: string): number {
@@ -1727,7 +1732,7 @@ export class FluxUIModule implements FeatureModule {
     if (!this.isOpenState) {
       return;
     }
-    this.commitPending();
+    void this.commitPending();
     this.cancelPageActions();
     this.isOpenState = false;
     this.choiceIndex = null;
@@ -1740,6 +1745,8 @@ export class FluxUIModule implements FeatureModule {
     this.panelController = null;
     this.listObserver?.disconnect();
     this.listObserver = null;
+    // A message drawn in the panel goes with it.
+    if (this.actionToastEl && this.overlayEl?.contains(this.actionToastEl)) this.clearActionToast();
     this.overlayEl?.remove();
     this.overlayEl = null;
     this.panelEl = null;
@@ -1863,7 +1870,7 @@ export class FluxUIModule implements FeatureModule {
     return true;
   }
 
-  private trackWork(work: Promise<unknown>): void {
+  private trackWork(work: Promise<unknown>): Promise<void> {
     // Rejections are contained here so a failed settings write never becomes an unhandled rejection;
     // the config store keeps its last-known-good state in that case.
     const tracked: Promise<void> = work
@@ -1875,10 +1882,11 @@ export class FluxUIModule implements FeatureModule {
         this.inflightWork.delete(tracked);
       });
     this.inflightWork.add(tracked);
+    return tracked;
   }
 
   private async settleTrackedWork(): Promise<void> {
-    this.commitPending();
+    void this.commitPending();
     while (this.inflightWork.size > 0) {
       await Promise.all([...this.inflightWork]);
     }
@@ -1894,7 +1902,8 @@ export class FluxUIModule implements FeatureModule {
     }
     if (item.segments === 'all') {
       this.stepSegment(item, 1, true);
-      await this.settleTrackedWork();
+      // Only this change: waiting for all work would wait for this call too when it is tracked work.
+      await this.commitPending();
       return true;
     }
     if (item.kind === 'choice' || (item.kind === 'action' && item.confirm && this.isOpenState)) {
@@ -2086,7 +2095,7 @@ export class FluxUIModule implements FeatureModule {
       this.showCategory(next);
       return;
     }
-    this.commitPending();
+    void this.commitPending();
     this.cursor = next;
     if (wrap) this.syncColumn();
     this.focusCursor(glide);
@@ -2116,7 +2125,7 @@ export class FluxUIModule implements FeatureModule {
     const line = this.currentLines().find((entry) => entry.includes(this.cursor));
     const next = line?.[line.indexOf(this.cursor) + delta];
     if (next === undefined) return false;
-    this.commitPending();
+    void this.commitPending();
     this.cursor = next;
     this.syncColumn();
     this.focusCursor(true);
@@ -2283,7 +2292,7 @@ export class FluxUIModule implements FeatureModule {
   private showView(index: number, cursor: number, onCategories: boolean): void {
     const animate = !onCategories && this.pages[index]?.layout !== this.pages[this.pageIndex]?.layout;
     if (this.pageIndex !== index) this.cancelPageActions();
-    this.commitPending();
+    void this.commitPending();
     this.choiceIndex = null;
     this.choices = [];
     this.choiceDirect = false;
@@ -2316,7 +2325,7 @@ export class FluxUIModule implements FeatureModule {
       this.showPage(page.categoryIndex, this.pages[page.categoryIndex]?.itemIndexes.indexOf(link) ?? 0);
       return;
     }
-    this.commitPending();
+    void this.commitPending();
     this.cancelPageActions();
     this.onCategories = true;
     this.syncCategories();
@@ -2473,7 +2482,7 @@ export class FluxUIModule implements FeatureModule {
       row.appendChild(this.span(doc, 'vf-nav-label', label));
       row.addEventListener('click', () => {
         // A synthesized click need not be preceded by focus.
-        if (this.pageIndex !== index) this.showCategory(index);
+        if (this.pageIndex !== index || this.choiceIndex !== null) this.showCategory(index);
         this.enterPage();
       });
       nav.appendChild(row);
@@ -2596,9 +2605,9 @@ export class FluxUIModule implements FeatureModule {
     this.liveTimer = null;
   }
 
-  /** The caption sample beside the panel, while a page with caption settings is shown. */
+  /** The caption sample beside the panel, while a page with caption settings is shown; a list has no room kept for it. */
   private syncSample(doc: Document): void {
-    const shows = !this.choiceDirect && ['Audio', 'CaptionStyle'].includes(this.pages[this.pageIndex]?.layout.id ?? '');
+    const shows = this.choiceIndex === null && ['Audio', 'CaptionStyle'].includes(this.pages[this.pageIndex]?.layout.id ?? '');
     if (!shows) {
       this.sampleEl?.remove();
       this.sampleEl = null;
@@ -2639,7 +2648,7 @@ export class FluxUIModule implements FeatureModule {
     const row = this.createRow(doc, 'vireoplay-setting-row', () => {
       const position = this.rows.findIndex((view) => view.row === row);
       if (position < 0) return;
-      this.commitPending();
+      void this.commitPending();
       this.onCategories = false;
       this.cursor = position;
       this.syncColumn();
@@ -2726,6 +2735,7 @@ export class FluxUIModule implements FeatureModule {
       const option = touched && !this.unavailable(item, this.config.get())
         ? this.segmentsOf(item).find((choice) => choice.value === touched.value) : undefined;
       if (option) this.pickSegment(item, option);
+      else if (item.segments === 'all' && !this.unavailable(item, this.config.get())) this.stepSegment(item, 1, true);
       else this.trackWork(this.activateRow(itemIndex));
     });
     list.appendChild(row);
@@ -2738,7 +2748,11 @@ export class FluxUIModule implements FeatureModule {
    * so leaving the page before a native read returns changes nothing.
    */
   private loadInfo(view: RowView, item: FluxUISettingItem): void {
+    const read = view.reads = (view.reads ?? 0) + 1;
     const show = (text: string | null): void => {
+      // A counter read again every few seconds can be answered out of order.
+      if (read < (view.shownRead ?? 0)) return;
+      view.shownRead = read;
       if (!text || text === view.info || !this.rows.includes(view)) return;
       view.info = text;
       this.refreshRows(false);
@@ -2780,7 +2794,8 @@ export class FluxUIModule implements FeatureModule {
     const textBox = this.span(doc, 'vf-row-text');
     textBox.appendChild(this.span(doc, 'vf-row-label', label));
     row.appendChild(textBox);
-    row.setAttribute('aria-label', label);
+    // Cancel and Confirm are said with what they answer; they are not options that are on or off.
+    row.setAttribute('aria-label', item.confirm ? `${itemCopy(locale, item).label}. ${label}` : label);
     row.addEventListener('click', () => {
       const position = this.rows.findIndex((view) => view.row === row);
       if (position >= 0) this.trackWork(this.selectChoice(position));
@@ -2807,7 +2822,9 @@ export class FluxUIModule implements FeatureModule {
     const at = options.findIndex((option) => option.selected);
     view.segments.forEach(({ el }, index) => setAttr(el, 'data-on', String(index === at)));
     const chosen = options[at];
-    view.spoken = chosen ? this.valueText(chosen.value, locale) : '';
+    // With none of them chosen, as with the quality of an output mode not known yet, say what is stored.
+    const value = chosen?.value ?? item.getDisplayValue?.(this.config.get(), this.choiceEnv());
+    view.spoken = value ? this.valueText(value, locale) : '';
     setAttr(view.row, 'aria-valuemin', '0');
     setAttr(view.row, 'aria-valuemax', String(options.length - 1));
     setAttr(view.row, 'aria-valuenow', String(Math.max(0, at)));
@@ -2823,9 +2840,11 @@ export class FluxUIModule implements FeatureModule {
     const settings = this.config.get();
     const locale = this.getLocale();
     const env = this.choiceEnv();
-    const chosen = this.choiceIndex === null ? undefined : this.currentChoices().find((choice) => choice.selected)?.value;
+    const open = this.choiceIndex === null ? undefined : this.items[this.choiceIndex];
+    const chosen = open && this.currentChoices().find((choice) => choice.selected)?.value;
     for (const view of this.rows) {
       if (view.choice !== undefined) {
+        if (open?.confirm) continue;
         const on = view.choice === chosen;
         setAttr(view.row, 'data-state', on ? 'on' : 'off');
         setAttr(view.row, 'aria-selected', String(on));

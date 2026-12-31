@@ -65,7 +65,9 @@ export class FluxResume {
   public observe(previous: PlaybackSessionSnapshot, current: PlaybackSessionSnapshot): void {
     if (!this.options.isEnabled()) return;
     if (previous.sessionId !== current.sessionId || (current.phase === 'idle' && previous.phase !== 'idle')) {
-      this.note(previous, this.length, true);
+      // Not `previous`: with an ad on screen it holds the ad's time, and by now the ad is forgotten.
+      if (this.last) this.note(this.last, this.length, true);
+      this.last = null;
     }
     const { videoId, sessionId, phase, currentTimeSec } = current;
     if (!videoId || !VIDEO_ID.test(videoId) || phase === 'idle' || phase === 'error') return;
@@ -75,6 +77,7 @@ export class FluxResume {
     }
     // The end of an ad never reaches this phase.
     if (phase === 'ended') {
+      this.last = null;
       if (this.decided === videoId && this.positions.delete(videoId)) this.save();
       return;
     }
@@ -113,7 +116,7 @@ export class FluxResume {
 
   private note({ videoId, currentTimeSec, phase }: PlaybackSessionSnapshot, length: number | undefined, now: boolean): void {
     // A source loaded again for the same video reports zero before its position.
-    if (!videoId || this.decided !== videoId || currentTimeSec < SETTLED_SEC || phase === 'ended' || phase === 'error' || this.options.isHeld()) return;
+    if (!videoId || this.decided !== videoId || currentTimeSec < SETTLED_SEC || phase === 'ended' || phase === 'error') return;
     if (!now && Math.abs(currentTimeSec - this.savedSec) < SAVE_EVERY_SEC) return;
     if (length === undefined) return;
     this.savedSec = currentTimeSec;

@@ -203,6 +203,8 @@ export class VireoPlayRuntime {
   private readonly resume: FluxResume;
   /** The video that starts again when it ends, until another one plays or the app closes. */
   private repeatedVideo: string | null = null;
+  /** The client's own video on screen until the repeated one opens again. */
+  private repeatOver: string | null = null;
   private readonly discoveryDocument: Document | undefined;
   private readonly openVideo: (item: QueuedVideoItem) => boolean;
   private readonly continuation: VireoPlayRuntimeOptions['continuation'];
@@ -269,6 +271,7 @@ export class VireoPlayRuntime {
     this.smartSpeed = new SmartSpeedModule({
       config: this.config,
       playback: this.playback,
+      isAdShowing: () => this.isAdShowing(),
     });
     this.stitchedAds = new StitchedAdSkipper({
       isEnabled: () => {
@@ -357,6 +360,7 @@ export class VireoPlayRuntime {
       document: doc,
       playback: this.playback,
       getDimAfterMinutes: () => this.config.get().display.dimAfterMinutes,
+      onWake: () => this.sleep.noteWake(),
     });
     const isAdShowing = (): boolean => this.isAdShowing();
     this.resume = new FluxResume({
@@ -371,6 +375,7 @@ export class VireoPlayRuntime {
       playback: this.playback,
       getVideo: () => this.player.getActiveVideo(),
       isAdShowing,
+      isLive: options?.isLive ?? (() => false),
       darken: () => {
         if (doc?.visibilityState !== 'hidden') this.dim.showBlackScreen(true);
       },
@@ -953,11 +958,7 @@ export class VireoPlayRuntime {
     this.commands.register<undefined, boolean>({
       id: 'playback.previous',
       description: 'Return to previous item in playback queue',
-      execute: () => {
-        const moved = this.queue.previous();
-        this.syncPlayerHud();
-        return moved;
-      },
+      execute: () => this.playPrevious(),
     });
 
     const isValidQueuePayload = (
@@ -1074,9 +1075,21 @@ export class VireoPlayRuntime {
     return this.repeatedVideo !== null && this.repeatedVideo === this.playback.getSnapshot().videoId;
   }
 
+  /** The client went on to `videoId` by itself, and the repeated video opens again over it. */
+  public keepRepeating(videoId: string): void {
+    this.repeatOver = videoId;
+  }
+
   /** Whether FluxQueue or the channel has a video to play after this one. */
   public hasNext(): boolean {
     return this.queue.getPending().length > 0 || (this.continuation?.upcoming(1).length ?? 0) > 0;
+  }
+
+  /** Goes back from one queued video to the one before it. */
+  public playPrevious(): boolean {
+    const moved = this.queue.previous();
+    if (moved) this.syncPlayerHud();
+    return moved;
   }
 
   /** Opens the next queued video, or the next one of the channel. */
@@ -1220,7 +1233,10 @@ export class VireoPlayRuntime {
     this.hudSub = this.playback.on('stateChanged', ({ previous, current }) => {
       if (!this.isAdShowing()) this.discovery.observe(previous, current);
       this.resume.observe(previous, current);
-      if (current.videoId && current.videoId !== this.repeatedVideo) this.repeatedVideo = null;
+      if (current.videoId && current.videoId !== this.repeatOver) {
+        this.repeatOver = null;
+        if (current.videoId !== this.repeatedVideo) this.repeatedVideo = null;
+      }
       this.skipBar.onPlayback(current);
       this.syncUpNext(current);
       if (previous.sessionId !== current.sessionId && current.videoId) this.freshenAutoplay(current.videoId);
