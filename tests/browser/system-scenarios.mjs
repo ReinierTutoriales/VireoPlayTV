@@ -163,7 +163,8 @@ export const system = [
   },
   {
     name: 'menu: a pointer lights the row under it, scrolls, goes back by the title and enters a category',
-    native, page: { channelId: CHANNEL_ID },
+    // At the largest size the lists overflow with the fonts of any machine.
+    native, page: { channelId: CHANNEL_ID }, settings: { ui: { enabled: true, locale: 'en', menuSize: 'larger' } },
     run: dataOf(READY, `
       host.send('flux.ui.toggleSettings');
       await host.wait(100);
