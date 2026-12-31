@@ -6,10 +6,10 @@ Host-level automated verification is active for lock/documentation integrity, bu
 
 Owner report: faults keep appearing, and the app should be simulated as a whole. The written sessions repeat cases somebody had thought of, one function at a time. The faults were in combinations.
 
-`tests/browser/explore.mjs` uses the real bundle in Chromium as a viewer would, at random. Each seed makes a different client and 4 to 13 actions, and after each one, and during playback, rules that must always hold are checked. A session that fails is repeated and cut down to the fewest actions that still fail.
+`tests/browser/explore.mjs` uses the real bundle in Chromium as a viewer would, at random. Each seed makes a different client and up to 13 actions, and after each one, and during playback, rules that must always hold are checked. A session that fails is repeated and cut down to the fewest actions that still fail.
 
 - **The client.** Ads with their own source or joined to the video, told in four ways; marked parts; protected titles; channels of one to three rows, with a live broadcast; suggestions of the same channel or another; videos that cannot be played; a client that leaves before the end or after a closing ad; speed; autoplay off.
-- **The actions.** Queue, next, end of the video, seek, pause, repeat, menu, another source, ad in the middle, FluxSleep, and another video chosen with the remote or sent from a phone.
+- **The actions.** Queue, next, end of the video, seek, pause, repeat, menu, another source, ad in the middle, FluxSleep, another video chosen with the remote or sent from a phone, a live broadcast, a playlist or a mix the client drives, the previous key, and the network gone and back.
 - **The rules.** The right video follows and plays. No part of the video is lost. Playback goes back or pauses only when asked. Ads and marked parts are passed over. Protected titles are not moved. Speed and sound come back after an ad. The menu closes. FluxSleep stops at the end.
 
 | Fault found | Cause | Now |
@@ -18,12 +18,20 @@ Owner report: faults keep appearing, and the app should be simulated as a whole.
 | A video sent from a phone within 15 s of an opening ad or of a repeated video was replaced | Any earlier end was taken for the client leaving. Only since `9a9c985`, never published | An end stops counting once something plays again |
 | From one joined ad, a seek into the middle of another left the second one playing | The start of the first was kept | After a seek, the server's mark decides |
 | FluxSleep at the end of the video let the next one play when the client left a moment before | It waited for an end that never came | The client leaving counts as the end |
+| The next key inside an album of a channel made it forget the channel | A press with nothing of ours to open cleared it | It does not |
+| An ad before a live broadcast played whole | A broadcast has no length to tell the ad from | A source of up to 180 s under the ad mark is the ad |
+| The previous key opened an old entry of the queue | Ours went back in the queue from any video | Only from one entry to the one that played right before it; the rest is the client's |
+| After using our menu, a video sent from a phone did not end the channel | A click in the menu passed for one on the player's controls | It does not count |
+| A channel whose page holds only the row stopped, with videos of it suggested | The suggestions were read only on a second look | Read at once |
 
-**It finds known faults.** With the published 0.1.30 (`64e3252`), 10 of 59 sessions fail, 7 of them because the wrong video follows. With 0.1.29 (`b00dd68`), 7 of 25. The same seeds pass now.
+**It finds known faults.** In its first form, before lists, live, previous and network were added, 10 of 59 sessions failed with the published 0.1.30 (`64e3252`), 7 of them because the wrong video followed, and 7 of 25 with 0.1.29 (`b00dd68`). The same seeds passed after the fixes. In its present form 6 of 39 fail with 0.1.30, and 200 of 200 pass now. Every fault also has a written session or a unit test. Eight of the nine are in 0.1.30.
 
 **Use.** `npm run test:explore -- <seed>` runs for a minute from that seed, and `node tests/browser/explore.mjs --sessions 1 --seed <n> --trace` plays one again. CI runs 60 fixed ones. A failure that does not happen again is told as `ONCE` and does not fail the run: a busy machine can cause it, but one that comes back in other runs deserves a look.
 
-**Limits.** The client is simulated: what the real one does otherwise, YouTube's answers, Cobalt and the decoder of a TV are not covered. Not in it yet: the previous key, playlists and mixes, loss of network, the app in the background, live playback, audio and captions, and an own-source ad in a video with joined ones. A rule nobody wrote is not checked.
+**Limits.** The client is simulated: what the real one does otherwise, YouTube's answers, Cobalt and the decoder of a TV are not covered. Not in it yet: the app in the background, audio and captions, quality, ads joined to a live broadcast, and an own-source ad in a video with joined ones. A rule nobody wrote is not checked.
+- What the client does with its own next and previous keys is assumed: the next of its list, and the last video that played.
+- An entry of the queue inside a list ends that list, because the app cannot put the client back in its place. At the last video of a list the next key is the client's, and after an album that closes a channel the client's recommendation plays: nothing tells the app that a list is over until then.
+- That a live broadcast never has a source under 180 s with the ad mark on is an assumption. If one did, the jump would go to its latest moment.
 
 ## The client that leaves by itself (2026-12-31)
 

@@ -723,6 +723,7 @@ function startTvRuntime(
       });
     },
     getContentLength: () => contentLength(),
+    isLive: () => contentLength() === undefined && knownLength !== undefined && knownLength.title === currentTitle,
     getStitchedAd: (video, length) => declaredAd(video, length),
     getStreamedAd: (video, at) => currentTitle === null ? undefined
       : findStreamedAd(streamedMedia(), currentTitle, readPlayerVideoId(video), at),
@@ -737,7 +738,8 @@ function startTvRuntime(
         const videos = channel.upcoming(count);
         return videos.length ? videos : sameChannel().slice(0, count);
       },
-      next: () => channel.next(currentTitle ?? '', openVideo) || openSameChannel(),
+      // With nothing to go to, inside an album for example, a press of the key does not end the channel.
+      next: () => (channel.upcoming(1).length > 0 && channel.next(currentTitle ?? '', openVideo)) || openSameChannel(),
       clear: () => {
         channel.clear();
         clearedTitle = currentTitle;
@@ -1462,7 +1464,7 @@ function startTvRuntime(
     if (now - chosenAt <= CHOICE_MS) return false;
     // An end counts until something plays again: a repeated video, or the one after an opening ad.
     const media = runtime.player.getActiveVideo();
-    const midway = media !== null && media.readyState > 0 && !media.ended && media.currentTime > 1 &&
+    const midway = media !== null && media.readyState > 0 && !media.ended && (media.paused || media.currentTime > 1) &&
       media.duration - media.currentTime > END_LEAD_SEC * Math.max(1, media.playbackRate);
     if (!midway && now - endedAt <= CLIENT_NEXT_MS) return true;
     // A video we opened that never loaded: the client gave up on it first.
@@ -1941,7 +1943,8 @@ function startTvRuntime(
     const selectCard = (event: Event): void => {
       const target = event.target as Element | null;
       // A row of our own menu chooses no video.
-      if (!target?.closest?.('.vf-panel')) chosenAt = Date.now();
+      if (target?.closest?.('.vf-panel')) return;
+      chosenAt = Date.now();
       const url = new URL(view.location.href);
       const route = tvRoute(url);
       if (route.origin !== url.origin) return;

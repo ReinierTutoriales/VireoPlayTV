@@ -142,6 +142,8 @@ export interface VireoPlayRuntimeOptions {
   readonly onInsideBreak?: (video: HTMLVideoElement, contentLength: number) => void;
   /** Seconds the requested video lasts, by its own metadata, also while an ad is on screen. */
   readonly getContentLength?: () => number | undefined;
+  /** Whether the title on screen is a live broadcast, which has no length. */
+  readonly isLive?: () => boolean;
   /** The ad joined to the video that the player declares, with its position and length. */
   readonly getStitchedAd?: (video: HTMLVideoElement, contentLength: number) => StitchedAdProgress | undefined;
   /** Seconds the joined ad on screen lasts, by what its stream declares. */
@@ -277,7 +279,8 @@ export class VireoPlayRuntime {
       ...(options?.onAdBreak ? { onAdBreak: options.onAdBreak } : {}),
       ...(options?.onInsideBreak ? { onInsideBreak: options.onInsideBreak } : {}),
       playerManaged: () => this.smartSpeed.isPlayerManaged,
-      ...(options?.getContentLength ? { contentLength: options.getContentLength } : {}),
+      // An ad with its own source is always shorter than a live broadcast.
+      ...(options?.getContentLength ? { contentLength: () => (options.isLive?.() ? Infinity : options.getContentLength?.()) } : {}),
       ...(options?.getStitchedAd ? { stitchedAd: options.getStitchedAd } : {}),
       ...(options?.getStreamedAd ? { streamedAd: options.getStreamedAd } : {}),
       holdSpeed: (held) => {

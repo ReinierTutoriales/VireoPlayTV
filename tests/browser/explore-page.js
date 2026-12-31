@@ -19,11 +19,17 @@ window.explore = async ({ rate, chosen, steps }) => {
   };
 
   // What the viewer knows. `current` is null while nobody can tell what plays.
-  const model = { current: null, queue: [], row: [], played: new Set(), whole: false, repeat: false, paused: false };
-  const contentLength = () => (scenario.lengths[model.current] ?? 40) + joinedSeconds;
+  const model = { current: null, queue: [], list: [], row: [], history: [], place: new Map(), played: new Set(), whole: false, back: false, repeat: false, paused: false };
+  const isLive = () => model.current?.startsWith('live') ?? false;
+  /** What a card or a video of `id` opens with: the rest of its list. */
+  const restOf = (listId, id) => {
+    const ids = scenario.lists?.[listId] ?? [];
+    return ids.slice(ids.indexOf(id) + 1);
+  };
+  const contentLength = () => (scenario.lengths[model.current] ?? 40) + (isLive() ? 0 : joinedSeconds);
   const onContent = () => Math.abs(video.duration - contentLength()) < 0.5;
   const segments = () => scenario.known?.[model.current] ?? [];
-  const spotAt = (time) => spots.find(({ at, seconds }) => time >= at && time < at + seconds);
+  const spotAt = (time) => isLive() ? undefined : spots.find(({ at, seconds }) => time >= at && time < at + seconds);
 
   // Every seek and pause the bundle asks for. The client's own come from another script.
   const byBundle = () => new Error().stack.includes('vireoplay-bundle.js');
@@ -88,21 +94,40 @@ window.explore = async ({ rate, chosen, steps }) => {
   const lastOpened = () => host.log.opened.at(-1);
 
   /** The video that must follow when this one ends, or by the next key; null when the app opens none. */
-  const following = () => model.queue[0] ?? model.row.find((id) => !model.played.has(id)) ?? sibling() ?? null;
+  const following = () => model.queue[0] ?? model.list[0] ?? model.row.find((id) => !model.played.has(id)) ?? siblings()[0] ?? null;
   /** What the client suggests of the channel on screen: every video is of `author` unless its card says otherwise. */
-  const sibling = () => {
+  const siblings = () => {
+    // After a video from outside a channel, what is suggested under it is not of that channel. After a
+    // list the client goes on: only then is it known to be over.
+    if ((model.inList && !model.whole) || (model.whole && !model.row.includes(model.current))) return [];
     const authorOf = (id) => scenario.suggested?.find(([known]) => known === id)?.[1] ?? scenario.author;
-    return scenario.suggested?.find(([id, author]) => author === authorOf(model.current) && !model.played.has(id))?.[0];
+    return (scenario.suggested ?? []).filter(([id, author]) => author === authorOf(model.current) && !model.played.has(id)).map(([id]) => id);
   };
   const recommended = () => `host:${host.recommended()}`;
   const unavailable = (id) => scenario.lengths[id] === 0;
-  const goTo = async (id) => {
-    if (model.queue[0] === id) model.queue.shift();
+  const goTo = async (id, listId = null) => {
+    const inList = !model.queue.length && model.list[0] === id;
+    const more = model.whole ? siblings() : [];
+    if (more.includes(id)) model.row.push(...more);
+    if (model.queue[0] === id) {
+      model.queue.shift();
+      model.list = []; // The client left the list for it, and does not go back.
+    } else if (inList) model.list.shift();
+    else model.list = restOf(listId ?? scenario.cards?.[id], id);
+    model.inList = inList || model.list.length > 0;
+    model.back = false;
+    if (model.current) model.history.push({ id: model.current, inList: model.wasInList });
+    model.wasInList = model.inList;
+    // Where the channel was when this one came in between.
+    if (model.row.includes(id)) model.at = model.row.indexOf(id);
+    else if (model.whole && !model.inList) model.place.set(id, model.at);
     model.played.add(id);
     if (unavailable(id)) {
       // The app passes over it: nobody chose it, and nothing plays.
       const next = model.queue[0] ?? model.row.find((other) => !model.played.has(other)) ?? null;
       if (next === null || (scenario.autoplayOff && !model.queue.length)) return void (over = true);
+      if (model.current) model.history.push({ id: model.current, inList: model.wasInList });
+      model.current = id;
       const before = opened();
       if (!await host.until(() => opened() > before, 7000)) return void fault('a video that cannot play is passed over', id);
       const found = host.log.opened.slice(before);
@@ -131,7 +156,7 @@ window.explore = async ({ rate, chosen, steps }) => {
     return true;
   };
   const settled = () => {
-    if (model.paused || !onContent() || spotAt(video.currentTime) || video.seeking || host.adShowing()) return;
+    if (isLive() || model.paused || !onContent() || spotAt(video.currentTime) || video.seeking || host.adShowing()) return;
     if (!scenario.protected?.includes(model.current) && Math.abs(video.playbackRate - rate) > 0.01) fault('the chosen speed holds', `${video.playbackRate}, not ${rate}`);
     if (video.muted) fault('the sound comes back', `muted at ${video.currentTime.toFixed(1)}`);
   };
@@ -218,7 +243,7 @@ window.explore = async ({ rate, chosen, steps }) => {
     },
     async joined({ index, inside }) {
       const spot = spots[index % Math.max(1, spots.length)];
-      if (!spot || scenario.protected?.includes(model.current)) return;
+      if (!spot || isLive() || scenario.protected?.includes(model.current)) return;
       await resume();
       const end = spot.at + spot.seconds;
       await opens(null, async () => {
@@ -228,19 +253,73 @@ window.explore = async ({ rate, chosen, steps }) => {
       if (video.currentTime < end - 0.3) fault('an ad inside the video is passed over', `${spot.at}+${spot.seconds}: at ${video.currentTime.toFixed(1)}`);
     },
     async next() {
+      // Nothing tells the app that this is the last of a list: the key is the client's.
+      if (model.inList && !model.list.length && !model.queue.length) return;
       const id = following();
-      // With nothing to go to, the key is the client's, and what it opens next counts as chosen.
-      if (id && await opens(id, () => host.key('MediaTrackNext'))) await goTo(id);
+      const wanted = !model.queue.length && model.list.length ? `viewer:${id}` : id;
+      // With nothing to go to, the key is the client's, and what it opens in the next seconds counts as chosen.
+      if (!id && !scenario.leaves) await opens(null, () => host.key('MediaTrackNext'));
+      if (id && await opens(wanted, () => host.key('MediaTrackNext'))) await goTo(id);
     },
     /** Another video, chosen with the remote, or `sent` from a phone or by voice, without a key. */
-    async viewer({ id, sent }) {
+    async viewer({ id, list, sent }) {
       await opens(`viewer:${id}`, () => {
         if (!sent) host.key('Enter');
-        host.open(id);
+        host.open(id, list);
       });
       model.row = [];
       model.whole = false;
-      await goTo(id);
+      await goTo(id, list);
+    },
+    /** The remote's previous key goes back to the video before, and what followed it follows again. */
+    async previous() {
+      const before = model.history.at(-1);
+      if (!before || before.inList || model.inList || model.back || unavailable(before.id) || before.id === model.current) return;
+      const left = model.current;
+      const from = opened();
+      host.key('MediaTrackPrevious');
+      await host.until(() => opened() > from, 4000);
+      await host.wait(500);
+      const found = host.log.opened.slice(from);
+      if (found.length !== 1 || found[0].replace('viewer:', '') !== before.id) return void fault('the previous key goes back', `from ${left} wanted ${before.id}, opened ${JSON.stringify(found)}`);
+      // An entry of the queue left by our own key waits again; the client's own key does not know the queue.
+      if (!found[0].startsWith('viewer:')) model.queue.unshift(left);
+      const at = model.row.includes(before.id) ? model.row.indexOf(before.id) : model.place.get(before.id);
+      if (at !== undefined) for (const id of model.row.slice(at + 1)) model.played.delete(id);
+      const kept = model.queue;
+      model.queue = [];
+      await goTo(before.id);
+      model.queue = kept;
+      if (at !== undefined) model.at = at;
+      model.back = true;
+      // Outside a channel, the one left can follow again or not: both are the same channel's.
+      if (at === undefined && scenario.suggested) return 'over';
+    },
+    /** The network goes away: in the middle of the video nothing changes, and at its end nothing is spent. */
+    async offline({ atEnd, ms }) {
+      await resume();
+      if (!atEnd || model.repeat || scenario.leaves?.includes(model.current)) {
+        await opens(null, async () => {
+          host.network(false);
+          await host.wait(ms);
+          host.network(true);
+        });
+        return;
+      }
+      if (spotAt(video.currentTime)) {
+        video.currentTime = place(0.5);
+        await host.wait(300);
+      }
+      const id = !model.queue.length && scenario.autoplayOff && !model.list.length ? null : following();
+      if (id === null || unavailable(id)) return;
+      const wanted = !model.queue.length && model.list.length ? `host:${id}` : id;
+      const done = await opens(wanted, async () => {
+        host.network(false);
+        await host.seekFromEnd(0);
+        await host.wait(ms);
+      });
+      host.network(true);
+      if (done) await goTo(id);
     },
     async end({ lead, paused }) {
       if (scenario.leaves?.includes(model.current)) paused = false; // Such a client leaves while it plays.
@@ -261,12 +340,13 @@ window.explore = async ({ rate, chosen, steps }) => {
       const app = following();
       if (byHost) {
         const next = model.repeat ? model.current : model.queue.length || !scenario.autoplayOff ? app : null;
-        const wanted = next ?? recommended();
+        const wanted = !model.repeat && !model.queue.length && model.list.length ? `host:${model.list[0]}` : next ?? recommended();
         const again = model.repeat;
         if (!await opens(wanted, () => host.seekFromEnd(1.6), { byHost })) return;
         await goTo(wanted.replace('host:', ''));
         if (again) return 'over';
-        if (next === null) [model.row, model.whole] = [[], false];
+        // With autoplay off the channel keeps its place for the next key.
+        if (next === null && !scenario.autoplayOff) [model.row, model.whole] = [[], false];
         return;
       }
       if (model.repeat) {
@@ -283,10 +363,14 @@ window.explore = async ({ rate, chosen, steps }) => {
         return;
       }
       // Without a queue, a client that does not go on by itself is not made to.
-      const wanted = model.queue.length || !scenario.autoplayOff ? app : null;
+      const inList = !model.queue.length && model.list.length > 0;
+      const wanted = inList ? `host:${app}` : model.queue.length || !scenario.autoplayOff ? app : null;
       // Playback stops at the end of a whole channel. Elsewhere the client goes on with its own.
+      // After an album that closes the channel, the client goes on before the app can stop it.
+      if (wanted === null && model.inList) return 'over';
       const next = wanted ?? (scenario.autoplayOff || model.whole ? null : recommended());
-      if (!await opens(next, () => host.seekFromEnd(lead))) return;
+      // The client ends its list with a video of its own, which the app then replaces.
+      if (!await opens(next, () => host.seekFromEnd(lead), { byHost: model.inList && next !== null })) return;
       if (next === null) return 'over';
       await goTo(next.replace('host:', ''));
     },

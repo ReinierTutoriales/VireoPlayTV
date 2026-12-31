@@ -71,6 +71,14 @@ describe('ChannelSequence', () => {
     expect(sequence.upcoming(1)).toEqual([]);
   });
 
+  it('goes on at once with what the client suggests when the page holds only the row', () => {
+    sequence = new ChannelSequence(() => [{ videoId: id('more') }]);
+    sequence.capture(CHANNEL, page([[card('a1'), card('a2')]], 0, 0));
+    sequence.follow(watch('a1'), id('a1'));
+    expect([end('a1'), end('a2')]).toEqual([true, true]);
+    expect(opened).toEqual(['a2', 'more']);
+  });
+
   it("stays in the channel when the row's own playlist runs out", () => {
     const rows = [[card('a1', { playlistId: 'PL1' }), card('a2', { playlistId: 'PL1' })], [card('b1')]];
     sequence.capture(CHANNEL, page(rows, 0, 0));

@@ -12,7 +12,7 @@ import { play, withBrowser } from './browser.mjs';
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const PARALLEL = 6;
 /** Time given to cut a failing session down. */
-const REDUCE_MS = 40_000;
+const REDUCE_MS = 25_000;
 
 const { values } = parseArgs({ options: {
   bundle: { type: 'string', default: path.join(ROOT, 'dist/modules/vireoplay-modules.js') },
@@ -65,7 +65,8 @@ function session(seed) {
   const suggested = chance(0.4) ? Array.from({ length: whole(1, 5) }, (_, i) => `suggest000${i}`) : [];
   const viewed = Array.from({ length: 4 }, (_, i) => `viewer0000${i}`);
   const recommends = Array.from({ length: 14 }, (_, i) => `recommend${String(i).padStart(2, '0')}`);
-  const ids = ['requested00', ...recommends, ...(channel?.flat() ?? []), ...suggested, ...queued, ...viewed];
+  const ids = ['requested00', ...recommends, ...(channel?.flat() ?? []), ...suggested, ...queued, ...viewed, 'live0000001', 'live0000002'];
+  const lives = ['live0000001', 'live0000002'];
   const lengths = Object.fromEntries(ids.map((id) => [id, whole(45, 120)]));
   const kind = pick(['plain', 'own', 'joined', 'joined', 'parts', 'protected']);
   const page = { lengths, channel, recommends, autoplayOff: chance(0.2) || undefined, openDelay: whole(20, 250) };
@@ -74,6 +75,15 @@ function session(seed) {
   if (chance(0.3)) Object.assign(page, { leaves: ids.filter(() => chance(0.5)) }, pick([{ leavesBefore: 1 }, { closingAd: { seconds: whole(6, 15) } }]));
   // Some of what waits cannot be played.
   if (chance(0.15)) for (const id of [queued[1], channel?.flat().find((card) => card !== chosen)]) if (id) lengths[id] = 0;
+  // Playlists and mixes the client drives: one behind a card of the channel, and two sent to it.
+  page.lists = {};
+  for (const id of [...(channel && chance(0.4) ? [channel.flat().find((card) => !card.startsWith('live'))] : []), ...viewed.slice(2)]) {
+    const listId = `${id.startsWith('viewer') && chance(0.5) ? 'RD' : 'PL'}${id}`;
+    page.lists[listId] = [id, ...Array.from({ length: whole(1, 3) }, (_, i) => `${id.slice(0, 4)}list${id.slice(-2)}${i}`)];
+    if (id.startsWith('channel')) page.cards = { [id]: listId };
+  }
+  for (const id of Object.values(page.lists).flat()) lengths[id] ??= whole(45, 120);
+  ids.push(...Object.values(page.lists).flatMap((list) => list.slice(1)));
   const storage = {};
   const settings = { smartSpeed: { defaultRate: pick([1, 1, 1.5, 2]) },
     contentFilter: { enabled: true, fastForwardPlayerAds: chance(0.3) } };
@@ -103,11 +113,18 @@ function session(seed) {
   }
 
   const action = () => {
-    const name = pick(['enqueue', 'enqueue', 'end', 'end', 'end', 'next', 'seek', 'pause', 'resume', 'repeat', 'menu', 'reload',
+    const name = pick(['enqueue', 'enqueue', 'end', 'end', 'end', 'next', 'seek', 'pause', 'resume', 'repeat', 'menu', 'reload', 'previous', 'previous', 'offline', 'live',
       ...(page.joined ? [] : ['midroll']),
       'viewer', ...(kind === 'joined' ? ['joined', 'joined', 'joined'] : []), ...(kind === 'parts' ? ['marked', 'marked'] : [])]);
     if (name === 'enqueue') return queued.length ? { name, id: queued.shift() } : { name: 'resume' };
-    if (name === 'viewer') return viewed.length ? { name, id: viewed.shift(), sent: chance(0.3) || undefined } : { name: 'resume' };
+    // A live broadcast is a video chosen by the viewer too.
+    if (name === 'live') return lives.length ? { name: 'viewer', id: lives.shift(), sent: chance(0.3) || undefined } : { name: 'resume' };
+    if (name === 'offline') return { name, atEnd: chance(0.6) || undefined, ms: pick([300, 1500, 5500]) };
+    if (name === 'viewer' && viewed.length) {
+      const id = viewed.shift();
+      return { name, id, list: Object.keys(page.lists).find((list) => list.endsWith(id)), sent: chance(0.3) || undefined };
+    }
+    if (name === 'viewer') return { name: 'resume' };
     if (name === 'end') return { name, lead: pick([0, 0, 0.4]), paused: chance(0.2) || undefined };
     if (name === 'seek') return { name, share: next() };
     if (name === 'menu') return { name, keys: Array.from({ length: whole(1, 6) }, () => pick(['ArrowUp', 'ArrowDown', 'ArrowRight', 'Escape'])) };
@@ -172,8 +189,9 @@ await withBrowser(async (connection) => {
       const seen = broken.get(fault.rule) ?? [];
       broken.set(fault.rule, [...seen, tried.name]);
       if (seen.length) continue;
-      const again = await reduce(connection, tried, fault);
       console.log(`FAIL ${fault.rule}\n     ${tried.name} (${tried.kind}), step ${fault.step}: ${fault.detail}`);
+      const again = await reduce(connection, tried, fault);
+      console.log(`     ${tried.name}:`);
       console.log(`     fewest actions: ${JSON.stringify(again.steps)}`);
       console.log(again.last ? `     ${again.last.trace.join('\n     ')}` : `     did not fail when repeated\n     ${result.trace.join('\n     ')}`);
     }

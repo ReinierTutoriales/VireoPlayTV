@@ -569,11 +569,14 @@ export class ChannelSequence {
     const before = this.videos.length;
     if (before >= LIMIT) return false;
     // Under a video from outside the channel the client offers something else.
-    const rest = this.sources.length ? this.sources.flatMap((source) => source())
-      : this.whole && this.aside === null ? this.more() : [];
+    const add = (rest: readonly SequenceVideo[]): boolean => {
+      this.videos = unique([...this.videos, ...rest]);
+      return this.videos.length > before;
+    };
+    const { sources } = this;
     this.sources = [];
-    this.videos = unique([...this.videos, ...rest]);
-    return this.videos.length > before;
+    // The page can hold nothing but the row.
+    return add(sources.flatMap((source) => source())) || (this.whole && this.aside === null && add(this.more()));
   }
 }
 

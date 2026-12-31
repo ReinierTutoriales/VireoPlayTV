@@ -521,8 +521,12 @@ describe('TvCommandAdapter & FluxPlaybackQueue & FluxCaptions events', () => {
     playback.updateSession({ sessionId: s1.snapshot.sessionId, phase: 'ended' });
     expect(opened).toEqual(['vid_aaaaaaa']);
 
+    playback.startSession({ videoId: 'vid_aaaaaaa', durationSec: 100 });
     expect(queue.next()).toBe(true);
     expect(opened).toEqual(['vid_aaaaaaa', 'vid_bbbbbbb']);
+    // Another video is on: going back from it is not the queue's.
+    expect(queue.previous()).toBe(false);
+    playback.startSession({ videoId: 'vid_bbbbbbb', durationSec: 100 });
     expect(queue.previous()).toBe(true);
     expect(opened).toEqual(['vid_aaaaaaa', 'vid_bbbbbbb', 'vid_aaaaaaa']);
     queue.dispose();

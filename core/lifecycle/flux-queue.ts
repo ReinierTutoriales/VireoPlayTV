@@ -14,6 +14,8 @@ const MAX_QUEUE_ITEMS = 100;
 export class FluxPlaybackQueue {
   private readonly items: QueuedVideoItem[] = [];
   private currentIndex = -1;
+  /** Entries that played right after the one before them. */
+  private readonly chained = new WeakSet<QueuedVideoItem>();
   private lastEndedSessionId = 0;
   private sub: DisposeFn | null = null;
 
@@ -37,7 +39,9 @@ export class FluxPlaybackQueue {
   private openAt(index: number): boolean {
     const item = this.items[index];
     if (!item) return false;
+    const follows = index > this.currentIndex && this.isPlaying();
     if (!this.onOpenVideo(item)) return false;
+    if (follows) this.chained.add(item);
     this.currentIndex = this.items.indexOf(item);
     return true;
   }
@@ -90,8 +94,16 @@ export class FluxPlaybackQueue {
     return this.openAt(this.currentIndex + 1);
   }
 
+  /** Back from one entry to the one before. From any other video, going back is the client's. */
   public previous(): boolean {
-    return this.openAt(this.currentIndex - 1);
+    const item = this.items[this.currentIndex];
+    return item !== undefined && this.chained.has(item) && this.isPlaying() && this.openAt(this.currentIndex - 1);
+  }
+
+  /** Whether the video on screen is the queue's current entry. */
+  private isPlaying(): boolean {
+    const item = this.items[this.currentIndex];
+    return item !== undefined && item.videoId === this.playback.getSnapshot().videoId;
   }
 
   public dispose(): void {

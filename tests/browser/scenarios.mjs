@@ -423,6 +423,72 @@ export const scenarios = [
     expect: { first: true, second: true, undone: true },
   },
   {
+    name: 'ad: before a live broadcast it is passed over, and nothing of the broadcast is',
+    page: { preroll: { live0000001: { seconds: 15 } } },
+    run: `
+      await host.playing('requested00');
+      host.open('live0000001');
+      await host.until(() => host.video().duration === 15);
+      const passed = await host.until(() => host.video().duration === 40, 3000);
+      await host.wait(1200);
+      return { passed, at: host.video().currentTime < 5 };`,
+    expect: { passed: true, at: true },
+  },
+  {
+    name: "channel: the next key inside an album goes on with it, and the channel follows",
+    page: { channel: ['channel0001', 'channel0002'], lists: { PLalbum0001: ['channel0001', 'albumsong02'] }, cards: { channel0001: 'PLalbum0001' } },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      host.key('MediaTrackNext');
+      await host.playing('albumsong02');
+      await host.wait(150);
+      await host.seekFromEnd(0);
+      await host.playing('channel0002');
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:albumsong02', 'host:recommend00', 'channel0002'],
+  },
+  {
+    name: 'queue: the previous key goes back to the video before, not to an older entry',
+    run: `
+      await host.playing('requested00');
+      await host.queue('queued00001', 'queued00002');
+      for (const id of ['requested00', 'queued00001']) {
+        await host.playing(id);
+        await host.wait(150);
+        await host.seekFromEnd(0);
+      }
+      await host.playing('queued00002');
+      host.open('viewer00001');
+      await host.playing('viewer00001');
+      host.key('MediaTrackPrevious');
+      await host.playing('queued00002');
+      await host.wait(150);
+      host.key('MediaTrackPrevious');
+      await host.playing('queued00001');
+      return host.opened();`,
+    expect: ['queued00001', 'queued00002', 'viewer:viewer00001', 'viewer:queued00002', 'queued00001'],
+  },
+  {
+    name: 'channel: a video sent from a phone ends it, also just after using the menu',
+    page: { channel: ['channel0001', 'channel0002'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      host.open('viewer00001');
+      await host.playing('viewer00001');
+      await host.wait(150);
+      await host.seekFromEnd(0);
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:viewer00001', 'host:recommend00'],
+  },
+  {
     name: 'FluxSkip: a part is skipped again after going back before it',
     settings: ALWAYS_SKIP,
     segments: { requested00: [SEGMENT(10, 30)] },

@@ -14,6 +14,13 @@
   let ad = null;
   let afterAd = null;
   let contentSource = null;
+  /** The playlist or mix on screen, with what is left of it: the client drives it. */
+  let list = null;
+  /** What the client has shown, for its previous key. */
+  const shown = [];
+  let online = true;
+  /** What waits for the network. */
+  let waiting = null;
 
   /** Silence, with its length in the last sample so that equal lengths still differ in address. */
   function silence(seconds) {
@@ -38,11 +45,12 @@
   }
 
   /** The client's own next video; with `recommends`, one it has not opened. */
-  const recommended = () => scenario.recommends?.find((id) => !log.opened.includes(`host:${id}`)) ?? 'recommend00';
+  const recommended = () => list?.rest[0] ?? scenario.recommends?.find((id) => !log.opened.includes(`host:${id}`)) ?? 'recommend00';
   const lengthOf = (id) => lengths[id] ?? 40;
   const authorOf = (id) => scenario.suggested?.find(([known]) => known === id)?.[1] ?? scenario.author ?? '';
   /** The breaks joined to the video: `joined` itself, or each of its `spots`. */
   const spots = scenario.joined ? scenario.joined.spots ?? [scenario.joined] : [];
+  const isLive = (id) => id.startsWith('live');
   const mark = (on) => player.classList.toggle('ad-showing', on);
 
   function play(seconds, at = 0) {
@@ -55,11 +63,19 @@
 
   function playVideo(id, at = 0) {
     ad = null;
-    if (lengthOf(id) === 0) { // An unavailable video: the error page, with no media at all.
-      if (scenario.leavesErrorAfter) setTimeout(() => open(recommended(), 'host'), scenario.leavesErrorAfter);
+    if (!online) {
+      // The media of the video before is gone and nothing arrives until the network is back.
+      video.removeAttribute('src');
+      video.load();
+      waiting = () => playVideo(id, at);
       return;
     }
-    play(lengthOf(id) + spots.reduce((sum, { seconds }) => sum + seconds, 0), at);
+    if (lengthOf(id) === 0) { // An unavailable video: the error page, with no media at all.
+      if (scenario.leavesErrorAfter) setTimeout(() => goOn(), scenario.leavesErrorAfter);
+      return;
+    }
+    // Ads joined to a live broadcast are not simulated.
+    play(lengthOf(id) + (isLive(id) ? 0 : spots.reduce((sum, { seconds }) => sum + seconds, 0)), at);
     contentSource = video.src;
     if (scenario.staleMark) return;
     mark(false);
@@ -73,16 +89,27 @@
     play(seconds);
   }
 
-  function open(id, from = 'command') {
+  function open(id, from = 'command', listId = null) {
+    const ids = scenario.lists?.[listId];
+    list = ids ? { id: listId, rest: ids.slice(ids.indexOf(id) + 1) } : null;
+    waiting = null;
+    // One replaced before it showed is not a place to go back to.
+    if (shown.length && shown.at(-1).id !== current) shown.pop();
+    shown.push({ id, listId });
     log.opened.push(from === 'command' ? id : `${from}:${id}`);
     // The route changes first; the player goes on with the earlier media for a moment.
-    location.hash = `#/watch?v=${id}`;
+    location.hash = `#/watch?v=${id}${listId ? `&list=${listId}` : ''}`;
     setTimeout(() => {
       current = id;
       const preroll = scenario.preroll?.[id];
       if (preroll) playAd(preroll, () => playVideo(id));
       else playVideo(id);
     }, scenario.openDelay ?? 120);
+  }
+
+  /** What the client opens by itself: the next of its list, or a recommendation. */
+  function goOn() {
+    open(recommended(), 'host', list?.rest.length ? list.id : null);
   }
 
   function onEnded() {
@@ -94,7 +121,7 @@
       return;
     }
     log.hostEnds += 1;
-    if (!scenario.autoplayOff) open(recommended(), 'host');
+    if (!scenario.autoplayOff || list?.rest.length) goOn();
   }
 
   /** Suggestions under the video: each one an ID and the channel its card names. */
@@ -116,21 +143,23 @@
     const next = document.createElement('button');
     next.id = 'next';
     next.__instance = { props: { data: { icon: { iconType: 'SKIP_NEXT' } } } };
-    next.addEventListener('keydown', (event) => { if (event.key === 'Enter') open(recommended(), 'host'); });
+    next.addEventListener('keydown', (event) => { if (event.key === 'Enter') goOn(); });
     page.append(row, next);
     document.body.append(page);
   }
 
   const tile = (id) => {
     const element = document.createElement('ytlr-tile-renderer');
-    element.textContent = '3:20';
+    const listId = scenario.cards?.[id];
+    element.textContent = listId ? '12 videos' : '3:20';
     element.tabIndex = 0;
     element.__instance = { props: { data: {
       header: { tileHeaderRenderer: { thumbnailOverlays: [
-        { thumbnailOverlayTimeStatusRenderer: id.startsWith('live') ? { text: { simpleText: 'LIVE' }, style: 'LIVE' }
+        { thumbnailOverlayTimeStatusRenderer: listId ? { text: { simpleText: '12 videos' }, style: 'DEFAULT' }
+          : isLive(id) ? { text: { simpleText: 'LIVE' }, style: 'LIVE' }
           : { text: { simpleText: '3:20' }, style: 'DEFAULT' } }] } },
       metadata: { tileMetadataRenderer: { title: { simpleText: id } } },
-      onSelectCommand: { watchEndpoint: { videoId: id } },
+      onSelectCommand: { watchEndpoint: { videoId: id, ...(listId ? { playlistId: listId } : {}) } },
     } } };
     return element;
   };
@@ -163,7 +192,7 @@
       player.setPlaybackQualityRange = (min, max) => { log.ranges.push(`${min}..${max}`); };
     }
     player.getPlayerResponse = () => (log.answersRead += 1, {
-      videoDetails: { videoId: current, ...(scenario.live ? { isLive: true } : {}), ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(lengthOf(current)), author: authorOf(current) },
+      videoDetails: { videoId: current, ...(scenario.live || isLive(current) ? { isLive: true } : {}), ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(isLive(current) ? 0 : lengthOf(current)), author: authorOf(current) },
       playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
       ...(scenario.playerConfig ? { playerConfig: scenario.playerConfig } : {}),
       ...(scenario.protected?.includes(current) ? { streamingData: { licenseInfos: [{}] } } : {}),
@@ -175,7 +204,7 @@
         if (ad || leaving === current || !scenario.leaves.includes(current) || video.src !== contentSource ||
             !(video.duration - video.currentTime <= (scenario.leavesBefore ?? 0.6))) return;
         leaving = current;
-        const next = () => open(scenario.leavesTo ?? recommended(), 'host');
+        const next = () => (scenario.leavesTo ? open(scenario.leavesTo, 'host') : goOn());
         if (scenario.closingAd) playAd(scenario.closingAd, next);
         else next();
       });
@@ -189,7 +218,7 @@
     if (scenario.joined) {
       // An ad inside the video's own source, which the player reports while it plays.
       const { at, seconds } = scenario.joined;
-      const inside = () => spots.some((spot) => video.currentTime >= spot.at && video.currentTime < spot.at + spot.seconds - 0.05);
+      const inside = () => !isLive(current) && spots.some((spot) => video.currentTime >= spot.at && video.currentTime < spot.at + spot.seconds - 0.05);
       video.addEventListener('timeupdate', () => mark(inside()));
       if (scenario.joined.videoClock) {
         player.getAdState = () => inside() ? 1 : 0;
@@ -200,11 +229,19 @@
       if (!scenario.joined.undeclared) player.getProgressState = () => (inside() ? { current: video.currentTime - at, duration: seconds } : {});
     }
     video.addEventListener('ended', onEnded);
+    // The client's own next key inside a list, and its previous one, when nobody took them.
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'MediaTrackNext' && !event.defaultPrevented && list?.rest.length) open(list.rest[0], 'viewer', list.id);
+      if (event.key !== 'MediaTrackPrevious' || event.defaultPrevented || shown.length < 2) return;
+      shown.pop();
+      const { id, listId } = shown.pop();
+      open(id, 'viewer', listId);
+    });
     window._yttv = { main: { instance: { resolveCommand(command) {
       const id = command?.watchEndpoint?.videoId;
       if (id) {
         if (scenario.refuse) throw new Error('refused');
-        open(id);
+        open(id, 'command', command.watchEndpoint.playlistId ?? null);
       }
       return true;
     } } } };
@@ -226,7 +263,17 @@
     wait,
     until,
     recommended,
-    open: (id) => open(id, 'viewer'),
+    open: (id, listId) => open(id, 'viewer', listId),
+    /** The network goes away and comes back. What had loaded goes on playing. */
+    network(on) {
+      online = on;
+      Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => online });
+      window.dispatchEvent(new Event(on ? 'online' : 'offline'));
+      if (on) {
+        waiting?.();
+        waiting = null;
+      }
+    },
     video: () => video,
     adShowing: () => player.classList.contains('ad-showing'),
     /** Until the video itself plays: its own length, no ad and time going on. */
@@ -364,7 +411,7 @@
         .find((element) => element.__instance.props.data.onSelectCommand.watchEndpoint.videoId === id);
       card.focus();
       this.key('Enter');
-      open(id, 'viewer');
+      open(id, 'viewer', scenario.cards?.[id]);
     },
     /** The videos opened after the first one. */
     opened: () => log.opened.slice(1),
