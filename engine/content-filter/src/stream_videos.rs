@@ -150,10 +150,12 @@ impl VideoLog {
     fn replace_break(&self, found: Break, stream: u32) {
         let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
         if let Some(at) = position(breaks, &found.id, true, stream) {
-            // Responses can arrive out of order. A forecast cannot supersede an
-            // explicit end for this placement, even if its segment arrives later.
+            // Responses can arrive out of order, and going back asks for the first segments again. A
+            // forecast cannot supersede the end of the same placement. Each segment rounds its own
+            // start, so two of them can differ.
             let known = &breaks[at].0;
-            if known.finished && !found.finished && known.start_ms == found.start_ms {
+            if known.finished && !found.finished && known.start_ms.abs_diff(found.start_ms) <= 1000
+            {
                 return;
             }
             breaks.remove(at);
@@ -480,8 +482,8 @@ fn read_breaks(list: &[u8], log: &VideoLog, stream: u32) {
     }
 }
 
-/// Notes where each stitched ad is. An explicit end takes precedence over an estimate. Only the picture's list places them, and only when the address tells which
-/// playback is the video.
+/// Notes where each stitched ad is; its end, once told, counts over an estimate. Only the picture's
+/// list places them, and only when the address tells which playback is the video.
 fn read_ads(message: &[u8], log: &VideoLog, stream: u32, playback: &str) {
     if playback.is_empty() {
         return;
@@ -965,15 +967,98 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_ad_cannot_reach_back_into_the_title_in_the_same_segment() {
-        let text = "Stitched-Video-Id: title,ad,\r\nStitched-Video-Duration-Us: 2000000,3000000,\r\nStitched-Video-Start-Time-Within-Ad-Us: 0,2000000,";
-        assert_eq!(intervals(&[(1000, text)]), "");
+    fn wrong_offsets_neither_reach_into_the_title_nor_lose_the_ad() {
+        let read = |lengths: &str, offsets: &str| {
+            let ids = if lengths.matches(',').count() == 2 {
+                "title,ad,"
+            } else {
+                "one,title,ad,"
+            };
+            intervals(&[(
+                1000,
+                &format!(
+                    "Stitched-Video-Id: {ids}\r\nStitched-Video-Duration-Us: {lengths}\r\n\
+                     Stitched-Video-Start-Time-Within-Ad-Us: {offsets}"
+                ),
+            )])
+        };
+        // After the title, with one offset missing, with none that can be read.
+        for offsets in ["0,2000000,", "0,", "0,2000000,0,", "x,-1,"] {
+            assert_eq!(read("2000000,3000000,", offsets), "3000+3000");
+        }
+        // The ad that opens the segment counts too, and its own offset is before the timeline here.
+        assert_eq!(
+            read("1000000,1000000,3000000,", "0,0,2000000,"),
+            "3000+3000 1000+1000"
+        );
+        assert_eq!(
+            read("1000000,1000000,3000000,", "9000000,0,0,"),
+            "3000+3000 1000+1000"
+        );
+        assert_eq!(
+            read("1000000,1000000,3000000,", "400000,0,0,"),
+            "3000+3000 600+1400"
+        );
     }
 
     #[test]
-    fn a_partial_offset_list_cannot_place_an_ad() {
-        let text = "Stitched-Video-Id: title,ad,\r\nStitched-Video-Duration-Us: 2000000,3000000,\r\nStitched-Video-Start-Time-Within-Ad-Us: 0,";
-        assert_eq!(intervals(&[(1000, text)]), "");
+    fn random_segments_give_every_ad_and_no_title() {
+        let mut seed = 11u32;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 8) as usize % below
+        };
+        for _ in 0..4000 {
+            let start_us = 20_000_000;
+            let mut at = start_us;
+            let (mut ids, mut lengths, mut offsets) = (String::new(), String::new(), String::new());
+            let (mut ads, mut titles) = (Vec::new(), Vec::new());
+            for piece in 0..1 + next(5) {
+                let length = [next(3), next(3000), next(900_000)][next(3)];
+                let title = next(3) == 0;
+                ids += &if title {
+                    "title,".to_owned()
+                } else {
+                    format!("ad{piece},")
+                };
+                lengths += &format!("{length},");
+                // Right, wrong or missing.
+                let offset = [0, next(9_000_000)][next(2)];
+                if next(12) > 0 {
+                    offsets += &format!("{offset},");
+                }
+                let list = if title { &mut titles } else { &mut ads };
+                list.push((at, at + length));
+                at += length;
+            }
+            let text = format!(
+                "Stitched-Video-Id: {ids}\r\nStitched-Video-Duration-Us: {lengths}\r\n\
+                 Stitched-Video-Start-Time-Within-Ad-Us: {offsets}"
+            );
+            let found: Vec<(usize, usize)> = intervals(&[(20_000, &text)])
+                .split_whitespace()
+                .map(|range| {
+                    let (start, length) = range.split_once('+').unwrap();
+                    let start = start.parse::<usize>().unwrap();
+                    (
+                        start * 1000,
+                        (start + length.parse::<usize>().unwrap()) * 1000,
+                    )
+                })
+                .collect();
+            for (start, end) in titles {
+                assert!(
+                    found
+                        .iter()
+                        .all(|f| f.1 <= start || end <= f.0 || start == end),
+                    "{text}"
+                );
+            }
+            for (start, end) in ads.into_iter().filter(|(start, end)| end - start >= 2000) {
+                let (start, end) = (start.next_multiple_of(1000), end / 1000 * 1000);
+                assert!(found.iter().any(|f| f.0 <= start && f.1 == end), "{text}");
+            }
+        }
     }
 
     #[test]
@@ -984,6 +1069,11 @@ pub(crate) mod tests {
         reader.read(&place(2, "a", 65_000, (5000, 3000), 15_000, true));
         reader.read(&place(2, "a", 60_000, (0, 5000), 15_000, false));
         assert_eq!(breaks(&log), [(60_000, 8000)]);
+        // Each segment rounds its own start.
+        for start in [59_999, 60_001] {
+            reader.read(&place(2, "a", start, (0, 5000), 15_000, false));
+            assert_eq!(breaks(&log), [(60_000, 8000)]);
+        }
         reader.read(&place(2, "a", 90_000, (0, 5000), 15_000, false));
         assert_eq!(breaks(&log), [(90_000, 15_000)]);
     }
@@ -1027,8 +1117,6 @@ pub(crate) mod tests {
             "Stitched-Video-Id: other,\r\nStitched-Video-Duration-Us: x,",
             "Stitched-Video-Id: other,\r\nStitched-Video-Duration-Us: 1,2,",
             "Stitched-Video-Id: one,two,\r\nStitched-Video-Cpn: a,\r\nStitched-Video-Duration-Us: 1,2,",
-            "Stitched-Video-Id: other,\r\nStitched-Video-Duration-Us: 5000000,\r\n\
-             Stitched-Video-Start-Time-Within-Ad-Us: 9000000,",
             "",
         ] {
             assert_eq!(intervals(&[(1000, text)]), "", "{text}");

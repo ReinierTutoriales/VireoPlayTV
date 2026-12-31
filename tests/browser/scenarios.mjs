@@ -200,9 +200,11 @@ export const scenarios = [
       const again = [];
       for (const lead of [0.4, 0]) {
         await host.seekFromEnd(lead);
-        await host.wait(900);
-        again.push(host.video().currentTime < 5 && !host.video().paused);
+        // Chromium itself pauses about 1 in 100 videos restarted twice, half a second later, also
+        // without the bundle. So this looks for the restart, not for the state after a fixed time.
+        again.push(await host.until(() => host.video().currentTime > 0.05 && host.video().currentTime < 5 && !host.video().paused));
       }
+      await host.wait(900);
       return { pressed, again, opened: host.opened() };`,
     expect: { pressed: true, again: [true, true], opened: [] },
   },

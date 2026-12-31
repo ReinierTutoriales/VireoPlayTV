@@ -379,7 +379,6 @@ impl SegmentText {
         let agree = |list: &[String]| list.is_empty() || list.len() == pieces;
         if pieces == 0
             || self.lengths_us.len() != pieces
-            || !agree(&self.before_us)
             || !agree(&self.ids)
             || !agree(&self.playbacks)
             || (self.ids.is_empty() && playback.is_empty())
@@ -397,17 +396,15 @@ impl SegmentText {
             let until = at.saturating_add(length).min(end);
             let video = id.is_some_and(|id| *id == s.title)
                 || of.is_some_and(|of| !playback.is_empty() && of == playback);
-            let before = match self.before_us.get(i) {
-                Some(before) => before.parse::<u64>().ok()?,
-                None => 0,
-            };
             if !video && until > at {
-                // Only the first piece can continue from a previous segment.
-                // Never let a later offset reclaim time already assigned to the title.
-                if i > 0 && before != 0 {
-                    return None;
-                }
-                let start_ms = at.checked_sub(before)?.div_ceil(1000);
+                // Only what opens the segment can continue from a previous one: a later offset would
+                // reclaim time of the pieces before it. The lengths place the piece without the
+                // offsets, so wrong ones only leave the ad starting here.
+                let before = (at == s.start * 1000 && self.before_us.len() == pieces)
+                    .then(|| self.before_us[i].parse::<u64>().ok())
+                    .flatten();
+                let start = at.checked_sub(before.unwrap_or(0)).unwrap_or(at);
+                let start_ms = start.div_ceil(1000);
                 let end_ms = until / 1000;
                 if start_ms < end_ms {
                     ads.push((name, start_ms, end_ms));

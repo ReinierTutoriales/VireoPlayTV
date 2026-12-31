@@ -21,4 +21,4 @@ For joined ads, replay the same id after a seek with time reserved for another b
 When testing an ad clock, include a player returning the entire video duration and a setter that silently ignores the seek. Check both statistics and the next ad selected.
 
 For EMSG, check both the simulated bridge and the native reader. The simulation must include the title record and merged interval. Verify merging with separate UMP fragments in the native path and keep a negative case with a gap between segments.
-For MP4 and WebM lists test submillisecond pieces, inconsistent offsets and an old forecast arriving after the final part 71 placement. Repeat with a later placement of the same id.
+For MP4 and WebM lists test submillisecond pieces, inconsistent offsets and an old forecast arriving after the final part 71 placement. Repeat with a later placement of the same id and with a start one millisecond away. Check each case both ways: no title inside an ad, and no ad lost.

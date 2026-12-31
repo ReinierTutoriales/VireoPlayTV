@@ -2,6 +2,29 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## Review of the audit of 0.1.30 (a534c99)
+
+The five cases were run against the published code (`64e3252`) in a release build, and all five came out of the reader. What each could do on a TV depends on the page, which jumps only while the player shows an ad, to the end of an interval that holds the current time and is no longer than the time added to the video, with a margin of 2 s:
+
+| Case | In 0.1.30 |
+|---|---|
+| Forecast after the end of an ad | Real. The jump could pass up to the difference between forecast and end, if the break had more ads to make room for it and no segment told the end. |
+| Offset that reaches into the title | Only the start was wrong. The jump goes to the end, so it needs the player to keep its ad mark over the video before that ad. |
+| Bounds inverted below a millisecond | No effect. The release build wraps instead of failing, and the page refuses a length of 20 digits. |
+| Incomplete offset list | No fault: 0.1.30 placed that ad right, by its length. |
+| Unknown event versions, stray WebM text | Accepted, but needs data that no known server sends. |
+
+**Three of the corrections were corrected in turn.**
+
+- An incomplete offset list, or an offset after the first piece, dropped every ad of the segment, so ads that 0.1.30 passed over would have played. The lengths alone place each piece. Now a wrong offset is ignored and the ad stays.
+- The protection of a known end compared starts to the millisecond. Each segment rounds its own, so a difference of 1 ms brought the fault back. It now allows a second, as the break marks do.
+
+**Why our tests missed them.** The random streams only checked that a stream reads the same however it is cut, and the lists in them were always coherent. `random_segments_give_every_ad_and_no_title` now builds 4000 segments with wrong or missing offsets and pieces under a millisecond, and checks the result against the truth both ways.
+
+**The repeat session** is no fault of the app. It was reproduced with a trace: the video restarts and plays, and Chromium pauses it 0.3 to 1 s later, with no call to `pause()` and no end. With a page of three lines instead of the bundle it happens too, 7 times in 876; with the bundle, once in 596. The session now looks for the restart instead of the state after 900 ms. Whether the engine of the TV does the same is not known: repeat a short video there and see that it goes on.
+
+**Checks.** 133 Rust tests, Clippy, 571 TypeScript tests, types, lint, docs, 68 whole Chromium sessions twice, and 12 embedded-ad sessions with the x86-64 and the emulated ARMv7 module. **Not verified:** Cobalt build with these changes, TV.
+
 ## FluxShield audit after the 0.1.30 release
 
 The published tag and the successful [Cobalt build](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52773598487) point to `64e3252`. Its blocker matches `267a000`. The fixes below are newer and require a new native build.
@@ -17,7 +40,7 @@ The published tag and the successful [Cobalt build](https://github.com/ReinierTu
 
 Rust formatting, release Clippy with warnings denied, 133 debug and release tests, the module ABI checks, 571 TypeScript tests, and 12 embedded native Chromium sessions passed. No new ARMv7 emulation or physical TV result is claimed. Check the first content frame after a mixed segment, seeking into a break, repeated ads, remote navigation and sustained 4K playback on the target hardware.
 
-The general Chromium suite finished 67/68 on each of two runs. The first quality scenario sent waiting while the element was still seeking at 300 ms. It now waits for playback to advance and passed alone and on the second run. In that second run the repeat-with-queue scenario missed its second restart within the observation window. It passed on the first run and in isolation. This intermittent result remains open. No production quality or queue logic changed.
+The general Chromium suite finished 67/68 on each of two runs. The first quality scenario sent waiting while the element was still seeking at 300 ms. It now waits for playback to advance and passed alone and on the second run. In that second run the repeat-with-queue scenario missed its second restart within the observation window. It passed on the first run and in isolation. This intermittent result is explained in the section above. No production quality or queue logic changed.
 
 ## Real segment format, part 71, one copy and random playback after 8bea4e6
 
