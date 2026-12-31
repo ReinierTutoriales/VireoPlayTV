@@ -1474,7 +1474,13 @@ function startTvRuntime(
     const repeated = left && runtime.isRepeating();
     const sibling = left ? sameChannel()[0] : undefined;
     const strayed = channel.follow(route, id, left);
-    if (!id || !(left || strayed)) return;
+    const queued = left && runtime.queue.getPending().length > 0;
+    // Inside a list or a mix the client goes on by itself, and nothing of ours is waiting.
+    if (!id || !(repeated || queued || strayed || sibling)) return;
+    log('playback.clientWentOn', {
+      ended: Date.now() - endedAt <= CLIENT_NEXT_MS,
+      next: repeated ? 'repeat' : queued ? 'queue' : strayed ? 'channel' : 'suggested',
+    });
     // The client is still inside its own navigation: a second one now would be mixed with it.
     setTimeout(() => {
       if (signal.aborted || watchId(new URL(view.location.href)) !== id) return;

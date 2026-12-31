@@ -22,6 +22,7 @@ Owner report: queues and channels still do not go on naturally. Base `4f445e5`. 
 - **Kept.** A video chosen with OK at the very end, and one sent in the middle of another, are not replaced. Both have a session.
 - **Checks.** 11 new sessions in `npm run test:sessions`, 9 of which fail on `4f445e5`; two new unit tests, two changed for the new order.
 - **Not verified.** No TV and no access to YouTube from here. That the real client leaves in these ways is an inference from its behavior as reported, not a capture. For an instant the client's choice is in the address before ours replaces it.
+- **On a TV.** `adb logcat -s VireoPlay`: each time the client goes on by itself with something of ours waiting there is a line `playback.clientWentOn`, with what takes over (`repeat`, `queue`, `channel` or `suggested`). No video is named.
 - **Limit.** Only what the client has loaded is followed. Once the page and the suggestions of the channel have played, playback stops, although the channel can have more videos.
 
 ## Review of the audit of 0.1.30 (a534c99)
