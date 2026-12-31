@@ -33,6 +33,7 @@ export class FluxDiscovery {
     this.session = -1;
     this.seconds = 0;
     this.loading = undefined;
+    void this.load();
   }
 
   public load(): Promise<void> {

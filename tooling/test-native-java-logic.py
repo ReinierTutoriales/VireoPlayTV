@@ -996,6 +996,7 @@ public class AuthorizationTest {
   static final long VIREOPLAY_AUTHORIZATION_WAIT_MS = 400;
   final Object mVireoPlayAuthorizedLock = new Object();
   volatile String mVireoPlayAuthorizedUrl;
+  long mVireoPlayAuthorizationSeq;
   WebContents mVireoPlayObservedWebContents = new WebContents();
   WebContents active = mVireoPlayObservedWebContents;
   volatile boolean finishing;
@@ -1017,12 +1018,15 @@ public class AuthorizationTest {
       check("https://www.youtube.com/tv".equals(t.getVireoPlayAuthorizedUrl()), "TV document");
       check(t.uiThread.submit(t::getVireoPlayAuthorizedUrl).get() != null, "also from the UI thread");
 
-      // Sign-in, another page of the site, and back.
+      // Sign-in, another page of the site, and back. Must refuse promptly once UI checks, not wait out the timeout.
       for (GURL other : new GURL[] {page("accounts.google.com", "/tv"), page("www.youtube.com", "/watch"),
           page("www.youtube.com", "/tvs"), new GURL("http", "www.youtube.com", "", "/tv"),
           new GURL("https", "www.youtube.com", "8443", "/tv"), null}) {
         t.commit(other);
+        long refusedAt = System.nanoTime();
         check(t.getVireoPlayAuthorizedUrl() == null, "refused " + other);
+        long refusedMs = (System.nanoTime() - refusedAt) / 1_000_000;
+        check(refusedMs < 200, "refused promptly " + other + " (" + refusedMs + "ms)");
       }
 
       // The page calls first; the UI thread is busy and sees the navigation later.

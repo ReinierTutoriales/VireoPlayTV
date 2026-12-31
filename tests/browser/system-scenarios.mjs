@@ -1161,6 +1161,7 @@ export const system = [
       for (let cycle = 0; cycle < 3; cycle += 1) {
         await host.seekFromEnd(0.9);
         await host.until(() => host.opened().length > cycle * 2 + 1, 3000);
+        await host.until(() => host.video().currentTime < 5, 3000);
         cycles.push(await host.playing('requested00'));
         await host.wait(150);
       }

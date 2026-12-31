@@ -19,7 +19,10 @@ function storedData(area: Pick<Storage, 'getItem'>, key: string): unknown {
 /** The account in use, by the client's own record; undefined for a guest or when it is unknown. */
 function clientAccount(area: Pick<Storage, 'getItem'>): string | undefined {
   const identity = storedData(area, IDENTITY);
-  const account = isRecord(identity) ? identity['effectiveObfuscatedGaiaId'] : undefined;
+  if (!isRecord(identity)) return undefined;
+  const type = identity['identityType'];
+  if (type === 'GUEST' || type === 'SIGNED_OUT' || type === 'INCOGNITO') return undefined;
+  const account = identity['effectiveObfuscatedGaiaId'];
   return typeof account === 'string' && account ? account : undefined;
 }
 

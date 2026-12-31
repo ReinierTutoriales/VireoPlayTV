@@ -101,7 +101,10 @@ function session(seed) {
   const storage = {};
   const settings = { smartSpeed: { defaultRate: pick([1, 1, 1.5, 2]) },
     contentFilter: { enabled: true, fastForwardPlayerAds: chance(0.3) } };
-  if (page.autoplayOff) storage['yt.leanback.default::AUTONAV_FOR_SIGN_OUT'] = '{"data":false}';
+  if (page.autoplayOff) {
+    storage['yt.leanback.default::AUTONAV_FOR_SIGN_OUT'] = '{"data":false}';
+    storage['yt.leanback.default::AUTONAV_FOR_LIVING_ROOM'] = '{"data":{"111":false,"222":false,"333":false,"444":false}}';
+  }
   const ad = () => ({ seconds: whole(6, 20), unmarkOn: pick(['ended', 'seeked', 'pause', 'timeupdate']) });
   let segments;
   if (kind === 'own') page.preroll = Object.fromEntries(ids.filter(() => chance(0.4)).map((id) => [id, ad()]));

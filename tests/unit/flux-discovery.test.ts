@@ -98,7 +98,8 @@ describe('FluxDiscovery', () => {
     await Promise.all([reading, discovery.load()]);
     expect(['11111111111', '22222222222', '33333333333'].map((id) => discovery.isRepeat(id))).toEqual([false, true, false]);
     discovery.setViewer('a');
-    await discovery.load();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(discovery.isRepeat('11111111111')).toBe(true);
     // Clearing is for the whole TV.
     await discovery.clear();

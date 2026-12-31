@@ -22,7 +22,12 @@ describe('who uses the client', () => {
   });
 
   it('is the guest without a known account', () => {
-    for (const identity of [undefined, '{', '7', { data: [] }, { data: {} }, account(''), { data: { effectiveObfuscatedGaiaId: 7 } }]) {
+    for (const identity of [
+      undefined, '{', '7', { data: [] }, { data: {} }, account(''), { data: { effectiveObfuscatedGaiaId: 7 } },
+      { data: { identityType: 'GUEST', effectiveObfuscatedGaiaId: '111' } },
+      { data: { identityType: 'SIGNED_OUT', effectiveObfuscatedGaiaId: '111' } },
+      { data: { identityType: 'INCOGNITO', effectiveObfuscatedGaiaId: '111' } },
+    ]) {
       expect(viewer(identity)).toBe('guest');
     }
   });

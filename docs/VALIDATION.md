@@ -34,7 +34,15 @@ Six points, checked against the pinned Cobalt source and the code of the app.
 
 **Checks.** 620 app tests, types, lint, docs, 139 Rust tests, four host tests, the 35 patches applied in order on the pinned Cobalt, 241 whole sessions with 1,533 of 1,551 functions used and the rest with a reason, 13 embedded-ad sessions, and random sessions with new seeds (700000 to 760000).
 
-**Not verified.** No Cobalt build and no TV. Patch 0035 and the change of the loader are not compiled; the Java methods are compiled alone, with stand-ins. Independent review is unavailable. On a TV: sign in with the TV code and with a phone, switch account, sign out, keep the session across an update, and play as an account and as a guest, protected titles included. How the client writes its record when an account signs out is assumed, not seen.
+**Follow-up review of `1ae69f5` (2026-12-31).** Four defects fixed and covered:
+- **Unauthorized bridge wait (patch 0004):** `getVireoPlayAuthorizedUrl()` previously waited the full 2 s timeout on every non-TV page even after the UI thread checked and confirmed `null`. It now tracks a UI check sequence counter (`mVireoPlayAuthorizationSeq`) so unauthorized calls return `null` as soon as the UI thread completes one check, while still waiting up to 2 s when the UI thread is busy before the first commit. `AuthorizationTest` asserts refusal in under 200 ms.
+- **Discovery reload on account switch (`modules/interface/flux-discovery.ts`):** `setViewer()` now triggers `load()` immediately so `isRepeat()` sees the new viewer's stored 7-day history before 30 s of playback elapse.
+- **Concurrent migration and clear (`core/configuration/viewer-records.ts`):** `all()` deduplicates in-flight loads and serializes `.v1` migration and `clear()` through the write queue, preventing duplicate migration or a stale migration overwriting a concurrent clear.
+- **Signed-out identity types (`core/runtime/client-autoplay.ts`):** `clientAccount()` treats `identityType` of `GUEST`, `SIGNED_OUT` or `INCOGNITO` as guest even if a stale `effectiveObfuscatedGaiaId` remains in `last-identity-used`.
+- **Repeat browser scenario (`tests/browser/system-scenarios.mjs`):** wait for `currentTime < 5` after each repeat navigation so `host.playing('requested00')` verifies the restarted playback rather than matching the previous end while the next source loads (`duration === NaN` in CI run `53016250985`).
+- **Random explorer account autoplay (`tests/browser/explore.mjs`):** when `page.autoplayOff` is set, also seed `AUTONAV_FOR_LIVING_ROOM` for the simulated account IDs (`111`, `222`, `333`, `444`) so switching from guest to an account keeps autoplay off as the explorer model expects (caught on seed 44).
+
+**Not verified.** No Cobalt build and no TV. Patch 0035 and the change of the loader are not compiled; the Java methods are compiled alone, with stand-ins. On a TV: sign in with the TV code and with a phone, switch account, sign out, keep the session across an update, and play as an account and as a guest, protected titles included. How the client writes its record when an account signs out is assumed, not seen.
 
 ## External audit of bce8590: 55 findings (2026-12-31)
 

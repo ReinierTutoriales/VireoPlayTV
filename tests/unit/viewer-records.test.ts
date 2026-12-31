@@ -51,4 +51,39 @@ describe('ViewerRecords', () => {
     await expect(failing.write('a', [1])).rejects.toThrow('full');
     await expect(failing.clear()).rejects.toThrow('full');
   });
+
+  it('migrates the shared list once under concurrent reads and never restores it over a concurrent clear', async () => {
+    let releaseRead!: () => void;
+    const gate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const data: Record<string, string> = { v1: '[1,2]' };
+    const writeAtomic = vi.fn(async (key: string, value: string) => { data[key] = value; });
+    const records = new ViewerRecords({
+      read: async (key: string) => {
+        if (key === 'v1') await gate;
+        return data[key] ?? null;
+      },
+      writeAtomic,
+    }, 'v2', 'v1', 100);
+    const first = records.read('a');
+    const second = records.read('b');
+    releaseRead();
+    expect([await first, await second]).toEqual([[1, 2], []]);
+    expect(writeAtomic).toHaveBeenCalledTimes(2);
+
+    let releaseClearRead!: () => void;
+    const clearGate = new Promise<void>((resolve) => { releaseClearRead = resolve; });
+    const clearData: Record<string, string> = { v1: '[9]' };
+    const racing = new ViewerRecords({
+      read: async (key: string) => {
+        if (key === 'v1') await clearGate;
+        return clearData[key] ?? null;
+      },
+      writeAtomic: async (key: string, value: string) => { clearData[key] = value; },
+    }, 'v2', 'v1', 100);
+    const reading = racing.read('a');
+    const clearing = racing.clear();
+    releaseClearRead();
+    await Promise.all([reading, clearing]);
+    expect([clearData['v2'], clearData['v1']]).toEqual(['{}', '']);
+  });
 });
