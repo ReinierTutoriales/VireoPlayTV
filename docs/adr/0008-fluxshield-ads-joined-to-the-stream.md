@@ -120,6 +120,8 @@ The first rounds took the format from other clients. The web player of YouTube i
 - `case 71`: a list of ads for each track (field 1, then 1) and the track (2; the picture is 2). In each ad, the stretch of the timeline (2) and of the ad (7) as start, length and timescale, the playback (5), its expected length in ms (8) and whether it ends here (9). The ad starts at the first start less the second. It lasts what has played, or the expected length if that is longer and it does not end here. The player skips the entry of the requested playback; without `cpn` in the address this cannot be told, and the part is not used.
 - Part 70 has no case. It is dropped.
 
+The local reader treats a completed part 71 placement as stronger evidence than later forecasts with the same stream, playback id and start. Arrival order across requests need not match presentation order. A later placement at a different start remains eligible. Only the first piece may carry an ad over from a preceding segment. Validate parallel lists before using any interval and round inwards to whole milliseconds before testing for positive length.
+
 The TV client is another program of the same service. That it reads the same format is likely, not seen.
 
 See the [EMSG maintenance procedure](../FLUXSHIELD.md#mantenimiento-de-emsg-y-webm) for diagnostics, regression tests and rollback.

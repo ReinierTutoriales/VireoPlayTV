@@ -2,6 +2,23 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## FluxShield audit after the 0.1.30 release
+
+The published tag and the successful [Cobalt build](https://github.com/ReinierTutoriales/VireoPlayTV/actions/runs/52773598487) point to `64e3252`. Its blocker matches `267a000`. The fixes below are newer and require a new native build.
+
+| Layer | Local evidence and limits |
+|---|---|
+| Rules and updates | Verified the channel manifest signature against the packaged public key, grammar 3 and generation 1798631548. Its 15981 bytes matched the packaged rules. The upstream comparison found no reviewable change across eleven lists. This does not establish coverage of new server formats. |
+| Network and requests | Checked the media exceptions, TV ad initialization, request marking, fallback rotation and the stream start guard. Regression tests cover allowed requests, rejected forms and withdrawal after playback failure. |
+| Responses and UI | Checked endpoint scoping, byte preservation, protected playback, cosmetic selector limits, settings and generation invalidation. The simulated fixtures cannot cover every account experiment. |
+| Transport | The host loader test passed backpressure and byte delivery checks. The service, Java and codec tests passed. There was no new Cobalt build or device measurement. |
+| Stream reader | Five failing regression cases covered reversed submillisecond bounds, offsets reaching back into content, incomplete offset lists, forecasts extending a completed placement and unsupported container metadata. The fixes preserve the previous rule and bridge formats. See [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md). |
+| Playback | The time and duration checks, protected titles, landing confirmation and retries were exercised with simulated players. Native reader cases included MP4, WebM and part 71 on x86-64. |
+
+Rust formatting, release Clippy with warnings denied, 133 debug and release tests, the module ABI checks, 571 TypeScript tests, and 12 embedded native Chromium sessions passed. No new ARMv7 emulation or physical TV result is claimed. Check the first content frame after a mixed segment, seeking into a break, repeated ads, remote navigation and sustained 4K playback on the target hardware.
+
+The general Chromium suite finished 67/68 on each of two runs. The first quality scenario sent waiting while the element was still seeking at 300 ms. It now waits for playback to advance and passed alone and on the second run. In that second run the repeat-with-queue scenario missed its second restart within the observation window. It passed on the first run and in isolation. This intermittent result remains open. No production quality or queue logic changed.
+
 ## Real segment format, part 71, one copy and random playback after 8bea4e6
 
 The code of the official web player was read for the first time ([ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#what-the-official-player-reads)). It corrects this branch:

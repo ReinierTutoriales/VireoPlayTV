@@ -300,7 +300,10 @@ impl SegmentText {
     fn read(prefix: &[u8]) -> Self {
         let mut text = Self::default();
         if is_webm(prefix) {
-            text.read_webm(prefix);
+            text.read_webm(
+                prefix,
+                &[WEBM_TAGS, WEBM_TAG, WEBM_SIMPLE_TAG, WEBM_TAG_STRING],
+            );
         } else {
             text.read_mp4(prefix);
         }
@@ -319,19 +322,25 @@ impl SegmentText {
         }
     }
 
-    fn read_webm(&mut self, mut bytes: &[u8]) {
+    fn read_webm(&mut self, mut bytes: &[u8], path: &[u64]) {
+        // Descend only along the metadata path, bounding recursion independently of input.
+        let Some((&expected, rest_path)) = path.split_first() else {
+            return;
+        };
         loop {
             let (id, element) = webm_element(bytes);
             bytes = match element {
-                Element::Enter(header) => &bytes[header..],
+                Element::Enter(header) if expected == WEBM_TAGS => &bytes[header..],
                 Element::Whole(header, size) => {
                     let Some((whole, rest)) = bytes.split_at_checked(size) else {
                         return;
                     };
-                    match id {
-                        WEBM_TAGS | WEBM_TAG | WEBM_SIMPLE_TAG => self.read_webm(&whole[header..]),
-                        WEBM_TAG_STRING => self.lines(&whole[header..]),
-                        _ => {}
+                    if id == expected {
+                        if rest_path.is_empty() {
+                            self.lines(&whole[header..]);
+                        } else {
+                            self.read_webm(&whole[header..], rest_path);
+                        }
                     }
                     rest
                 }
@@ -370,6 +379,7 @@ impl SegmentText {
         let agree = |list: &[String]| list.is_empty() || list.len() == pieces;
         if pieces == 0
             || self.lengths_us.len() != pieces
+            || !agree(&self.before_us)
             || !agree(&self.ids)
             || !agree(&self.playbacks)
             || (self.ids.is_empty() && playback.is_empty())
@@ -391,11 +401,17 @@ impl SegmentText {
                 Some(before) => before.parse::<u64>().ok()?,
                 None => 0,
             };
-            if !video
-                && until > at
-                && let Some(start) = at.checked_sub(before)
-            {
-                ads.push((name, start.div_ceil(1000), until / 1000));
+            if !video && until > at {
+                // Only the first piece can continue from a previous segment.
+                // Never let a later offset reclaim time already assigned to the title.
+                if i > 0 && before != 0 {
+                    return None;
+                }
+                let start_ms = at.checked_sub(before)?.div_ceil(1000);
+                let end_ms = until / 1000;
+                if start_ms < end_ms {
+                    ads.push((name, start_ms, end_ms));
+                }
             }
             at = until;
         }
@@ -405,7 +421,7 @@ impl SegmentText {
 
 /// The text of an event box, after its version, names and times.
 fn emsg_data(body: &[u8]) -> Option<&[u8]> {
-    let version = body.first()?;
+    let version = body.first().filter(|v| **v <= 1)?;
     let fields = body.get(if *version == 0 { 4 } else { 24 }..)?;
     let mut strings = fields.splitn(3, |b| *b == 0);
     let data = strings.nth(2)?;

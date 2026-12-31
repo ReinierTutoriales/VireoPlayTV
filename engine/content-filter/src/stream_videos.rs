@@ -88,6 +88,7 @@ struct Break {
     id: Vec<u8>,
     /// One ad the server placed, not a break mark.
     placed: bool,
+    finished: bool,
     start_ms: u64,
     length_ms: u64,
 }
@@ -149,6 +150,12 @@ impl VideoLog {
     fn replace_break(&self, found: Break, stream: u32) {
         let breaks = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).breaks;
         if let Some(at) = position(breaks, &found.id, true, stream) {
+            // Responses can arrive out of order. A forecast cannot supersede an
+            // explicit end for this placement, even if its segment arrives later.
+            let known = &breaks[at].0;
+            if known.finished && !found.finished && known.start_ms == found.start_ms {
+                return;
+            }
             breaks.remove(at);
         } else if breaks.len() == MAX_BREAKS {
             breaks.pop_front();
@@ -473,8 +480,7 @@ fn read_breaks(list: &[u8], log: &VideoLog, stream: u32) {
     }
 }
 
-/// Notes where each stitched ad is. The player keeps the last word of the server on each ad, so a
-/// later one replaces it. Only the picture's list places them, and only when the address tells which
+/// Notes where each stitched ad is. An explicit end takes precedence over an estimate. Only the picture's list places them, and only when the address tells which
 /// playback is the video.
 fn read_ads(message: &[u8], log: &VideoLog, stream: u32, playback: &str) {
     if playback.is_empty() {
@@ -530,6 +536,7 @@ fn parse_ad(message: &[u8], playback: &str) -> Option<Break> {
     (id != playback && start_ms <= MAX_MS && (1..=MAX_MS).contains(&length_ms)).then(|| Break {
         id: id.into_bytes(),
         placed: true,
+        finished: ends,
         start_ms,
         length_ms,
     })
@@ -602,6 +609,7 @@ fn parse_mark(info: &[u8]) -> Option<Mark> {
     Some(Mark::Runs(Break {
         id,
         placed: false,
+        finished: false,
         start_ms,
         length_ms,
     }))
@@ -929,6 +937,55 @@ pub(crate) mod tests {
                 assert_eq!(result.matches('!').count(), 2);
             }
         }
+    }
+
+    #[test]
+    fn unsupported_mp4_versions_and_misplaced_webm_tags_are_ignored() {
+        let log = VideoLog::default();
+        let mut reader = StreamReader::new("", &format!("{URL}&id=abc"), "", true, &log).unwrap();
+        let mut mp4 = containers(ONE_AD)[0].clone();
+        mp4[24] = 2;
+        mp4.splice(28..28, [0; 20]);
+        let size = (mp4.len() - 24) as u32;
+        mp4[16..20].copy_from_slice(&size.to_be_bytes());
+        reader.read(&segment(1, 0, &mp4).concat());
+        let stray = [
+            ebml(&[0x44, 0x87], ONE_AD.as_bytes()),
+            vec![0x1f, 0x43, 0xb6, 0x75, 0x80],
+        ]
+        .concat();
+        reader.read(&segment(2, 0, &stray).concat());
+        assert!(!log.describe().contains('!'));
+    }
+
+    #[test]
+    fn submillisecond_rounding_never_inverts_a_piece() {
+        let text = "Stitched-Video-Id: title,ad,\r\nStitched-Video-Duration-Us: 1,2,";
+        assert_eq!(intervals(&[(1000, text)]), "");
+    }
+
+    #[test]
+    fn an_ad_cannot_reach_back_into_the_title_in_the_same_segment() {
+        let text = "Stitched-Video-Id: title,ad,\r\nStitched-Video-Duration-Us: 2000000,3000000,\r\nStitched-Video-Start-Time-Within-Ad-Us: 0,2000000,";
+        assert_eq!(intervals(&[(1000, text)]), "");
+    }
+
+    #[test]
+    fn a_partial_offset_list_cannot_place_an_ad() {
+        let text = "Stitched-Video-Id: title,ad,\r\nStitched-Video-Duration-Us: 2000000,3000000,\r\nStitched-Video-Start-Time-Within-Ad-Us: 0,";
+        assert_eq!(intervals(&[(1000, text)]), "");
+    }
+
+    #[test]
+    fn an_old_forecast_cannot_extend_a_finished_ad() {
+        let log = VideoLog::default();
+        let url = format!("{URL}&id=abc&cpn=own");
+        let mut reader = StreamReader::new("", &url, "", true, &log).unwrap();
+        reader.read(&place(2, "a", 65_000, (5000, 3000), 15_000, true));
+        reader.read(&place(2, "a", 60_000, (0, 5000), 15_000, false));
+        assert_eq!(breaks(&log), [(60_000, 8000)]);
+        reader.read(&place(2, "a", 90_000, (0, 5000), 15_000, false));
+        assert_eq!(breaks(&log), [(90_000, 15_000)]);
     }
 
     #[test]

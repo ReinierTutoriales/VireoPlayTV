@@ -178,7 +178,13 @@ La vigilancia diaria cubre las reglas, no el formato del flujo. Estas fuentes se
 
 El **lector de segmentos de FluxShield** vive en `fluxshield_segments.rs`. `SegmentReader` relaciona las cabeceras con los fragmentos. `AdIntervals` agrupa los intervalos publicitarios confirmados por los metadatos. Son nombres internos. Mantén los nombres de los campos y el formato del puente para conservar la compatibilidad. El formato de las listas está en [ADR 0008](adr/0008-fluxshield-ads-joined-to-the-stream.md#segment-events-when-a-cue-is-missing).
 
-El lector deja de copiar al completar la primera cabecera `moof` o `mdat` en MP4, o `Cluster` en WebM. Si el segmento comienza con una de ellas solo guarda 8 bytes. El contador sigue hasta el cierre para comprobar el tamaño. Al cambiar el lector, prueba también cabeceras partidas entre entregas.
+El lector deja de copiar al completar la primera cabecera `moof` o `mdat` en MP4, o `Cluster` en WebM. Si el segmento empieza directamente con datos de medios, se retiene la cabecera inicial de 8 bytes en MP4 o la cabecera de tamaño variable en WebM. El contador sigue hasta el cierre para comprobar el tamaño. Al cambiar el lector, prueba también cabeceras partidas entre entregas.
+
+Al revisar incidentes, comprueba estos límites del lector.
+
+- En MP4 se admiten eventos de versión 0 o 1. En WebM se sigue la ruta `Tags > Tag > SimpleTag > TagString`. Una cadena suelta no identifica un anuncio.
+- Si hay posiciones previas, debe haber una por pieza. Solo la primera pieza publicitaria situada al comienzo del segmento puede venir de antes. Se descartan intervalos que se quedan sin duración al redondear a milisegundos.
+- Si la parte 71 ya confirmó el final de un anuncio, una previsión tardía para el mismo flujo, identificador e inicio no puede prolongarlo. Otro inicio puede identificar una pausa nueva.
 
 1. En la TV, compara `ads.inside` con el inicio y el final observados de la pausa. En `ad:inicio+duración` ambos valores están en segundos. La línea se emite una vez por pausa y puede preceder a la llegada del segmento. Guarda la versión, la generación de reglas y los tiempos, sin direcciones ni identificadores.
 2. Si falta un intervalo, revisa [el lector UMP](../engine/content-filter/src/stream_videos.rs) y [el analizador EMSG](../engine/content-filter/src/stream_videos/fluxshield_segments.rs). Comprueba que las partes 20, 21 y 22 comparten clave, que el segmento está completo y que el texto aparece antes de `moof`, `mdat` o `Cluster` en los primeros 4096 bytes. Las listas deben tener el mismo número de entradas y traer la duración de cada una. Conserva el límite de cuatro prefijos por respuesta.

@@ -741,7 +741,9 @@ export const scenarios = [
     page: { startAt: 300, lengths: { requested00: 600 }, levels: ['hd1080', 'hd720'] },
     run: `
       await host.playing('requested00');
-      await host.wait(300);
+      // A nonzero start position can satisfy host.playing before the initial seek settles.
+      // The player intentionally ignores waiting during a seek.
+      await host.until(() => !host.video().seeking && host.video().currentTime > 300.05);
       const started = [...new Set(host.log.ranges)];
       host.video().dispatchEvent(new Event('waiting'));
       await host.wait(100);
