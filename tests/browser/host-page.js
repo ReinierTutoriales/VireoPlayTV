@@ -13,6 +13,7 @@
   let player;
   let ad = null;
   let afterAd = null;
+  let contentSource = null;
 
   /** Silence, with its length in the last sample so that equal lengths still differ in address. */
   function silence(seconds) {
@@ -52,8 +53,12 @@
 
   function playVideo(id, at = 0) {
     ad = null;
-    if (lengthOf(id) === 0) return; // An unavailable video: the error page, with no media at all.
+    if (lengthOf(id) === 0) { // An unavailable video: the error page, with no media at all.
+      if (scenario.leavesErrorAfter) setTimeout(() => open('recommend00', 'host'), scenario.leavesErrorAfter);
+      return;
+    }
     play(lengthOf(id) + spots.reduce((sum, { seconds }) => sum + seconds, 0), at);
+    contentSource = video.src;
     if (scenario.staleMark) return;
     mark(false);
   }
@@ -120,7 +125,8 @@
     element.tabIndex = 0;
     element.__instance = { props: { data: {
       header: { tileHeaderRenderer: { thumbnailOverlays: [
-        { thumbnailOverlayTimeStatusRenderer: { text: { simpleText: '3:20' }, style: 'DEFAULT' } }] } },
+        { thumbnailOverlayTimeStatusRenderer: id.startsWith('live') ? { text: { simpleText: 'LIVE' }, style: 'LIVE' }
+          : { text: { simpleText: '3:20' }, style: 'DEFAULT' } }] } },
       metadata: { tileMetadataRenderer: { title: { simpleText: id } } },
       onSelectCommand: { watchEndpoint: { videoId: id } },
     } } };
@@ -136,11 +142,16 @@
     document.body.append(player);
     if (scenario.channel) {
       const page = document.createElement('ytlr-browse-renderer');
-      const row = document.createElement('ytlr-horizontal-list-renderer');
-      const tiles = scenario.channel.map(tile);
-      row.__instance = { props: { data: { items: tiles.map((t) => ({ tileRenderer: t.__instance.props.data })) } } };
-      row.append(...tiles);
-      page.append(row);
+      // One row, or the rows of a page with several sections.
+      const rows = Array.isArray(scenario.channel[0]) ? scenario.channel : [scenario.channel];
+      page.append(...rows.map((ids) => {
+        const row = document.createElement('ytlr-horizontal-list-renderer');
+        const tiles = ids.map(tile);
+        row.__instance = { props: { data: { items: tiles.map((t) => ({ tileRenderer: t.__instance.props.data })) } } };
+        row.append(...tiles);
+        return row;
+      }));
+      page.__instance = { props: { data: { contents: [...page.children].map((row) => ({ shelfRenderer: { content: row.__instance.props.data } })) } } };
       document.body.append(page);
     }
     player.getVideoData = () => ({ video_id: current });
@@ -155,6 +166,18 @@
       ...(scenario.playerConfig ? { playerConfig: scenario.playerConfig } : {}),
       ...(scenario.protected?.includes(current) ? { streamingData: { licenseInfos: [{}] } } : {}),
     });
+    // The client can leave without an end of the video: before it, or after an ad that closes it.
+    if (scenario.leavesBefore || scenario.closingAd) {
+      let leaving = null;
+      video.addEventListener('timeupdate', () => {
+        if (ad || leaving === current || !scenario.leaves.includes(current) || video.src !== contentSource ||
+            !(video.duration - video.currentTime <= (scenario.leavesBefore ?? 0.6))) return;
+        leaving = current;
+        const next = () => open(scenario.leavesTo ?? 'recommend00', 'host');
+        if (scenario.closingAd) playAd(scenario.closingAd, next);
+        else next();
+      });
+    }
     // The player can drop the mark before, with or after the end of the ad's source.
     for (const event of ['timeupdate', 'seeked', 'pause']) {
       video.addEventListener(event, () => {

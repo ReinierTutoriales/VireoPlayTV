@@ -2,6 +2,28 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## The client that leaves by itself (2026-12-31)
+
+Owner report: queues and channels still do not go on naturally. Base `4f445e5`. No example was given, so the whole decision was reviewed.
+
+**Cause behind the repeated faults.** Two parts decide what plays next, the client and VireoPlayTV, and ours acted only on the `ended` event of the video. Any other way the client has to go on was taken for a choice of the viewer: the channel was forgotten for good and the queue waited behind a recommendation. Earlier fixes added cases to `ended`. Now a change of video is judged by who caused it.
+
+| Case | `4f445e5` | Now |
+|---|---|---|
+| The client leaves a moment before the end, or after a closing ad: queue and channel | Recommendation; the channel is lost | Queue, then channel |
+| The same from Home | Recommendation | Same channel |
+| The same with Repeat on | Recommendation | The video again |
+| The client gives up on a video that cannot be played | The channel is lost | Next of the channel |
+| A video that cannot be played | 20 s on the error page | 4 s, when the service says so |
+| Channel, from a card of a lower section | Jumped to the top of the page | On down the page; the top last |
+| Live broadcast in the row | Opened, and never ended | Passed over |
+| Back to an earlier video | The one left half seen was skipped | On from there |
+
+- **Kept.** A video chosen with OK at the very end, and one sent in the middle of another, are not replaced. Both have a session.
+- **Checks.** 11 new sessions in `npm run test:sessions`, 9 of which fail on `4f445e5`; two new unit tests, two changed for the new order.
+- **Not verified.** No TV and no access to YouTube from here. That the real client leaves in these ways is an inference from its behavior as reported, not a capture. For an instant the client's choice is in the address before ours replaces it.
+- **Limit.** Only what the client has loaded is followed. Once the page and the suggestions of the channel have played, playback stops, although the channel can have more videos.
+
 ## Review of the audit of 0.1.30 (a534c99)
 
 The five cases were run against the published code (`64e3252`) in a release build, and all five came out of the reader. What each could do on a TV depends on the page, which jumps only while the player shows an ad, to the end of an interval that holds the current time and is no longer than the time added to the video, with a margin of 2 s:

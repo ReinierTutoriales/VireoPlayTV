@@ -65,9 +65,9 @@ describe('ChannelSequence', () => {
     const rows = [[card('a1'), card('a2'), short, premiere, card('a3')], [card('b1'), card('a2'), card('b2')]];
     sequence.capture(CHANNEL, page(rows, 0, 1));
     sequence.follow(watch('a2'), id('a2'));
-    expect(sequence.upcoming(9).map((video) => video.title)).toEqual(['Title a3', 'Title a1', 'Title b1', 'Title b2']);
-    for (const name of ['a2', 'a3', 'a1', 'b1', 'b2']) expect(end(name)).toBe(true);
-    expect(opened).toEqual(['a3', 'a1', 'b1', 'b2']);
+    expect(sequence.upcoming(9).map((video) => video.title)).toEqual(['Title a3', 'Title b1', 'Title b2', 'Title a1']);
+    for (const name of ['a2', 'a3', 'b1', 'b2', 'a1']) expect(end(name)).toBe(true);
+    expect(opened).toEqual(['a3', 'b1', 'b2', 'a1']);
     expect(sequence.upcoming(1)).toEqual([]);
   });
 
@@ -147,7 +147,7 @@ describe('ChannelSequence', () => {
     start();
     end('a1');
     sequence.follow(watch('a1'), id('a1'));
-    expect(sequence.upcoming(1)[0]?.videoId).toBe(id('a3'));
+    expect(names()).toEqual(['a2', 'a3']);
 
     sequence.follow(watch('voice'), id('voice'));
     expect(sequence.upcoming(1)).toEqual([]);
@@ -243,6 +243,30 @@ describe('ChannelSequence', () => {
     sequence.next(id('a2'), openList);
     expect(opened).toEqual(['a2', 'a3']);
     expect(lists).toEqual(['OL2', 'OL3']);
+  });
+
+  it('goes on down the page from the chosen section, places it by its videos, and passes over a live stream', () => {
+    const live = card('live');
+    live.tileRenderer['header'] = { tileHeaderRenderer: { thumbnailOverlays: [
+      { thumbnailOverlayTimeStatusRenderer: { style: 'LIVE' } }] } };
+    // a1 is also in the chosen row: the place is the row, not the first card with that video.
+    const rows = [[card('a1'), card('a2')], [card('a1'), card('b2'), live, card('b3')], [card('c1')]];
+    const tile = page(rows, 1, 0);
+    // The page can keep a copy of the row's data, not the same objects.
+    const whole = tile.closest('section')?.closest('page') as unknown as { __instance: unknown };
+    whole.__instance = structuredClone(whole.__instance);
+    sequence.capture(CHANNEL, tile);
+    sequence.follow(watch('a1'), id('a1'));
+    expect(names()).toEqual(['b2', 'b3', 'c1', 'a2']);
+  });
+
+  it('goes on when the client leaves by itself, and keeps its place when it opens the next video', () => {
+    sequence.capture(CHANNEL, page([[card('a1'), card('a2'), card('a3')]], 0, 0));
+    sequence.follow(watch('a1'), id('a1'));
+    expect(sequence.follow(watch('a2'), id('a2'), true)).toBe(false);
+    expect(sequence.follow(watch('random'), id('random'), true)).toBe(true);
+    expect(sequence.next(id('random'), open)).toBe(true);
+    expect(opened).toEqual(['a3']);
   });
 
   it("reads suggestions only from the watch page's first row of videos", () => {

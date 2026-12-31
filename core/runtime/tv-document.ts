@@ -142,6 +142,14 @@ const SUPPORTED_ABIS: readonly SupportedAbi[] = ['arm64-v8a', 'armeabi-v7a', 'x8
 const HARDWARE_CODECS: readonly VideoCodecPreference[] = ['av1', 'vp9', 'avc'];
 /** A video opened from the queue or the channel that has no metadata after this long is skipped. */
 const ADVANCE_TIMEOUT_MS = 20_000;
+/** An opened video the service says cannot be played is skipped this soon. */
+const UNPLAYABLE_MS = 4000;
+/** The client can leave a video this close to its end without reporting the end. */
+const END_LEAD_SEC = 2;
+/** The client goes on by itself within this long of the end of a video. */
+const CLIENT_NEXT_MS = 15_000;
+/** A video that opens this soon after OK, a click or a media key is the viewer's choice. */
+const CHOICE_MS = 5000;
 /** How long the suggestions read under a video are used before they are read again. */
 const SIBLINGS_MS = 3000;
 /** Videos skipped in a row before playback is left as it is: the connection is the likely cause. */
@@ -1365,27 +1373,46 @@ function startTvRuntime(
     clearTimeout(advanceTimer);
     const videoId = openedVideo;
     if (videoId === null) return;
-    advanceTimer = setTimeout(() => {
-      // Skipping now would only use up the queue.
-      if (signal.aborted || !canLoad()) return;
+    const skip = (): void => {
       openedVideo = null;
-      if (watchId(new URL(view.location.href)) !== videoId) return;
-      if ((runtime.player.getBoundVideo(videoId)?.readyState ?? 0) > 0) {
-        skippedVideos = 0;
-        return;
-      }
       if (skippedVideos >= MAX_SKIPPED_VIDEOS) return;
       skippedVideos += 1;
       log('playback.skipUnavailable', { count: skippedVideos });
       channel.leaveList();
       runtime.playNext();
-    }, ADVANCE_TIMEOUT_MS);
+    };
+    const onScreen = (): boolean => watchId(new URL(view.location.href)) === videoId;
+    advanceTimer = setTimeout(() => {
+      // Skipping now would only use up the queue.
+      if (signal.aborted || !canLoad()) return;
+      if (onScreen() && unplayable(videoId)) {
+        skip();
+        return;
+      }
+      advanceTimer = setTimeout(() => {
+        if (signal.aborted || !canLoad()) return;
+        if ((runtime.player.getBoundVideo(videoId)?.readyState ?? 0) > 0) skippedVideos = 0;
+        else if (onScreen()) {
+          skip();
+          return;
+        }
+        openedVideo = null;
+      }, ADVANCE_TIMEOUT_MS - UNPLAYABLE_MS);
+    }, UNPLAYABLE_MS);
+  };
+  /** The service's own answer for a removed, blocked or members-only video. A sign-in request can pass. */
+  const unplayable = (videoId: string): boolean => {
+    const status = readPlayerMetadata(doc, videoId)?.response['playabilityStatus'];
+    return isRecord(status) && (status['status'] === 'ERROR' || status['status'] === 'UNPLAYABLE');
   };
   const openVideo = (video: SequenceVideo): boolean => {
     clearTimeout(advanceTimer);
-    openedVideo = null;
-    if (!(tvAdapter?.dispatchWatchVideo(video.videoId, 0, video.playlistId) ?? false)) return false;
+    // Told before the command: the route can change inside that call, and this change is ours.
     openedVideo = video.videoId;
+    if (!(tvAdapter?.dispatchWatchVideo(video.videoId, 0, video.playlistId) ?? false)) {
+      openedVideo = null;
+      return false;
+    }
     watchOpenedVideo();
     return true;
   };
@@ -1398,11 +1425,12 @@ function startTvRuntime(
   /** Other videos of the open video's channel, not played lately. None inside a list or a mix. */
   function sameChannel(): readonly SequenceVideo[] {
     const title = currentTitle;
-    if (title === null || title === clearedTitle || routeList() !== null) return [];
+    if (title === null || title === clearedTitle || titleList !== null) return [];
     if (siblings?.title === title && Date.now() - siblings.at < SIBLINGS_MS) return siblings.videos;
     const metadata = readPlayerMetadata(doc, title);
     const details = metadata?.response['videoDetails'];
-    if (!isRecord(details)) return [];
+    // The player already moved on: what was known, and announced, under this video still holds.
+    if (!isRecord(details)) return siblings?.title === title ? siblings.videos : [];
     const name = typeof details['author'] === 'string' && details['author'].trim() ? details['author'].trim() : null;
     const found = suggestedFrom(doc, { id: metadata?.channelId ?? null, name });
     const videos = found.filter(({ videoId }) => videoId !== title && !runtime.hasPlayed(videoId));
@@ -1417,11 +1445,43 @@ function startTvRuntime(
     const { searchParams } = tvRoute(new URL(view.location.href));
     return searchParams.get('list') ?? searchParams.get('playlistId');
   }
+  /** The list the video on screen was opened with. */
+  let titleList: string | null = null;
+  let endedAt = -Infinity;
+  /** When the viewer last chose something: OK, a click or a media key. */
+  let chosenAt = -Infinity;
+  /**
+   * Whether the client went on to `id` by itself. It has more ways to do so than the `ended` event
+   * we answer: after a closing ad, a moment before the end, or past a video that does not load.
+   * Without this, one of them ended the channel for good and left the queue waiting behind a
+   * recommendation.
+   */
+  const clientWentOn = (id: string): boolean => {
+    if (currentTitle === null || id === currentTitle || id === openedVideo) return false;
+    const now = Date.now();
+    if (now - chosenAt <= CHOICE_MS) return false;
+    if (now - endedAt <= CLIENT_NEXT_MS) return true;
+    // A video we opened that never loaded: the client gave up on it first.
+    if (currentTitle === openedVideo && !runtime.player.getBoundVideo(currentTitle)?.readyState) return true;
+    const { videoId, phase, currentTimeSec, durationSec, playbackRate } = runtime.playback.getSnapshot();
+    return videoId === currentTitle && (phase === 'playing' || phase === 'buffering') && durationSec !== null &&
+      durationSec - currentTimeSec <= END_LEAD_SEC * Math.max(1, playbackRate);
+  };
+  /** Follows the route. It runs before `currentTitle` changes, so it still knows the video that ended. */
   const followChannel = (route: URL, id: string | null): void => {
-    if (!channel.follow(route, id) || !id) return;
+    const before = currentTitle;
+    const left = id !== null && clientWentOn(id);
+    const repeated = left && runtime.isRepeating();
+    const sibling = left ? sameChannel()[0] : undefined;
+    const strayed = channel.follow(route, id, left);
+    if (!id || !(left || strayed)) return;
     // The client is still inside its own navigation: a second one now would be mixed with it.
     setTimeout(() => {
-      if (!signal.aborted && watchId(new URL(view.location.href)) === id) channel.next(id, openVideo);
+      if (signal.aborted || watchId(new URL(view.location.href)) !== id) return;
+      if (repeated && before !== null) openVideo({ videoId: before });
+      else if (runtime.queue.getPending().length > 0) runtime.playNext();
+      else if (!autoplays() || (strayed && channel.next(id, openVideo))) return;
+      else if (sibling && sibling.videoId !== id) openVideo(sibling);
     }, 0);
   };
 
@@ -1433,8 +1493,12 @@ function startTvRuntime(
       protectedTitle = null;
       void syncResponseOptions();
     }
+    if (id) followChannel(tvRoute(current), id);
+    titleList = routeList();
     if (currentTitle !== id) {
       currentTitle = id;
+      endedAt = -Infinity;
+      chosenAt = -Infinity; // That choice opened this video.
       runtime.stitchedAds.changeTitle();
       titleSince = Date.now();
       streamed = { at: -Infinity, media: { videos: [], breaks: [] } };
@@ -1446,10 +1510,7 @@ function startTvRuntime(
     watchPlayerData();
     contentLength();
     runtime.setPlayerHudRoute(id !== null);
-    if (id) {
-      followChannel(tvRoute(current), id);
-      noteRouteId(id);
-    }
+    if (id) noteRouteId(id);
     let video = pageVideo(id);
     if (id && video && holdsEarlierVideo(video, id)) video = null;
     // A route-matched response can disappear before the new element has metadata.
@@ -1868,6 +1929,8 @@ function startTvRuntime(
     );
     const selectCard = (event: Event): void => {
       const target = event.target as Element | null;
+      // A row of our own menu chooses no video.
+      if (!target?.closest?.('.vf-panel')) chosenAt = Date.now();
       const url = new URL(view.location.href);
       const route = tvRoute(url);
       if (route.origin !== url.origin) return;
@@ -1892,14 +1955,17 @@ function startTvRuntime(
       event.stopImmediatePropagation();
     }, { capture: true, signal });
     // The client shows its controls, shelves and menus on remote input; the HUD steps aside.
-    doc.addEventListener('keydown', () => {
+    doc.addEventListener('keydown', ({ key }) => {
+      if (/^Media/.test(key)) chosenAt = Date.now();
       runtime.notePlayerHudInput();
       runtime.noteDiscoveryInput();
       channel.noteInput();
     }, { capture: true, signal });
     doc.addEventListener('ended', (event) => {
       const video = runtime.player.getActiveVideo();
-      if (!video || event.target !== video || !video.ended || runtime.stitchedAds.endsAd(video)) return;
+      if (!video || event.target !== video || !video.ended) return;
+      endedAt = Date.now();
+      if (runtime.stitchedAds.endsAd(video)) return;
       const { videoId, sessionId } = runtime.playback.getSnapshot();
       const url = new URL(view.location.href);
       if (!videoId || watchId(url) !== videoId) return;
@@ -1937,7 +2003,8 @@ function startTvRuntime(
     }, { capture: true, signal });
     const onRouteChange = (): void => {
       const url = new URL(view.location.href);
-      followChannel(tvRoute(url), watchId(url));
+      // `sync` follows a video; leaving the player ends the channel.
+      if (watchId(url) === null) followChannel(tvRoute(url), null);
       sync();
       syncClearViewObserver();
     };

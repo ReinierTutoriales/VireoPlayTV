@@ -719,6 +719,152 @@ export const scenarios = [
       return host.log.opened;`,
     expect: ['viewer:channel0001', 'channel0002'],
   },
+  ...[['a moment before the end', { leavesBefore: 1 }], ['after a closing ad', { closingAd: AD }]].flatMap(([when, how]) => [
+    {
+      name: `the client leaves ${when}: the queue plays, and the channel after it`,
+      page: { channel: ['channel0001', 'channel0002', 'channel0003'], leaves: ['channel0001', 'queued00001'], ...how },
+      route: CHANNEL,
+      run: `
+        await host.wait(500);
+        host.choose('channel0001');
+        await host.playing('channel0001');
+        await host.queue('queued00001');
+        for (const id of ['channel0001', 'queued00001']) {
+          await host.playing(id);
+          await host.wait(150);
+          await host.seekFromEnd(1.5);
+          await host.until(() => host.adShowing() || location.hash.endsWith('recommend00'), 3000);
+          if (host.adShowing()) {
+            await host.until(() => host.video().duration === 12);
+            await host.seekFromEnd(0);
+          }
+        }
+        await host.playing('channel0002');
+        await host.wait(${AFTER});
+        return host.log.opened.filter((id) => !id.startsWith('host:'));`,
+      expect: ['viewer:channel0001', 'queued00001', 'channel0002'],
+    },
+    {
+      name: `the client leaves ${when}: from Home, playback stays with the channel that is on`,
+      page: { author: 'Mine', suggested: [['other000001', 'Other'], ['mine0000001', 'Mine']], leaves: ['requested00'], ...how },
+      run: `
+        await host.playing('requested00');
+        await host.wait(150);
+        await host.seekFromEnd(1.5);
+        await host.until(() => host.adShowing() || host.opened().length > 0, 3000);
+        if (host.adShowing()) {
+            await host.until(() => host.video().duration === 12);
+            await host.seekFromEnd(0);
+          }
+        await host.playing('mine0000001');
+        await host.wait(${AFTER});
+        return host.opened();`,
+      expect: ['host:recommend00', 'mine0000001'],
+    },
+  ]),
+  {
+    name: 'repeat: the client leaves a moment before the end, and the video comes back',
+    page: { leaves: ['requested00'], leavesBefore: 1 },
+    run: `
+      await host.playing('requested00');
+      await host.press('Playback', 'PlaybackMore', 'playback.repeat');
+      await host.seekFromEnd(1.5);
+      await host.until(() => host.opened().length > 1, 3000);
+      await host.wait(${AFTER});
+      return host.opened();`,
+    expect: ['host:recommend00', 'requested00'],
+  },
+  {
+    name: 'channel: a video the viewer chooses at the very end is kept',
+    page: { channel: ['channel0001', 'channel0002'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(1);
+      host.key('Enter');
+      host.open('chosen00001');
+      await host.playing('chosen00001');
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:chosen00001'],
+  },
+  {
+    name: 'channel: a video sent in the middle of another is kept',
+    page: { channel: ['channel0001', 'channel0002'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      host.open('chosen00001');
+      await host.playing('chosen00001');
+      await host.wait(${AFTER});
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:chosen00001'],
+  },
+  {
+    name: 'channel: from a lower section on, down the page, past a live stream, and the top last',
+    page: { channel: [['top00000001'], ['channel0001', 'channel0002', 'live0000001', 'channel0003'], ['below000001']] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0002');
+      for (const id of ['channel0002', 'channel0003', 'below000001', 'top00000001', 'channel0001']) {
+        await host.playing(id);
+        await host.wait(150);
+        await host.seekFromEnd(0);
+        await host.wait(300);
+      }
+      return host.log.opened;`,
+    expect: ['viewer:channel0002', 'channel0003', 'below000001', 'top00000001', 'channel0001'],
+  },
+  {
+    name: 'channel: back to an earlier video, and on from there',
+    page: { channel: ['channel0001', 'channel0002', 'channel0003'] },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      await host.playing('channel0002');
+      host.open('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      await host.playing('channel0002');
+      await host.seekFromEnd(0);
+      await host.playing('channel0003');
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'channel0002', 'viewer:channel0001', 'channel0002', 'channel0003'],
+  },
+  {
+    name: 'channel: a video that cannot be played is passed over in seconds',
+    page: { channel: ['channel0001', 'channel0002', 'channel0003'], lengths: { channel0002: 0 } },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      const passed = await host.until(() => host.log.opened.includes('channel0003'), 6000);
+      return { passed, opened: host.log.opened };`,
+    expect: { passed: true, opened: ['viewer:channel0001', 'channel0002', 'channel0003'] },
+  },
+  {
+    name: 'channel: the client gives up on a video that cannot be played, and the channel goes on',
+    page: { channel: ['channel0001', 'channel0002', 'channel0003'], lengths: { channel0002: 0 }, leavesErrorAfter: 800 },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      await host.seekFromEnd(0);
+      await host.playing('channel0003');
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'channel0002', 'host:recommend00', 'channel0003'],
+  },
   {
     name: 'queue: emptied by the viewer, the client decides',
     page: { author: 'Mine', suggested: [['mine0000001', 'Mine']] },
