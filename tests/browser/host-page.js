@@ -219,7 +219,11 @@
       // An ad inside the video's own source, which the player reports while it plays.
       const { at, seconds } = scenario.joined;
       const inside = () => !isLive(current) && spots.some((spot) => video.currentTime >= spot.at && video.currentTime < spot.at + spot.seconds - 0.05);
-      video.addEventListener('timeupdate', () => mark(inside()));
+      video.addEventListener('timeupdate', () => {
+        const time = video.currentTime;
+        const linger = scenario.joined.linger;
+        mark(inside() || Boolean(linger && spots.some((spot) => time >= spot.at + spot.seconds - 0.05 && time < spot.at + spot.seconds + linger)));
+      });
       if (scenario.joined.videoClock) {
         player.getAdState = () => inside() ? 1 : 0;
         player.getCurrentTime = () => video.currentTime;

@@ -423,6 +423,19 @@ export const scenarios = [
     expect: { first: true, second: true, undone: true },
   },
   {
+    name: 'ad: an early mark leaves a live window playing',
+    page: { live: true },
+    run: `
+      await host.playing('requested00');
+      const video = host.video();
+      await host.until(() => video.currentTime > 1);
+      video.closest('.html5-video-player').classList.add('ad-showing');
+      const before = video.currentTime;
+      await host.wait(1100);
+      return { continued: video.currentTime > before && video.currentTime < before + 3 && !video.ended };`,
+    expect: { continued: true },
+  },
+  {
     name: 'ad: before a live broadcast it is passed over, and nothing of the broadcast is',
     page: { preroll: { live0000001: { seconds: 15 } } },
     run: `
@@ -470,6 +483,19 @@ export const scenarios = [
       await host.playing('queued00001');
       return host.opened();`,
     expect: ['queued00001', 'queued00002', 'viewer:viewer00001', 'viewer:queued00002', 'queued00001'],
+  },
+  {
+    name: 'ad: a phone can replace the video just after its opening ad',
+    page: { channel: ['channel0001', 'channel0002'], preroll: { channel0001: { seconds: 15 } } },
+    route: CHANNEL,
+    run: `
+      await host.wait(500);
+      host.choose('channel0001');
+      await host.playing('channel0001');
+      host.open('viewer00001');
+      await host.wait(700);
+      return host.log.opened;`,
+    expect: ['viewer:channel0001', 'viewer:viewer00001'],
   },
   {
     name: 'channel: a video sent from a phone ends it, also just after using the menu',
@@ -634,6 +660,17 @@ export const scenarios = [
     storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
     page: { lengths: { requested00: 40 }, joined: { at: 10, seconds: 12, undeclared: true } },
     run: EMBEDDED(10, 22),
+    expect: { onlyAd: true, adLeft: true, watchedAd: true },
+  },
+  {
+    name: 'embedded ad: the shorter break wins while the player still marks the old forecast',
+    native: true,
+    simulatedStream: 'requested00:40000:0:1,=10000:15000:0:1,+10000:5000:0:1',
+    stream: [['requested00', 40], { playback: 'own', at: 0, seconds: 40 }, { playback: 'one', at: 10, seconds: 15 }, { at: 10, seconds: 5 }],
+    storage: { 'vireoplay.read-stream.v1': () => String(Date.now() + 3_600_000) },
+    // Five seconds here and ten later. The client leaves its mark on for two seconds after the first.
+    page: { joined: { spots: [{ at: 10, seconds: 5 }, { at: 30, seconds: 10 }], undeclared: true, linger: 2 } },
+    run: EMBEDDED(10, 15),
     expect: { onlyAd: true, adLeft: true, watchedAd: true },
   },
   {

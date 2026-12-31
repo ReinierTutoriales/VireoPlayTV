@@ -280,7 +280,7 @@ export class VireoPlayRuntime {
       ...(options?.onInsideBreak ? { onInsideBreak: options.onInsideBreak } : {}),
       playerManaged: () => this.smartSpeed.isPlayerManaged,
       // An ad with its own source is always shorter than a live broadcast.
-      ...(options?.getContentLength ? { contentLength: () => (options.isLive?.() ? Infinity : options.getContentLength?.()) } : {}),
+      ...(options?.getContentLength ? { contentLength: () => options.getContentLength?.() ?? (options.isLive?.() ? Infinity : undefined) } : {}),
       ...(options?.getStitchedAd ? { stitchedAd: options.getStitchedAd } : {}),
       ...(options?.getStreamedAd ? { streamedAd: options.getStreamedAd } : {}),
       holdSpeed: (held) => {

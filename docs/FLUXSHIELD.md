@@ -133,7 +133,11 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 
 **Coste.** Con la lectura apagada: el vídeo conserva su canal original. Con la opción activa, el proceso nativo copia el vídeo una vez, de un canal al otro, sin memoria intermedia ni cambio de hilo. Lo que no cabe espera en el canal de la red.
 
-**Qué sigue sin saltarse.** Los títulos protegidos y los directos. Si el servidor no marca la pausa: un anuncio en el que se entra a mitad con un salto y, si el reproductor no nombra el anuncio, varias pausas en un mismo vídeo. Si no avisa antes: el primero que llega a la TV.
+**Pausas acortadas.** Si una pausa de la parte 69 termina antes de lo previsto por la parte 71, limita el anuncio solapado al cierre más temprano. Comprueba ambos órdenes de llegada. Compara los límites en milisegundos para conservar el anuncio que empieza justo al cierre, también cuando llega en un segmento MP4 o WebM.
+
+**Directos.** Se puede saltar el anuncio previo en su propia fuente. Cuando el directo ya está en marcha, compara la fuente del elemento al saltar y al recibir el final. Si la ventana cambia de duración con la misma fuente, conserva la reproducción. Sin una dirección de fuente disponible, una duración menor sigue siendo una señal ambigua que hay que comprobar en TV.
+
+**Qué sigue sin saltarse.** Los títulos protegidos y los anuncios dentro de un directo. Si el servidor no marca la pausa: un anuncio en el que se entra a mitad con un salto y, si el reproductor no nombra el anuncio, varias pausas en un mismo vídeo. Si no avisa antes: el primero que llega a la TV.
 
 **Sin confirmar en TV.** El formato sale de clientes que ya leen este flujo y las pruebas usan flujos construidos con él. No hay ninguna captura de un anuncio embebido en el cliente de TV. La línea `ads.inside` del registro muestra en `named` si el reproductor nombra el anuncio y en `streamed` qué duraciones y pausas (`break:inicio+duración`) declaró el flujo, sin identificadores; `announced`, si el reproductor avisó antes.
 

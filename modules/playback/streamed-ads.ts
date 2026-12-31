@@ -60,6 +60,11 @@ export function announcesJoinedAds(response: Readonly<Record<string, unknown>>):
   return isRecord(joined) && joined['enableServerStitchedDai'] === true && joined['daiType'] !== 'DAI_TYPE_SS_DISABLED';
 }
 
+// Native marks use whole milliseconds. In seconds, 1.1 + 5.2 can overlap a start at 6.3.
+function markEnd(start: number, length: number): number {
+  return Math.round((start + length) * 1000) / 1000;
+}
+
 /** A stream can start this long before its title is on screen. */
 const STREAM_LEAD_MS = 5000;
 
@@ -95,6 +100,19 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
     if (mark !== undefined) breaks.push({ start: Number(mark) / 1000, length, ...(kind === '=' ? { exact: true } : {}) });
     else if (id !== undefined) videos.push({ id, length });
   }
+  // STOP can shorten the break after a placement was announced. Bound that placement
+  // even if the counters list it first. A placement starting at the end is a new ad.
+  for (const [index, ad] of breaks.entries()) {
+    if (!ad.exact) continue;
+    const announced = markEnd(ad.start, ad.length);
+    let end = announced;
+    for (const cue of breaks) {
+      if (cue.exact) continue;
+      const stop = markEnd(cue.start, cue.length);
+      if (ad.start < stop && cue.start < end) end = Math.min(end, stop);
+    }
+    if (end < announced) breaks[index] = { ...ad, length: Math.round((end - ad.start) * 1000) / 1000 };
+  }
   // A segment range is bound to both the header's title and the playback key.
   // A cue can be shortened by STOP. Never extend it with a segment that overlaps it.
   if (own.stream !== '0' && list.includes('!')) {
@@ -102,7 +120,7 @@ export function readStreamedMedia(countersJson: string | undefined, title: OpenT
       if (id !== title.id || stream !== own.stream || Number(age) > title.openMs + STREAM_LEAD_MS) continue;
       const start = Number(ms) / 1000;
       const length = Number(duration) / 1000;
-      if (length > 0 && !breaks.some((cue) => !cue.exact && start < cue.start + cue.length && cue.start < start + length)) {
+      if (length > 0 && !breaks.some((cue) => !cue.exact && start < markEnd(cue.start, cue.length) && cue.start < markEnd(start, length))) {
         breaks.push({ start, length, exact: true });
       }
     }
@@ -138,15 +156,22 @@ export function findStreamedAd(
         (!marked || start + length < marked.start + marked.length)) marked = mark;
   }
   if (marked) return marked;
-  const ads = videos.filter(({ id, length }) => id !== title && length <= MAX_AD_SEC);
   if (playing !== null && playing !== title) {
     let shortest = Infinity;
-    for (const ad of ads) if (ad.id === playing) shortest = Math.min(shortest, ad.length);
-    return shortest <= extra + TOTAL_MARGIN_SEC ? { length: shortest, id: playing, named: true } : undefined;
+    for (const ad of videos) if (ad.id === playing && ad.length <= MAX_AD_SEC) shortest = Math.min(shortest, ad.length);
+    return shortest < Infinity && shortest <= extra + TOTAL_MARGIN_SEC ? { length: shortest, id: playing, named: true } : undefined;
   }
   if (anonymous) return undefined;
-  const total = ads.reduce((sum, { length }) => sum + length, 0);
-  if (Math.abs(total - extra) > TOTAL_MARGIN_SEC || (ads.length > 1 && !atStart)) return undefined;
-  const next = ads[passed];
+  let total = 0;
+  let count = 0;
+  let next: StreamedVideo | undefined;
+  for (const ad of videos) {
+    if (ad.id === title || !(ad.length <= MAX_AD_SEC)) continue;
+    if (count === passed) next = ad;
+    count += 1;
+    if (count > 1 && !atStart) return undefined;
+    total += ad.length;
+  }
+  if (Math.abs(total - extra) > TOTAL_MARGIN_SEC) return undefined;
   return next && { length: next.length, id: next.id };
 }

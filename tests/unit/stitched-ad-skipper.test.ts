@@ -206,6 +206,32 @@ describe('ads with a source of their own', () => {
     return { root, video, skipper, protect: () => { managed = true; } };
   }
 
+  it('keeps a finite live window already playing when the mark precedes the separate ad', () => {
+    const h = player({ duration: 60, currentTime: 10 }, Infinity);
+    h.root.classes.delete('ad-showing');
+    h.skipper.onTimeUpdate();
+    h.root.classes.add('ad-showing');
+    h.skipper.onTimeUpdate();
+    expect(h.video.currentTime).toBe(10);
+    Object.assign(h.video, { duration: 15, currentTime: 0 });
+    h.skipper.onTimeUpdate();
+    expect(h.video.currentTime).toBe(15);
+  });
+
+  it('distinguishes a shrinking live window from a replacement ad of equal length', () => {
+    const h = player({ duration: 60, currentTime: 10, currentSrc: 'blob:live' }, Infinity);
+    h.root.classes.delete('ad-showing');
+    h.skipper.onTimeUpdate();
+    h.root.classes.add('ad-showing');
+    Object.assign(h.video, { duration: 55 });
+    h.skipper.onTimeUpdate();
+    expect(h.video.currentTime).toBe(10);
+    Object.assign(h.video, { duration: 60, currentTime: 0, currentSrc: 'blob:ad' });
+    h.skipper.onTimeUpdate();
+    expect(h.video.currentTime).toBe(60);
+    expect(h.skipper.endsAd(h.video)).toBe(true);
+  });
+
   it('ends each ad of a break and leaves the video alone afterwards', () => {
     const h = player({});
     h.skipper.onTimeUpdate();

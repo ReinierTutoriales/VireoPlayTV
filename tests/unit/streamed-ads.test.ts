@@ -30,6 +30,24 @@ describe('the videos a stream declares', () => {
     expect(read('requested00:0:0:a1,+0:15000:0:a1')).toEqual({ videos: [], breaks: [{ start: 0, length: 15 }] });
   });
 
+  it('bounds a forecast by a shorter cue in either arrival order and keeps the next ad', () => {
+    for (const marks of ['+100000:5000:0:a,=100000:15000:0:a', '=100000:15000:0:a,+100000:5000:0:a']) {
+      const media = read('requested00:0:0:a,' + marks + ',=115000:6000:0:a');
+      const at = (time: number) => findStreamedAd(media, video.id, null, { ...middle, extra: 30, time });
+      expect(at(101)).toMatchObject({ start: 100, length: 5 });
+      expect(at(106)).toBeUndefined();
+      expect(at(115)).toMatchObject({ start: 115, length: 6 });
+    }
+  });
+
+  it('keeps the next placement at a shared millisecond boundary', () => {
+    const media = read('requested00:0:0:a,+1100:5200:0:a,=6300:6000:0:a');
+    const segment = read('requested00:0:0:a,+1100:5200:0:a,!requested00:6300:6000:0:a');
+    for (const source of [media, segment]) {
+      expect(findStreamedAd(source, video.id, null, { ...middle, extra: 15, time: 9 })).toMatchObject({ start: 6.3, length: 6 });
+    }
+  });
+
   it('binds EMSG to this title and stream without extending a shorter cue', () => {
     const list = 'requested00:0:20:a,!requested00:100000:15000:0:a';
     expect(read(list).breaks).toEqual([{ start: 100, length: 15, exact: true }]);

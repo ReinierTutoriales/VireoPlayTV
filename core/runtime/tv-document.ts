@@ -723,7 +723,7 @@ function startTvRuntime(
       });
     },
     getContentLength: () => contentLength(),
-    isLive: () => contentLength() === undefined && knownLength !== undefined && knownLength.title === currentTitle,
+    isLive: () => knownLength?.title === currentTitle && knownLength?.seconds === undefined,
     getStitchedAd: (video, length) => declaredAd(video, length),
     getStreamedAd: (video, at) => currentTitle === null ? undefined
       : findStreamedAd(streamedMedia(), currentTitle, readPlayerVideoId(video), at),
@@ -984,7 +984,7 @@ function startTvRuntime(
       // A live stream has none for as long as it is on: asked once, not on every time update.
       const live = details['isLive'] === true;
       const seconds = Number(details['lengthSeconds']);
-      if (!live && !(seconds > 0)) return undefined;
+      if (!live && (!Number.isFinite(seconds) || seconds <= 0)) return undefined;
       knownLength = { title: currentTitle, seconds: live ? undefined : seconds };
     }
     return knownLength.seconds;
@@ -1510,6 +1510,7 @@ function startTvRuntime(
     titleList = routeList();
     if (currentTitle !== id) {
       currentTitle = id;
+      knownLength = undefined;
       endedAt = -Infinity;
       chosenAt = -Infinity; // That choice opened this video.
       runtime.stitchedAds.changeTitle();
@@ -1856,6 +1857,8 @@ function startTvRuntime(
       const video = runtime.player.getActiveVideo();
       if (!video || event.target !== video || video.seeking || video.paused || video.ended ||
           doc.visibilityState === 'hidden') return;
+      // An opening ad ended, but the title has already started. A phone can replace it immediately.
+      if (event.type === 'playing' && endedAt !== -Infinity && !showsAd(findAdStateElement(video))) endedAt = -Infinity;
       if (event.type === 'waiting' && video.currentTime > 0) relaxRange(video, 'waiting');
       else watchFixedRange(video);
     };

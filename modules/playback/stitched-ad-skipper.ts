@@ -166,6 +166,7 @@ export class StitchedAdSkipper {
   private adDuration: number | null = null;
   /** Length of the source that already showed the video itself in this session. */
   private videoDuration: number | null = null;
+  private liveSource: string | null = null;
   /** The ad on screen is part of the video's own source. */
   private joined = false;
   private breaks = 0;
@@ -253,6 +254,7 @@ export class StitchedAdSkipper {
     if (this.pending) this.missed += 1;
     this.pending = null;
     this.videoDuration = null;
+    this.liveSource = null;
     this.lastPlain = null;
     this.resetBreak();
   }
@@ -305,11 +307,18 @@ export class StitchedAdSkipper {
     const showing = showsAd(root);
     if (!showing && (video !== this.countedVideo || this.adDuration !== video.duration)) return false;
     // The mark can stay, or an undeclared ad can be the last part, on the source that showed the video.
-    if (video === this.countedVideo && video.duration === this.videoDuration) return false;
+    if (video === this.countedVideo && this.isContentSource(video)) return false;
     // A mark that never went away hides the video's own time; its length still tells it from an ad.
     const length = this.deps.contentLength?.() ?? 0;
     if (length > MAX_AD_SEC && video.duration >= length - AD_LENGTH_MARGIN_SEC) return false;
     return !this.joined && this.joinedAd(video, length) === undefined;
+  }
+
+  private isContentSource(video: HTMLVideoElement): boolean {
+    if (this.liveSource === null) return video.duration === this.videoDuration;
+    // A live window can shrink or grow before the separate ad replaces it.
+    if (this.liveSource && video.currentSrc) return video.currentSrc === this.liveSource;
+    return this.videoDuration !== null && video.duration >= this.videoDuration;
   }
 
   public onTimeUpdate(): void {
@@ -326,9 +335,12 @@ export class StitchedAdSkipper {
     if (!showing || !video) {
       if (this.adDuration !== null) this.resetBreak();
       this.notePlain(video);
-      if (video && video.duration !== this.videoDuration) {
+      if (video && !video.seeking && (video.duration !== this.videoDuration ||
+          (this.liveSource !== null && video.currentSrc !== this.liveSource))) {
         const length = this.deps.contentLength?.() ?? 0;
-        this.videoDuration = length > 0 && video.duration >= length - AD_LENGTH_MARGIN_SEC ? video.duration : null;
+        const liveWindow = length === Infinity && video.currentTime > 0;
+        this.liveSource = liveWindow ? video.currentSrc || '' : null;
+        this.videoDuration = liveWindow || (length > 0 && video.duration >= length - AD_LENGTH_MARGIN_SEC) ? video.duration : null;
       }
       return;
     }
@@ -366,6 +378,7 @@ export class StitchedAdSkipper {
       this.passStitchedAd(video, length);
       return;
     }
+    if (length === Infinity && this.isContentSource(video)) return;
     this.joined = false;
     if (duration - currentTime < 1) return;
     this.jump(video, duration);

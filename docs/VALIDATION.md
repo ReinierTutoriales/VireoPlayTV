@@ -2,6 +2,16 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## FluxShield playback after a92d6ef
+
+The [playback rules](FLUXSHIELD.md) cover a late ad class and a shortened break. In the failing cases a 100–115 s placement still matched at 106 s after the break ended at 105 s, and an early ad class moved a live window from 10 s to 60 s. The regression tests check a following placement and an adjacent segment starting at 6.3 s after a 1.1 s start and 5.2 s duration. A live window can shrink while keeping its source. A separate ad can have the same duration as the original window.
+
+Run `bash tooling/test-embedded-ads.sh` with the release filter and app bundle. The shorter-break case supplies both parts 69 and 71 and keeps the ad class for two seconds after the break. Check the landing and the following second of content. The stream bytes and client are simulated. Verify source changes, clock alignment and ad classes on Android TV before drawing conclusions about field coverage.
+
+Of seeds 201–300, 99 passed and seed 290 reproduced a navigation fault. After a preroll the client could treat a phone selection in the first second as automatic navigation and replace it with the next channel entry. Clear the previous end on active content playback. The focused browser session failed before the fix and passed afterwards, as did all 12 actions of seed 290. Replay with `node tests/browser/explore.mjs --sessions 1 --seed 290 --trace`. The full 100 seeds were not repeated after that change.
+
+Checks included 579 app tests with two workers, type checking, lint and 13 embedded ad sessions with the native x86_64 filter. One test of randomized placements exceeded its five-second limit under concurrent load. The timeout was unchanged for the successful run.
+
 ## Random use of the app (2026-12-31)
 
 Owner report: faults keep appearing, and the app should be simulated as a whole. The written sessions repeat cases somebody had thought of, one function at a time. The faults were in combinations.
@@ -19,7 +29,7 @@ Owner report: faults keep appearing, and the app should be simulated as a whole.
 | From one joined ad, a seek into the middle of another left the second one playing | The start of the first was kept | After a seek, the server's mark decides |
 | FluxSleep at the end of the video let the next one play when the client left a moment before | It waited for an end that never came | The client leaving counts as the end |
 | The next key inside an album of a channel made it forget the channel | A press with nothing of ours to open cleared it | It does not |
-| An ad before a live broadcast played whole | A broadcast has no length to tell the ad from | A source of up to 180 s under the ad mark is the ad |
+| An ad before a live broadcast played whole | A broadcast has no length to tell the ad from | Check the marked source of up to 180 s against the live source already playing |
 | The previous key opened an old entry of the queue | Ours went back in the queue from any video | Only from one entry to the one that played right before it; the rest is the client's |
 | After using our menu, a video sent from a phone did not end the channel | A click in the menu passed for one on the player's controls | It does not count |
 | A channel whose page holds only the row stopped, with videos of it suggested | The suggestions were read only on a second look | Read at once |
