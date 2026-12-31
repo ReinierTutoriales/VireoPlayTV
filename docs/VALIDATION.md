@@ -15,7 +15,7 @@ Owner report: faults keep appearing, and the app should be simulated as a whole.
 | Fault found | Cause | Now |
 |---|---|---|
 | After going back, FluxSkip did not skip the part again | A part counted once per video | Counts again before its start, unless its skip was undone |
-| A video sent from a phone within 15 s of an opening ad or of a repeated video was replaced | Any earlier end was taken for the client leaving | An end stops counting once something plays again |
+| A video sent from a phone within 15 s of an opening ad or of a repeated video was replaced | Any earlier end was taken for the client leaving. Only since `9a9c985`, never published | An end stops counting once something plays again |
 | From one joined ad, a seek into the middle of another left the second one playing | The start of the first was kept | After a seek, the server's mark decides |
 | FluxSleep at the end of the video let the next one play when the client left a moment before | It waited for an end that never came | The client leaving counts as the end |
 
