@@ -37,6 +37,8 @@ import {
 } from './client-environment.js';
 import { createDiagnosticLog, type DiagnosticLog, type DiagnosticValue } from './diagnostics.js';
 
+const FRAME_RATE_RESTORE = 'display.frame-rate-restore';
+
 const FRAME_RATE_ANSWERS: ReadonlyMap<string, FrameRateHintResult> = new Map<string, FrameRateHintResult>([
   ['accepted', true],
   ['accepted-matching-mode', 'already-matched'],
@@ -586,6 +588,9 @@ function startTvRuntime(
   ): Promise<FrameRateHintResult> =>
     new Promise((resolve) => {
       if (signal.aborted) {
+        // Nobody waits for the answer any more, but the TV must not stay at the rate of a video
+        // whose page is gone: the native side only gives it back when the app is stopped.
+        try { if (event === FRAME_RATE_RESTORE) send(++frameRateToken); } catch { /* The page is leaving. */ }
         resolve(false);
         return;
       }
@@ -794,7 +799,7 @@ function startTvRuntime(
                 return false;
               }
               if (operation === 'display.restoreFrameRate') {
-                return requestFrameRate('display.frame-rate-restore', {}, (token) =>
+                return requestFrameRate(FRAME_RATE_RESTORE, {}, (token) =>
                   nativeBridge.restoreFrameRate?.(token));
               }
               if (operation === 'content.getCosmeticSelectors') {
@@ -956,6 +961,7 @@ function startTvRuntime(
   let startTimer: ReturnType<typeof setTimeout> | undefined;
   let rateTimer: ReturnType<typeof setTimeout> | undefined;
   signal.addEventListener('abort', () => {
+    playerCss?.remove();
     cancelRecovery();
     streamStart.cancel();
     stall.settle();
@@ -1450,7 +1456,9 @@ function startTvRuntime(
   /** The list the video on screen was opened with. */
   let titleList: string | null = null;
   let endedAt = -Infinity;
-  /** When the viewer last chose something: OK, a click or a media key. */
+  /** The title that has played something of its own. Until then, what ends is an opening ad. */
+  let shownTitle: string | null = null;
+  /** When the viewer last chose something: OK, a click, or a key that changes the video. */
   let chosenAt = -Infinity;
   /**
    * Whether the client went on to `id` by itself. It has more ways to do so than the `ended` event
@@ -1590,7 +1598,7 @@ function startTvRuntime(
         return;
       }
       const ready = doc.querySelector('ytlr-tile-renderer, yt-lockup-view-model') !== null || waited >= START_PAGE_WAIT_MS;
-      if (!ready || !tvAdapter?.isAttached()) {
+      if (!ready || !tvAdapter?.isReady()) {
         if (waited >= 2 * START_PAGE_WAIT_MS) waiting.abort();
         return;
       }
@@ -1814,6 +1822,9 @@ function startTvRuntime(
         adaptive = false;
         adaptiveCeiling = undefined;
         sync();
+      } else if (current.smartSpeed.preferOriginalAudio && !previous.smartSpeed.preferOriginalAudio) {
+        // The playing video was left as it was while this was off.
+        sync();
       }
       if (matchingIs && !matchingWas) {
         // Turning Display on enables its module asynchronously; probe once the module accepts requests.
@@ -1882,7 +1893,10 @@ function startTvRuntime(
     }
     for (const event of ['playing', 'pause', 'ended']) {
       doc.addEventListener(event, (e) => {
-        if (e.target === runtime.player.getActiveVideo()) stall.settle();
+        const video = runtime.player.getActiveVideo();
+        if (!video || e.target !== video) return;
+        stall.settle();
+        if (event === 'playing' && !showsAd(findAdStateElement(video))) shownTitle = currentTitle;
       }, { capture: true, signal });
     }
     view.addEventListener('online', () => {
@@ -1973,7 +1987,7 @@ function startTvRuntime(
     }, { capture: true, signal });
     // The client shows its controls, shelves and menus on remote input; the HUD steps aside.
     doc.addEventListener('keydown', ({ key }) => {
-      if (/^Media/.test(key)) chosenAt = Date.now();
+      if (/^MediaTrack/.test(key)) chosenAt = Date.now();
       runtime.notePlayerHudInput();
       runtime.noteDiscoveryInput();
       channel.noteInput();
@@ -1981,8 +1995,10 @@ function startTvRuntime(
     doc.addEventListener('ended', (event) => {
       const video = runtime.player.getActiveVideo();
       if (!video || event.target !== video || !video.ended) return;
-      endedAt = Date.now();
-      if (runtime.stitchedAds.endsAd(video)) return;
+      const adEnded = runtime.stitchedAds.endsAd(video);
+      // Nothing of the video has ended with an opening ad: one sent from a phone just then is a choice.
+      if (!adEnded || shownTitle === currentTitle) endedAt = Date.now();
+      if (adEnded) return;
       const { videoId, sessionId } = runtime.playback.getSnapshot();
       const url = new URL(view.location.href);
       if (!videoId || watchId(url) !== videoId) return;

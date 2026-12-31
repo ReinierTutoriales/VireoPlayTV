@@ -104,6 +104,10 @@ describe('BridgeGuard and secret redaction', () => {
         payload: { fps: Number.NaN },
       }),
     ).toMatchObject({ ok: false, code: 'INVALID_PAYLOAD' });
+
+    for (const [list, ok] of [[['a', 1, { b: [true, null] }], true], [['a', [undefined]], false], [Array(129).fill(0), false]] as const) {
+      expect(guard.validate(trustedContext, { operation: 'settings.read', payload: { list } }).ok).toBe(ok);
+    }
   });
 
   it('redacts bearer tokens, cookies, query secrets, and JWTs from logs', () => {
@@ -170,8 +174,9 @@ describe('ModuleRegistry', () => {
     };
 
     registry.register(broken);
-    registry.register(healthy);
     await registry.initializeAll();
+    // One registered after the start is initialized when it is turned on.
+    registry.register(healthy);
 
     expect(await registry.setEnabled('broken-mod', true)).toBe(false);
     expect(await registry.setEnabled('healthy-mod', true)).toBe(true);

@@ -46,6 +46,9 @@ export class FluxResume {
   /** The video whose start was already decided in this visit. */
   private decided: string | null = null;
   private savedSec = 0;
+  /** Its length. The page already asks for the next video when this one is left. */
+  private length: number | undefined;
+  private last: PlaybackSessionSnapshot | null = null;
 
   public constructor(private readonly options: FluxResumeOptions) {}
 
@@ -55,13 +58,14 @@ export class FluxResume {
 
   /** The watch page was left: the next visit to the same video decides again. */
   public leave(): void {
+    if (this.last && this.options.isEnabled()) this.note(this.last, this.length, true);
     this.decided = null;
   }
 
   public observe(previous: PlaybackSessionSnapshot, current: PlaybackSessionSnapshot): void {
     if (!this.options.isEnabled()) return;
     if (previous.sessionId !== current.sessionId || (current.phase === 'idle' && previous.phase !== 'idle')) {
-      this.note(previous, true);
+      this.note(previous, this.length, true);
     }
     const { videoId, sessionId, phase, currentTimeSec } = current;
     if (!videoId || !VIDEO_ID.test(videoId) || phase === 'idle' || phase === 'error') return;
@@ -79,7 +83,9 @@ export class FluxResume {
       if (phase === 'playing' && currentTimeSec >= SETTLED_SEC) this.decide(videoId, sessionId, currentTimeSec);
       return;
     }
-    this.note(current, phase === 'paused' && previous.phase !== 'paused');
+    this.length ??= this.options.getContentLength();
+    this.last = current;
+    this.note(current, this.length, phase === 'paused' && previous.phase !== 'paused');
   }
 
   public async clear(): Promise<void> {
@@ -95,6 +101,7 @@ export class FluxResume {
     // The length can arrive after the first frames; past them, the start is left as it is.
     if (length === undefined && currentTimeSec < OWN_START_SEC) return;
     this.decided = videoId;
+    this.length = length;
     this.savedSec = currentTimeSec;
     const stored = this.positions.get(videoId)?.seconds;
     if (stored === undefined || length === undefined || currentTimeSec >= OWN_START_SEC ||
@@ -104,11 +111,10 @@ export class FluxResume {
     this.options.onResume(stored);
   }
 
-  private note({ videoId, currentTimeSec, phase }: PlaybackSessionSnapshot, now: boolean): void {
+  private note({ videoId, currentTimeSec, phase }: PlaybackSessionSnapshot, length: number | undefined, now: boolean): void {
     // A source loaded again for the same video reports zero before its position.
     if (!videoId || this.decided !== videoId || currentTimeSec < SETTLED_SEC || phase === 'ended' || phase === 'error' || this.options.isHeld()) return;
     if (!now && Math.abs(currentTimeSec - this.savedSec) < SAVE_EVERY_SEC) return;
-    const length = this.options.getContentLength();
     if (length === undefined) return;
     this.savedSec = currentTimeSec;
     const known = this.positions.delete(videoId);

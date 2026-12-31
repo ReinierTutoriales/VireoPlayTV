@@ -7,7 +7,17 @@
   const PLAYER_ID = 'ytlr-player__player-container-player';
   const scenario = window.scenario;
   const lengths = { requested00: 40, ...scenario.lengths };
-  const log = { opened: [], hostEnds: 0, resumed: [], ranges: [], answersRead: 0 };
+  if (scenario.withoutStorage) Storage.prototype.getItem = () => { throw new DOMException('denied', 'SecurityError'); };
+  if (scenario.failingSheet) {
+    const { replaceSync } = CSSStyleSheet.prototype;
+    CSSStyleSheet.prototype.replaceSync = function (css) {
+      if (css.includes(scenario.failingSheet)) throw new Error('no style');
+      return replaceSync.call(this, css);
+    };
+  }
+  if (scenario.withoutDigest) SubtleCrypto.prototype.digest = () => Promise.reject(new Error('none'));
+  if (scenario.environment) window.environment = scenario.environment;
+  const log = { opened: [], seeks: [], loads: [], hostEnds: 0, resumed: [], ranges: [], answersRead: 0, commands: [], used: new Set() };
   let current = 'requested00';
   let video;
   let player;
@@ -55,6 +65,9 @@
 
   function play(seconds, at = 0) {
     video.src = silence(seconds);
+    // One whose data never arrives, or cannot be read, until the player loads it again.
+    if (!ad && scenario.neverStarts?.includes(current)) video.src = URL.createObjectURL(new MediaSource());
+    if (!ad && scenario.fails?.includes(current)) video.src = 'data:video/mp4;base64,AAAA';
     // The client can ask for a position before anything has loaded.
     if (scenario.startAt && !ad) video.currentTime = scenario.startAt;
     if (at > 0) video.addEventListener('loadedmetadata', () => { video.currentTime = at; }, { once: true });
@@ -164,6 +177,39 @@
     return element;
   };
 
+  /** A page of cards, one row or several, in place of the one before. */
+  function showPage(ids) {
+    document.querySelector('ytlr-browse-renderer')?.remove();
+    const page = document.createElement(scenario.channelData === 'none' ? 'ytlr-other-page' : 'ytlr-browse-renderer');
+    // One row, or the rows of a page with several sections.
+    const rows = Array.isArray(ids[0]) ? ids : [ids];
+    page.append(...rows.map((videos) => {
+      const row = document.createElement('ytlr-horizontal-list-renderer');
+      const tiles = videos.map(tile);
+      row.__instance = { props: { data: { items: tiles.map((t) => ({ tileRenderer: t.__instance.props.data })) } } };
+      row.append(...tiles);
+      return row;
+    }));
+    page.__instance = { props: { data: { contents: [...page.children].map((row) => ({ shelfRenderer: { content: row.__instance.props.data } })) } } };
+    if (scenario.channelData) {
+      for (const card of page.querySelectorAll('ytlr-tile-renderer')) {
+        const { videoId } = card.__instance.props.data.onSelectCommand.watchEndpoint;
+        card.insertAdjacentHTML('beforeend', `<ytlr-thumbnail-details style="background-image:url('https://i.ytimg.com/vi/${videoId}/hqdefault.jpg')"></ytlr-thumbnail-details>`);
+      }
+    }
+    if (scenario.channelData === 'copy') for (const holder of [page, ...page.children]) holder.__instance.props.data = structuredClone(holder.__instance.props.data);
+    if (scenario.channelData === 'none') {
+      // Nothing but the cards on screen, recycled out of order, under an element of another name.
+      delete page.__instance;
+      for (const row of page.children) {
+        delete row.__instance;
+        [...row.children].forEach((card, index) => { card.className = `card row-item-${index}`; });
+        row.prepend(row.lastChild);
+      }
+    }
+    document.body.append(page);
+  }
+
   function build() {
     player = document.createElement('div');
     player.id = PLAYER_ID;
@@ -171,30 +217,56 @@
     video = document.createElement('video');
     player.append(video);
     document.body.append(player);
-    if (scenario.channel) {
-      const page = document.createElement('ytlr-browse-renderer');
-      // One row, or the rows of a page with several sections.
-      const rows = Array.isArray(scenario.channel[0]) ? scenario.channel : [scenario.channel];
-      page.append(...rows.map((ids) => {
-        const row = document.createElement('ytlr-horizontal-list-renderer');
-        const tiles = ids.map(tile);
-        row.__instance = { props: { data: { items: tiles.map((t) => ({ tileRenderer: t.__instance.props.data })) } } };
-        row.append(...tiles);
-        return row;
-      }));
-      page.__instance = { props: { data: { contents: [...page.children].map((row) => ({ shelfRenderer: { content: row.__instance.props.data } })) } } };
-      document.body.append(page);
-    }
+    if (scenario.channel) showPage(scenario.channel);
     player.getVideoData = () => ({ video_id: current });
     player.seekTo = (seconds) => { video.currentTime = seconds; };
+    player.loadVideoById = (id, seconds) => {
+      log.loads.push([id, Math.round(seconds)]);
+      window.host.flow();
+      scenario.neverStarts = [];
+      play(lengthOf(id), seconds);
+    };
+    if (scenario.withoutLoad) delete player.loadVideoById;
     if (scenario.levels) {
       player.getAvailableQualityLevels = () => scenario.levels;
       player.setPlaybackQualityRange = (min, max) => { log.ranges.push(`${min}..${max}`); };
+    }
+    if (scenario.picture) {
+      // The media here has no picture: its size and its frames are told as the element would.
+      const { width, height } = scenario.picture;
+      Object.defineProperties(video, { videoWidth: { configurable: true, get: () => width }, videoHeight: { configurable: true, get: () => height } });
+      let frames = 0;
+      if (scenario.picture.fps) {
+        // A frame is told only once one is shown.
+        const waits = new Map();
+        video.requestVideoFrameCallback = (work) => {
+          const handle = waits.size + frames + 1;
+          waits.set(handle, setInterval(() => {
+            if (video.paused || video.readyState < 3) return;
+            clearInterval(waits.get(handle));
+            waits.delete(handle);
+            frames += 1;
+            work(performance.now(), { mediaTime: frames / scenario.picture.fps, presentedFrames: frames });
+          }, 5));
+          return handle;
+        };
+        video.cancelVideoFrameCallback = (handle) => clearInterval(waits.get(handle));
+      }
+    }
+    if (scenario.stats) player.getStatsForNerds = () => scenario.stats;
+    if (scenario.tracks) {
+      const tracks = scenario.tracks.map(({ id, original, dubbed }) => ({ getId: () => id, getIsDefault: () => original === true, getIsAutoDubbed: () => dubbed === true }));
+      let track = tracks[0];
+      player.getAvailableAudioTracks = () => tracks;
+      player.getAudioTrack = () => track;
+      player.setAudioTrack = (chosen) => { track = chosen; return true; };
+      window.audioTrack = () => track.getId();
     }
     player.getPlayerResponse = () => (log.answersRead += 1, {
       videoDetails: { videoId: current, ...(scenario.live || isLive(current) ? { isLive: true } : {}), ...(scenario.channelId ? { channelId: scenario.channelId } : {}), lengthSeconds: String(isLive(current) ? 0 : lengthOf(current)), author: authorOf(current) },
       playabilityStatus: { status: lengthOf(current) === 0 ? 'ERROR' : 'OK' },
       ...(scenario.playerConfig ? { playerConfig: scenario.playerConfig } : {}),
+      ...(scenario.formats ? { streamingData: { adaptiveFormats: scenario.formats } } : {}),
       ...(scenario.protected?.includes(current) ? { streamingData: { licenseInfos: [{}] } } : {}),
     });
     // The client can leave without an end of the video: before it, or after an ad that closes it.
@@ -241,16 +313,19 @@
       const { id, listId } = shown.pop();
       open(id, 'viewer', listId);
     });
-    window._yttv = { main: { instance: { resolveCommand(command) {
+    const client = { main: { instance: { resolveCommand(command) {
       const id = command?.watchEndpoint?.videoId;
       if (id) {
         if (scenario.refuse) throw new Error('refused');
         open(id, 'command', command.watchEndpoint.playlistId ?? null);
-      }
+      } else log.commands.push(command);
       return true;
     } } } };
+    // The client can be ready after the video.
+    setTimeout(() => { window._yttv = client; }, scenario.clientAfter ?? 0);
+    if (scenario.markup) document.body.insertAdjacentHTML('beforeend', scenario.markup);
     if (scenario.suggested) suggest();
-    if (!scenario.channel) open('requested00', 'viewer');
+    if (!scenario.channel && !scenario.home) open('requested00', 'viewer');
   }
 
   const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -268,6 +343,56 @@
     until,
     recommended,
     open: (id, listId) => open(id, 'viewer', listId),
+    /** The viewer goes back to Home, and the player lets its video go a moment later. */
+    leave() {
+      location.hash = '#/browse?c=FEtopics';
+      setTimeout(() => {
+        video.removeAttribute('src');
+        video.load();
+      }, 100);
+    },
+    /** OK on a card that opens another page of cards instead of a video. */
+    openPage(id, route, ids) {
+      [...document.querySelectorAll('ytlr-tile-renderer')].find((element) => element.__instance?.props.data.onSelectCommand.watchEndpoint.videoId === id).focus();
+      this.key('Enter');
+      location.hash = route;
+      showPage(ids);
+    },
+    /** Home is pressed on the remote, and the app comes back. */
+    visible(on) {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (on ? 'visible' : 'hidden') });
+      document.dispatchEvent(new Event('visibilitychange'));
+    },
+    /** The page is left with the engine keeping it, or shown again. */
+    page(on) {
+      window.dispatchEvent(new PageTransitionEvent(on ? 'pageshow' : 'pagehide', { persisted: true }));
+    },
+    /** The data of the video stops arriving where it is, until it is loaded again or `flow`. */
+    stall() {
+      const at = video.currentTime;
+      Object.defineProperties(video, {
+        currentTime: { configurable: true, get: () => at, set: (to) => { log.seeks.push(Math.round(to)); } },
+        readyState: { configurable: true, get: () => 2 },
+      });
+      video.dispatchEvent(new Event('waiting'));
+    },
+    flow() {
+      delete video.currentTime;
+      delete video.readyState;
+    },
+    /** Runs a command as the client's own controls do. */
+    command: (command) => window._yttv.main.instance.resolveCommand(command),
+    /** The client opens one of its menus: what it gets to draw after our code saw it. */
+    popup(uniqueId, items) {
+      this.command({ openPopupAction: { uniqueId, popup: { overlaySectionRenderer: { overlay: { overlayTwoPanelRenderer: { actionPanel: {
+        overlayPanelRenderer: { content: { overlayPanelItemListRenderer: { items } } } } } } } } } });
+      const { popup } = log.commands.at(-1).openPopupAction;
+      return popup.overlaySectionRenderer.overlay.overlayTwoPanelRenderer.actionPanel.overlayPanelRenderer.content.overlayPanelItemListRenderer;
+    },
+    /** The viewer presses an item of a menu of the client. */
+    pick(item) {
+      this.command(Object.values(item).find((value) => value.serviceEndpoint).serviceEndpoint);
+    },
     /** The network goes away and comes back. What had loaded goes on playing. */
     network(on) {
       online = on;
@@ -314,6 +439,112 @@
       this.send('flux.ui.toggleSettings');
       return row !== null;
     },
+    /** A row of the menu, wherever it is: opens the page that holds it. */
+    async find(id) {
+      if (!document.querySelector('.vf-panel')) this.send('flux.ui.toggleSettings');
+      await wait(30);
+      const row = () => document.querySelector(`.vireoplay-setting-row[data-id="${id}"]`);
+      const enter = async (step) => {
+        document.querySelector(step)?.click();
+        await wait(30);
+      };
+      for (const tab of [...document.querySelectorAll('[role=tab]')].map((element) => element.dataset.page)) {
+        await enter(`[role=tab][data-page="${tab}"]`);
+        if (row()) return row();
+        for (const page of [...document.querySelectorAll('[data-kind=page]')].map((element) => element.dataset.id)) {
+          await enter(`[data-id="${page}"]`);
+          if (row()) {
+            log.used.add(page);
+            return row();
+          }
+          await this.tap('Escape');
+          await wait(15);
+        }
+      }
+      return null;
+    },
+    /** Every row of the menu, with its options, whatever page it is on. */
+    async rows() {
+      const found = [];
+      const visit = async () => {
+        for (const id of [...document.querySelectorAll('.vireoplay-setting-row')].map((element) => element.dataset.id)) {
+          const row = document.querySelector(`[data-id="${id}"]`);
+          const segments = [...row.querySelectorAll('.vf-segment')].map((option) => option.textContent.trim());
+          const choices = [];
+          row.focus();
+          if (row.dataset.kind === 'choice' && !segments.length) {
+            await this.tap('Enter');
+            await wait(30);
+            choices.push(...[...document.querySelectorAll('.vf-list [data-value]')].map((option) => option.dataset.value));
+            await this.tap('Escape');
+          }
+          found.push({ id, segments, choices });
+          if (row.dataset.kind !== 'page') continue;
+          await this.tap('Enter');
+          await wait(20);
+          await visit();
+          await this.tap('Escape');
+        }
+      };
+      this.send('flux.ui.toggleSettings');
+      await wait(80);
+      for (const page of [...document.querySelectorAll('[role=tab]')].map((element) => element.dataset.page)) {
+        document.querySelector(`[role=tab][data-page="${page}"]`).click();
+        await wait(30);
+        await visit();
+      }
+      this.closeMenu();
+      return found;
+    },
+    /** What a row shows now, without using it. */
+    async read(id) {
+      const row = await this.find(id);
+      // The information of a page arrives after the page.
+      await wait(60);
+      log.used.add(id);
+      const shown = (row?.isConnected ? row : document.querySelector(`[data-id="${id}"]`));
+      const text = shown?.querySelector('.vf-row-state, .vf-value, .vf-row-desc')?.textContent ?? '';
+      this.closeMenu();
+      await wait(30);
+      return { text, off: shown?.getAttribute('aria-disabled') === 'true', on: shown?.getAttribute('aria-checked') === 'true' };
+    },
+    closeMenu() {
+      if (document.querySelector('.vf-panel')) this.send('flux.ui.toggleSettings');
+    },
+    /**
+     * Uses a row of the menu as the viewer does: presses a switch or an action, or takes an option
+     * by its place, told by its text or its value. An action that asks is confirmed.
+     */
+    async use(id, option, { keep = false } = {}) {
+      const row = await this.find(id);
+      if (!row) throw new Error(`no row ${id}`);
+      if (row.getAttribute('aria-disabled') === 'true') throw new Error(`${id} is off`);
+      const segments = [...row.querySelectorAll('.vf-segment')];
+      const wanted = (element) => element.dataset.value === option || element.textContent.trim() === option;
+      if (segments.length && segments.some(wanted)) {
+        log.used.add(`${id}#${segments.findIndex(wanted)}`);
+        segments.find(wanted).click();
+      } else {
+        row.click();
+        await wait(40);
+        if (document.querySelector('.vf-pane')?.dataset.view === 'choice') {
+          const options = [...document.querySelectorAll('.vf-list [data-value]')];
+          const chosen = option === undefined ? options.at(-1) : options.find(wanted);
+          if (!chosen) throw new Error(`${id} has no ${option}: ${options.map((element) => element.dataset.value)}`);
+          if (option !== undefined) log.used.add(`${id}=${chosen.dataset.value}`);
+          chosen.click();
+        } else if (option !== undefined) throw new Error(`${id} has no list for ${option}`);
+      }
+      log.used.add(id);
+      await wait(60);
+      const toast = this.toast();
+      if (!keep) this.closeMenu();
+      await wait(40);
+      return toast;
+    },
+    toast: () => document.querySelector('#vireoplay-action-toast')?.textContent ?? '',
+    settings: () => JSON.parse(localStorage.getItem('vireoplay.settings')),
+    options: () => (window.nativeOptions ?? '').split(',').filter(Boolean),
     midroll(options) {
       const at = video.currentTime;
       playAd(options, () => playVideo(current, at));

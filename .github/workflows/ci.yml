@@ -184,8 +184,9 @@ jobs:
           [[ -n "$first_hash" && "$first_hash" == "$second_hash" ]]
 
       # The runner image ships Chrome; the page and every answer come from the test itself.
+      # It fails too when a row, option, native call or function of the app is used by no session.
       - name: Whole playback sessions in a browser
-        run: node tests/browser/run-sessions.mjs
+        run: npm run test:sessions
 
       - name: Random use of the app in a browser
         run: node tests/browser/explore.mjs --sessions 60
@@ -194,7 +195,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vireoplay-local-modules
-          path: dist/modules/
+          path: |
+            dist/modules/
+            !dist/modules/*.map
           if-no-files-found: error
           retention-days: 14
 

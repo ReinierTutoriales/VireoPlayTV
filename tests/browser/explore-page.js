@@ -36,8 +36,11 @@ window.explore = async ({ rate, chosen, steps }) => {
   const native = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
   let sleeping = false;
   let bundlePaused = false;
+  /** The viewer pressed a key that moves the video. */
+  let jumping = false;
   const onBundleSeek = (from, to) => {
     note(`bundle ${from.toFixed(1)} -> ${to.toFixed(1)}`);
+    if (jumping) return;
     if (!onContent()) return; // An ad with its own source: nothing of the video can be lost.
     const again = model.repeat && to < 1 && from > video.duration - 1;
     if (scenario.protected?.includes(model.current) && !again) return void fault('a protected title is not moved', `${from} -> ${to}`);
@@ -179,6 +182,73 @@ window.explore = async ({ rate, chosen, steps }) => {
   };
 
   const actions = {
+    /** Any setting, in the middle of whatever plays: what plays, its speed and its sound stay. */
+    async setting({ row, option }) {
+      if (!model.paused && !scenario.protected?.includes(model.current)) video.currentTime = place(0.2);
+      const at = video.currentTime;
+      await opens(null, async () => {
+        const element = await host.find(row);
+        const off = element?.getAttribute('aria-disabled') === 'true';
+        if (!element) fault('every setting is in the menu', row);
+        if (element && !off) await host.use(row, option);
+        else host.closeMenu();
+      });
+      if (model.paused ? Math.abs(video.currentTime - at) > 0.3 : video.currentTime < at) fault('a setting does not move the video', `${row}: ${at} -> ${video.currentTime}`);
+      if (video.paused !== model.paused) fault('a setting does not stop the video', row);
+    },
+    async speed({ option }) {
+      await opens(null, () => host.use('smartSpeed.defaultRate', option));
+      rate = parseFloat(option);
+      await host.wait(100);
+    },
+    /** The seek keys: ten seconds each, never out of the video. */
+    async jump({ back, times }) {
+      if (isLive() || model.repeat) return;
+      await resume();
+      video.currentTime = place(0.5);
+      await host.wait(150);
+      const at = video.currentTime;
+      const wanted = Math.max(0, Math.min(video.duration, at + (back ? -10 : 10) * times));
+      if (wanted > contentLength() - 6) return;
+      jumping = true;
+      await opens(null, async () => {
+        for (let press = 0; press < times; press += 1) await host.tap(back ? 'MediaRewind' : 'MediaFastForward');
+        await host.wait(100);
+        jumping = false;
+      });
+      // An ad or a marked part where it lands is passed over as always.
+      const landing = spotAt(wanted) || segments().some(([start, end]) => wanted > start - 3 && wanted < end);
+      if (!landing && !spotAt(video.currentTime) && (video.currentTime < wanted - 0.5 || video.currentTime > wanted + 3 * rate)) {
+        fault('a seek key moves ten seconds', `${at.toFixed(1)} ${back ? '-' : '+'}${10 * times}: ${video.currentTime.toFixed(1)}`);
+      }
+    },
+    /** Home and back. The client can stop the video meanwhile. */
+    async away({ ms, stopped }) {
+      await resume();
+      video.currentTime = place(0.3);
+      await opens(null, async () => {
+        host.visible(false);
+        if (stopped) model.paused = true;
+        if (stopped) video.pause();
+        await host.wait(ms);
+        host.visible(true);
+        if (stopped) await resume();
+      });
+      if (document.querySelector('.vf-panel')) fault('the menu closes', 'after Home');
+    },
+    async dark() {
+      await opens(null, async () => {
+        await host.use('display.blackScreen');
+        if (!document.getElementById('vireoplay-dim-overlay')) fault('the screen goes black', '');
+        await host.wait(200);
+        const { currentTime } = video;
+        jumping = true;
+        await host.tap('MediaRewind');
+        jumping = false;
+        if (video.currentTime < currentTime) fault('the key that brings the picture back does nothing else', `${currentTime} -> ${video.currentTime}`);
+      });
+      if (document.getElementById('vireoplay-dim-overlay')?.dataset.state === 'black') fault('a key brings the picture back', '');
+    },
     async enqueue({ id }) {
       await opens(null, () => host.queue(id));
       model.queue.push(id);
@@ -193,7 +263,10 @@ window.explore = async ({ rate, chosen, steps }) => {
       video.pause();
       const at = video.currentTime;
       await opens(null, () => host.wait(200));
-      if (!video.paused || Math.abs(video.currentTime - at) > 0.3) fault('a pause holds', `${at} -> ${video.currentTime}`);
+      // One pressed as an ad inside the video begins stops after it.
+      const spot = spotAt(at + 0.5);
+      const passed = spot && Math.abs(video.currentTime - spot.at - spot.seconds) < 0.5;
+      if (!video.paused || (Math.abs(video.currentTime - at) > 0.3 && !passed)) fault('a pause holds', `${at} -> ${video.currentTime}`);
     },
     resume,
     async repeat() {

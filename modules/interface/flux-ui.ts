@@ -1375,6 +1375,8 @@ export class FluxUIModule implements FeatureModule {
   private toastEl: HTMLButtonElement | null = null;
   private keyController: AbortController | null = null;
   private keyRepeat: KeyRepeatTracker | null = null;
+  /** The prompt on screen, or the one that waits for the menu to close. */
+  private skipPrompt: readonly [label: string, onSelect: () => void, durationMs: number] | null = null;
   private skipPromptPreviousFocus: HTMLElement | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private actionToastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1698,7 +1700,9 @@ export class FluxUIModule implements FeatureModule {
     if (!this.enabled || this.isOpenState || this.isInputBlocked?.()) {
       return;
     }
+    const covered = this.skipPrompt;
     this.clearSkipPrompt();
+    this.skipPrompt = covered;
     this.isOpenState = true;
     this.choiceDirect = itemIndex !== null;
     this.pageIndex = 0;
@@ -1755,6 +1759,7 @@ export class FluxUIModule implements FeatureModule {
     if (previousFocus?.isConnected && typeof previousFocus.focus === 'function') {
       previousFocus.focus({ preventScroll: true });
     }
+    if (this.skipPrompt) this.showSkipPrompt(...this.skipPrompt);
     for (const listener of [...this.closeListeners]) listener();
   }
 
@@ -2857,10 +2862,12 @@ export class FluxUIModule implements FeatureModule {
   }
 
   public showSkipPrompt(label: string, onSelect: () => void, durationMs = 6000): void {
-    if (!this.enabled || !this.doc?.body || this.isOpenState || this.isInputBlocked?.()) {
+    if (!this.enabled || !this.doc?.body || this.isInputBlocked?.()) {
       return;
     }
     this.clearSkipPrompt();
+    this.skipPrompt = [label, onSelect, durationMs];
+    if (this.isOpenState) return;
     this.ensureStyles(this.doc);
     this.ensureFont(this.doc);
     const toast = this.doc.createElement('button');
@@ -2900,6 +2907,7 @@ export class FluxUIModule implements FeatureModule {
   };
 
   public clearSkipPrompt(): void {
+    this.skipPrompt = null;
     if (this.toastTimer !== null) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;

@@ -1,28 +1,14 @@
 // A real browser that opens the simulated TV client with the bundle of the APK. Shared by the written
 // sessions (run-sessions.mjs) and the random ones (explore.mjs). Nothing reaches the network.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const ORIGIN = 'https://www.youtube.com';
 
 /** The parts of the native side that the menu reads and writes, on a 4K TV with HDR. */
-const NATIVE = `{
-  let blocks = true;
-  const facts = { appVersion: '1.2.3', abi: 'armeabi-v7a', sdkInt: 34, supportsHdr: true, pictureInPicture: true,
-    hardwareVideoCodecs: ['av1', 'vp9'], displayMode: { width: 3840, height: 2160 } };
-  window.VireoPlayNativeBridge = {
-    getDeviceCapabilitiesJson: () => JSON.stringify(facts),
-    isContentEngineEnabled: () => blocks,
-    setContentEngineEnabled: (on) => { blocks = on; return true; },
-    getContentEngineGeneration: () => 2,
-    setResponseOptions: (list) => { window.nativeOptions = list; return true; },
-    // The filter reads a stream only when it is asked to.
-    getContentEngineCounters: () => JSON.stringify({ requestsExamined: 1234, requestsBlocked: 56, streamWaitsCapped: 7,
-      ...(window.nativeOptions?.split(',').includes('ads.read-stream') ? { streamVideos: window.scenario.streamVideos } : {}) }),
-  };
-}`;
+const NATIVE = readFileSync(new URL('./native-bridge.js', import.meta.url), 'utf8');
 
 function findBrowser() {
   const candidates = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium',
@@ -88,14 +74,19 @@ function answer(url, scenario) {
   if (url.startsWith(`${ORIGIN}/tv`)) {
     return { type: 'text/html', body: '<!doctype html><html><head></head><body></body></html>' };
   }
+  // What the scenario serves at an address, by a part of it: { status, type, etag, body }.
+  const [, served] = Object.entries(scenario.serves ?? {}).find(([part]) => url.includes(part)) ?? [];
+  if (served) return { type: 'application/json', ...served, body: typeof served.body === 'string' ? served.body : JSON.stringify(served.body ?? '') };
   if (url.includes('/api/skipSegments/')) {
     const found = Object.entries(scenario.segments ?? {}).map(([videoID, segments]) => ({ videoID, segments }));
     return { type: 'application/json', body: JSON.stringify(found) };
   }
+  if (url.startsWith('https://i.ytimg.com/')) return { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"/>' };
   return null;
 }
 
-export async function play({ send, listeners }, scenario, { bundle, page: hostPage, limitMs = 45_000 }) {
+/** `covered` receives what the session ran of the bundle, as V8 reports it. */
+export async function play({ send, listeners }, scenario, { bundle, page: hostPage, limitMs = 45_000, covered }) {
   const { browserContextId } = await send('Target.createBrowserContext');
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -110,9 +101,10 @@ export async function play({ send, listeners }, scenario, { bundle, page: hostPa
     const reply = answer(params.request.url, scenario);
     void (reply
       ? page('Fetch.fulfillRequest', {
-          requestId: params.requestId, responseCode: 200, body: Buffer.from(reply.body).toString('base64'),
+          requestId: params.requestId, responseCode: reply.status ?? 200, body: Buffer.from(reply.body).toString('base64'),
           responseHeaders: [
-            { name: 'content-type', value: reply.type }, { name: 'access-control-allow-origin', value: '*' }],
+            { name: 'content-type', value: reply.type }, { name: 'access-control-allow-origin', value: '*' },
+            ...(reply.etag ? [{ name: 'etag', value: reply.etag }, { name: 'access-control-expose-headers', value: 'etag' }] : [])],
         })
       : page('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' })
     ).catch(() => undefined);
@@ -125,17 +117,29 @@ export async function play({ send, listeners }, scenario, { bundle, page: hostPa
     for (const [key, value] of Object.entries(scenario.storage ?? {})) {
       storage[key] = typeof value === 'function' ? value() : value;
     }
-    const before = `window.scenario = ${JSON.stringify(scenario.page ?? {})};
+    const before = `window.scenario = ${JSON.stringify({ hurry: scenario.hurry, ...scenario.page })};
       ${scenario.native ? NATIVE : ''}
-      for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);`;
+      for (const [key, value] of Object.entries(${JSON.stringify(storage)})) {
+        if (value !== null) localStorage.setItem(key, value);
+      }`;
     await page('Page.enable');
     await page('Runtime.enable');
+    if (covered) {
+      await page('Profiler.enable');
+      await page('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+    }
     await page('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] });
     // The bundle goes first, as in the app, where it is registered at document start.
     await page('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.origin === '${ORIGIN}') {${before}}` });
-    await page('Page.addScriptToEvaluateOnNewDocument', { source: `${bundle}\n//# sourceURL=vireoplay-bundle.js` });
+    const source = `${bundle}\n//# sourceURL=vireoplay-bundle.js`;
+    if (!scenario.late) await page('Page.addScriptToEvaluateOnNewDocument', { source });
     await page('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.origin === '${ORIGIN}') {${hostPage}}\n//# sourceURL=host-page.js` });
     await page('Page.navigate', { url: ORIGIN + (scenario.route ?? '/tv#/watch?v=requested00') });
+    if (scenario.late) {
+      // The native side can also add the bundle to a page that has loaded.
+      await page('Runtime.evaluate', { expression: 'new Promise((done) => { const wait = () => (window.host?.video() ? done() : setTimeout(wait, 10)); wait(); })', awaitPromise: true });
+      await page('Runtime.evaluate', { expression: source });
+    }
     if (scenario.offlineAfterMs) {
       offline = setTimeout(() => {
         void page('Network.emulateNetworkConditions', {
@@ -148,15 +152,21 @@ export async function play({ send, listeners }, scenario, { bundle, page: hostPa
         while (!window.host || document.readyState !== 'complete') await new Promise((r) => { setTimeout(r, 10); });
         await host.until(() => host.video());
         await host.wait(150);
-        ${scenario.run}
+        const value = await (async () => { ${scenario.run} })();
+        return { value, rows: host.log.rows, used: [...host.log.used], called: [...new Set((window.tv?.calls ?? []).map(([name]) => name))],
+          options: [...new Set((window.tv?.calls ?? []).filter(([name]) => name === 'setResponseOptions').flatMap(([, list]) => list.split(',')))] };
       })()`,
       awaitPromise: true, returnByValue: true,
     });
     const result = await Promise.race([run, new Promise((resolve) => {
-      setTimeout(() => resolve({ result: { value: 'did not finish' } }), limitMs).unref();
+      setTimeout(() => resolve({ result: { value: { value: 'did not finish' } } }), limitMs).unref();
     })]);
     if (result.exceptionDetails) errors.push(result.exceptionDetails.exception?.description ?? 'failed');
-    return { value: result.result.value, errors };
+    if (covered) {
+      const scripts = (await page('Profiler.takePreciseCoverage')).result;
+      for (const { url, functions } of scripts) if (url === 'vireoplay-bundle.js') covered(functions);
+    }
+    return { ...result.result.value, errors };
   } finally {
     clearTimeout(offline);
     listeners.delete(sessionId);

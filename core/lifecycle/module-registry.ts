@@ -122,14 +122,6 @@ export class ModuleRegistry {
     };
   }
 
-  public listStatuses(): readonly ModuleStatus[] {
-    return Array.from(this.entries.values(), (entry) => ({
-      id: entry.module.id,
-      state: entry.state,
-      lastError: entry.lastError,
-    }));
-  }
-
   public async disposeAll(): Promise<void> {
     if (this.disposed) {
       return;

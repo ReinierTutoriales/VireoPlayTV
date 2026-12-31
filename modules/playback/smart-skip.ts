@@ -400,8 +400,8 @@ export class SmartSkipModule implements FeatureModule {
       return NO_MARKS;
     }
 
-    const prefix = await videoHashPrefix(videoId);
-    if (signal.aborted) return NO_MARKS;
+    const prefix = await videoHashPrefix(videoId).catch(() => null);
+    if (prefix === null || signal.aborted) return NO_MARKS;
 
     const endpoint = new URL(
       `/api/skipSegments/${encodeURIComponent(prefix)}`,

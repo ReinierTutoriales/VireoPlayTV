@@ -398,7 +398,7 @@ python3 tooling/test-codec-preference.py
 python3 tooling/test-content-engine-service.py
 python3 tooling/test-media-host-fallback.py
 (cd engine/content-filter && cargo build --release --locked)
-node tests/browser/run-sessions.mjs
+npm run test:sessions  # sesiones completas y control de que cada función se usa
 node tests/browser/explore.mjs --sessions 60  # uso al azar de la app; otra semilla con --seed
 bash tooling/test-embedded-ads.sh  # anuncios embebidos: módulo y bundle reales en Chromium
 bash tooling/check-content-filter-android.sh "$ANDROID_NDK_HOME" armeabi-v7a

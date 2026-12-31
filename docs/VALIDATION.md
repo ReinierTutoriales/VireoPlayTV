@@ -12,6 +12,42 @@ Of seeds 201–300, 99 passed and seed 290 reproduced a navigation fault. After 
 
 Checks included 579 app tests with two workers, type checking, lint and 13 embedded ad sessions with the native x86_64 filter. One test of randomized placements exceeded its five-second limit under concurrent load. The timeout was unchanged for the successful run.
 
+## Every function in the simulator (2026-12-31)
+
+Owner request: the simulator must cover all our technology and stay in step with it. Until `a92d6ef` it covered playback, queue, channels and ads. The random use changed 5 of 99 menu rows, and the sessions ran 72 % of the functions.
+
+`npm run test:sessions` now looks at what it has used, and fails for anything left out:
+
+| Looked at | Taken from | Used |
+|---|---|---|
+| Menu rows and their options | The menu itself, as it is drawn | 99 rows, 113 options |
+| Native calls | The type of the bridge in `tv-document.ts` | 20 of 20 |
+| Options sent to the filter | `response-options.ts` | 19 of 19 |
+| Functions of the app | V8 coverage of the real bundle, named by its source map | 1498 of 1517 |
+
+The 19 functions left are in `tests/browser/without-session.mjs`, each with its reason and the test that runs it. A line there that is no longer true also fails. Nothing is listed by hand elsewhere, so a function, row or call added later is noticed by itself.
+
+- **Sessions.** 223 written ones. The new ones turn each setting and check its effect: picture and quality, sound, captions, frame rate, screen, cards, menu, privacy, storage, FluxShield, FluxSkip, FluxSleep, FluxResume, picture in picture, updates and support. Others start late, leave and return, lose storage, get no answer from the native part, stall or fail to start.
+- **Random use.** It now also changes any of 33 settings in the middle of playback, changes speed, uses the jump keys, goes to Home and back, and turns the screen black.
+
+| Fault found | Cause | Now |
+|---|---|---|
+| "Avoid automatic dubbing" did nothing on the video playing | Read only when a video starts | Acts at once |
+| A FluxSkip question that came up with the menu open was lost | Dropped if the menu was open | Waits for the menu to close |
+| The position was not kept on going to another video | Saved only on pause and at intervals | Saved on leaving |
+| Nor on going to Home | The same | The same |
+| The TV stayed at the rate of the video when the page was left | The order to restore was refused once the page was closing | Restored |
+| The start page chosen did not open if the client was slow to start | Given up after five tries | Tries again when the client appears |
+| Fast-forward in the last 5 s made the channel and the queue be lost | Any media key counted as a choice of another video | Only the next and previous keys do |
+| A video sent from a phone just after an opening ad was replaced by another of the channel | The end of the ad was taken for the end of the video | An end counts only once the video itself has played |
+| Without the engine's hash function, SponsorBlock left an error unhandled | Not caught | Caught; the video plays without parts |
+
+All are in 0.1.30. Each has a session or a unit test, and the ones about the start page, fast-forward and the phone were seen to fail on the code before. Two pieces nobody used were removed: the list of module states and the undo of a command registration.
+
+**Random use after the fixes.** 93 of 93 sessions with three new seeds, then 84 of 85. The one left was a rule of the simulator: a pause pressed as an ad inside the video begins stops after that ad, not in it. Joined with `9a7e6c0`, 96 of 96 with three more seeds.
+
+**Limits.** Being used is not being right: a session sees only what it checks. The client, YouTube's answers and the native part are simulated. Cobalt, the decoder, the remote and HDMI need a TV. The Rust, C++ and Java parts keep their own tests: `cargo test`, `tooling/test-embedded-ads.sh`, `test-content-engine-service.py`, `test-media-host-fallback.py` and `test-codec-preference.py`.
+
 ## Random use of the app (2026-12-31)
 
 Owner report: faults keep appearing, and the app should be simulated as a whole. The written sessions repeat cases somebody had thought of, one function at a time. The faults were in combinations.
@@ -38,7 +74,7 @@ Owner report: faults keep appearing, and the app should be simulated as a whole.
 
 **Use.** `npm run test:explore -- <seed>` runs for a minute from that seed, and `node tests/browser/explore.mjs --sessions 1 --seed <n> --trace` plays one again. CI runs 60 fixed ones. A failure that does not happen again is told as `ONCE` and does not fail the run: a busy machine can cause it, but one that comes back in other runs deserves a look.
 
-**Limits.** The client is simulated: what the real one does otherwise, YouTube's answers, Cobalt and the decoder of a TV are not covered. Not in it yet: the app in the background, audio and captions, quality, ads joined to a live broadcast, and an own-source ad in a video with joined ones. A rule nobody wrote is not checked.
+**Limits.** The client is simulated: what the real one does otherwise, YouTube's answers, Cobalt and the decoder of a TV are not covered. Not in it yet: ads joined to a live broadcast, and an own-source ad in a video with joined ones. A rule nobody wrote is not checked.
 - What the client does with its own next and previous keys is assumed: the next of its list, and the last video that played.
 - An entry of the queue inside a list ends that list, because the app cannot put the client back in its place. At the last video of a list the next key is the client's, and after an album that closes a channel the client's recommendation plays: nothing tells the app that a list is over until then.
 - That a live broadcast never has a source under 180 s with the ad mark on is an assumption. If one did, the jump would go to its latest moment.

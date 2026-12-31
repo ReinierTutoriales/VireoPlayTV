@@ -24,6 +24,19 @@ const { values } = parseArgs({ options: {
 const read = (file) => readFileSync(path.join(import.meta.dirname, file), 'utf8');
 const code = { bundle: readFileSync(values.bundle, 'utf8'), page: `${read('host-page.js')}\n${read('explore-page.js')}`, limitMs: 120_000 };
 
+/** Settings the viewer can change at any time without a change in what plays, how fast or from where. */
+const SETTINGS = [
+  ['ui.theme', ['Dark gray', 'Black']], ['ui.menuSize', ['Normal', 'Large', 'Larger']], ['ui.highContrast'], ['ui.reduceMotion'],
+  ['ui.clock', ['12 h', '24 h', 'Off']], ['ui.showResolution'], ['ui.showAudio'], ['ui.showFrameRate'], ['ui.sharpThumbnails'], ['ui.numberKeySeek'], ['ui.skipAccountQuestion'],
+  ['captions.fontSizePercent', ['75%', '150%', '100%']], ['captions.textColor', ['Yellow', 'White']], ['captions.edgeStyle', ['None', 'Raised']],
+  ['contentFilter.hideShorts'], ['contentFilter.hideLive'], ['contentFilter.hideEndScreens'], ['contentFilter.cosmeticFiltering'], ['contentFilter.fastForwardPlayerAds'],
+  ['contentFilter.hideChannel'], ['contentFilter.hideWatchedAtPercent', ['50%', 'Off']],
+  ['smartSpeed.preferredQuality', ['720p', '1080p', '4K', '8K']], ['smartSpeed.videoFpsLimit', ['30', '60', 'Auto']], ['smartSpeed.preferHdr'],
+  ['smartSpeed.audioFormat', ['Surround', 'Stereo', 'Original']], ['smartSpeed.preferOriginalAudio'], ['smartSpeed.audioLanguage', ['es', 'en', 'auto']],
+  ['display.autoFrameRate'], ['display.seamlessOnly'], ['display.dimAfterMinutes', ['5 min', 'Off']],
+  ['clearView.replaceTitles'], ['clearView.replaceThumbnails'], ['smartSkip.showOnBar'], ['update.autoCheck'],
+];
+
 /** A repeatable source of numbers from 0 to 1 (mulberry32). */
 function numbers(seed) {
   let state = seed >>> 0;
@@ -69,7 +82,8 @@ function session(seed) {
   const lives = ['live0000001', 'live0000002'];
   const lengths = Object.fromEntries(ids.map((id) => [id, whole(45, 120)]));
   const kind = pick(['plain', 'own', 'joined', 'joined', 'parts', 'protected']);
-  const page = { lengths, channel, recommends, autoplayOff: chance(0.2) || undefined, openDelay: whole(20, 250) };
+  const page = { channelId: `UC${'a'.repeat(22)}`, levels: ['hd2160', 'hd1440', 'hd1080', 'hd720', 'large'], stats: { resolution: `1920x1080@${pick([24, 30, 50, 60])}` },
+    lengths, channel, recommends, autoplayOff: chance(0.2) || undefined, openDelay: whole(20, 250) };
   if (suggested.length) Object.assign(page, { author: 'Mine', suggested: suggested.map((id) => [id, pick(['Mine', 'Mine', 'Other'])]) });
   // The client goes on by itself from some videos, a moment before the end or after a closing ad.
   if (chance(0.3)) Object.assign(page, { leaves: ids.filter(() => chance(0.5)) }, pick([{ leavesBefore: 1 }, { closingAd: { seconds: whole(6, 15) } }]));
@@ -113,9 +127,16 @@ function session(seed) {
   }
 
   const action = () => {
-    const name = pick(['enqueue', 'enqueue', 'end', 'end', 'end', 'next', 'seek', 'pause', 'resume', 'repeat', 'menu', 'reload', 'previous', 'previous', 'offline', 'live',
+    const name = pick(['setting', 'setting', 'setting', 'speed', 'jump', 'jump', 'away', 'dark', 'enqueue', 'enqueue', 'end', 'end', 'end', 'next', 'seek', 'pause', 'resume', 'repeat', 'menu', 'reload', 'previous', 'previous', 'offline', 'live',
       ...(page.joined ? [] : ['midroll']),
       'viewer', ...(kind === 'joined' ? ['joined', 'joined', 'joined'] : []), ...(kind === 'parts' ? ['marked', 'marked'] : [])]);
+    if (name === 'setting') {
+      const [row, options] = pick(SETTINGS);
+      return { name, row, option: options && pick(options) };
+    }
+    if (name === 'speed') return { name, option: pick(['1x', '1.25x', '1.5x', '1.75x', '2x']) };
+    if (name === 'jump') return { name, back: chance(0.4) || undefined, times: whole(1, 3) };
+    if (name === 'away') return { name, ms: pick([50, 400, 1500]), stopped: chance(0.5) || undefined };
     if (name === 'enqueue') return queued.length ? { name, id: queued.shift() } : { name: 'resume' };
     // A live broadcast is a video chosen by the viewer too.
     if (name === 'live') return lives.length ? { name: 'viewer', id: lives.shift(), sent: chance(0.3) || undefined } : { name: 'resume' };

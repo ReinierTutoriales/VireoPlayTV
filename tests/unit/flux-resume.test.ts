@@ -118,6 +118,24 @@ describe('FluxResume', () => {
     expect(t.stored()).toEqual([]);
   });
 
+  it('keeps the last second seen when the video is left for another or for Home', async () => {
+    for (const leave of ['another', 'home'] as const) {
+      const t = setup();
+      await t.resume.load();
+      t.open();
+      t.at('playing', 1);
+      t.at('playing', 100);
+      t.at('playing', 110);
+      if (leave === 'home') t.resume.leave();
+      else {
+        // The length the client tells is already that of the next one.
+        t.state.length = 30;
+        t.open('bbbbbbbbbbb');
+      }
+      await vi.waitFor(() => expect(t.stored()).toEqual([[VIDEO, 110, expect.any(Number)]]));
+    }
+  });
+
   it('ignores a damaged or outdated store', async () => {
     const old = Date.now() - 61 * 86_400_000;
     for (const raw of ['{', '7', JSON.stringify([[VIDEO, 240, old], ['x', 240, Date.now()], [VIDEO, -1, Date.now()]])]) {

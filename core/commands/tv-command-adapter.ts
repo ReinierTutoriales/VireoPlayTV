@@ -46,6 +46,8 @@ export class TvCommandAdapter implements CompatibilityAdapter {
   private retriesRemaining = MAX_ATTACH_RETRIES;
   private readonly attachController = new AbortController();
   private disposed = false;
+  /** Looks for the client once more, after the retries at the start. */
+  private attachLate: (() => void) | null = null;
 
   public constructor(
     doc: Document,
@@ -66,6 +68,7 @@ export class TvCommandAdapter implements CompatibilityAdapter {
         this.stopAttaching();
       }
     };
+    this.attachLate = onSignal;
     if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('DOMContentLoaded', onSignal, {
         once: true,
@@ -88,6 +91,12 @@ export class TvCommandAdapter implements CompatibilityAdapter {
     this.tryAttach(view);
   }
 
+  /** Whether the client's dispatcher is there now, also one created after the retries. */
+  public isReady(): boolean {
+    this.attachLate?.();
+    return this.isAttached();
+  }
+
   public isAttached(): boolean {
     return this.target !== null && this.originalResolve !== null;
   }
@@ -106,7 +115,7 @@ export class TvCommandAdapter implements CompatibilityAdapter {
   }
 
   private navigate(command: Record<string, unknown>): boolean {
-    if (!this.originalResolve || !this.target) return false;
+    if (!this.isReady() || !this.originalResolve || !this.target) return false;
     // The client answers false when it refuses the command; the queue then keeps its position.
     try {
       return this.originalResolve.call(this.target, command) !== false;

@@ -11,18 +11,24 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { Audit } from './audit.mjs';
 import { play, withBrowser } from './browser.mjs';
+import { functions } from './function-scenarios.mjs';
 import { scenarios } from './scenarios.mjs';
+import { system } from './system-scenarios.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
-const PARALLEL = 6;
+const BUNDLE = path.join(ROOT, 'dist/modules/vireoplay-modules.js');
+const PARALLEL = 9;
 
 const { values } = parseArgs({ options: {
-  bundle: { type: 'string', default: path.join(ROOT, 'dist/modules/vireoplay-modules.js') },
+  bundle: { type: 'string', default: BUNDLE },
   only: { type: 'string', default: '' },
   'stream-reader': { type: 'string', default: '' },
 } });
 const bundle = readFileSync(values.bundle, 'utf8');
+// Told only when every session ran on the bundle of these sources.
+const audit = values.only || values['stream-reader'] || values.bundle !== BUNDLE ? null : new Audit(values.bundle);
 const hostPage = readFileSync(path.join(import.meta.dirname, 'host-page.js'), 'utf8');
 
 function varint(value) {
@@ -118,7 +124,7 @@ function streamVideos(entries, simulated) {
     { input: streamBytes(entries), encoding: 'utf8' });
 }
 
-const chosen = scenarios.filter(({ name }) => name.includes(values.only))
+const chosen = [...scenarios, ...functions, ...system].filter(({ name }) => name.includes(values.only))
   .sort((a, b) => Number(b.slow ?? false) - Number(a.slow ?? false));
 let failures = 0;
 await withBrowser(async (connection) => {
@@ -126,7 +132,9 @@ await withBrowser(async (connection) => {
   await Promise.all(Array.from({ length: PARALLEL }, async () => {
     for (let scenario = queue.shift(); scenario; scenario = queue.shift()) {
       const page = { ...scenario.page, streamVideos: streamVideos(scenario.stream, scenario.simulatedStream) };
-      const { value, errors } = await play(connection, { ...scenario, page }, { bundle, page: hostPage });
+      const result = await play(connection, { ...scenario, page }, { bundle, page: hostPage, covered: audit?.covered });
+      const { value, errors } = result;
+      audit?.add(result);
       const passed = errors.length === 0 && isDeepStrictEqual(value, scenario.expect);
       if (!passed) failures += 1;
       console.log(`${passed ? 'ok  ' : 'FAIL'} ${scenario.name}`);
@@ -137,5 +145,8 @@ await withBrowser(async (connection) => {
     }
   }));
 });
+const missing = audit?.missing() ?? [];
+for (const line of missing) console.log(`NOT SIMULATED ${line}`);
+if (audit) console.log(audit.summary());
 console.log(`${chosen.length - failures} of ${chosen.length} sessions passed.`);
-process.exitCode = failures || !chosen.length ? 1 : 0;
+process.exitCode = failures || missing.length || !chosen.length ? 1 : 0;

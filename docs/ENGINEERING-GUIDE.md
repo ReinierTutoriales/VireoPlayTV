@@ -41,6 +41,8 @@ Evaluate DIAL/SSDP only if there is a supported, authorized use case. It is not 
 6. Optional discovery and additional functions after authorization and evidence.
 7. Controlled benchmarks and release validation.
 
+**The simulator keeps up with the app.** A new or changed function goes in with a session in `tests/browser` that uses it and checks what it does (`function-scenarios.mjs` for settings, `system-scenarios.mjs` for the rest), and a new setting with its line in the random use (`explore.mjs`). `npm run test:sessions` and CI fail for a menu row, option, native call, filter option or function that no session uses. The only exceptions are in `without-session.mjs`, each with its reason and its other test. Being used is not being right: the session must check the effect.
+
 Use docs/VALIDATION.md as the acceptance source. Measure cold/warm start, first frame, PSS, idle CPU, dropped frames, input latency, network recovery and installed/download size under identical conditions. Initial aspirational goals: cold start -20%, PSS -15%, idle CPU -30% against a recorded baseline; first frame no slower. No claim of improvement before measurements. Apply regression tests for video freeze with audio, cold-start silence, VP9 color, seek, preview/focus, deep links, network failures and surface transitions. Keep evidence, exact revisions and device conditions; do not claim untested capabilities. Use targeted tests and one consolidated validation pass where practical.
 
 ## 6. Official technical references

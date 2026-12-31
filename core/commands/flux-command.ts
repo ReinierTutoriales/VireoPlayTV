@@ -1,4 +1,3 @@
-import type { DisposeFn } from '../events/typed-event-bus.js';
 
 export type FluxCommandId =
   | 'playback.seekBy'
@@ -45,10 +44,8 @@ export class FluxCommandDispatcher {
 
   public register<TArgs = void, TResult = void>(
     descriptor: FluxCommandDescriptor<TArgs, TResult>,
-  ): DisposeFn {
-    if (this.disposed) {
-      return () => undefined;
-    }
+  ): void {
+    if (this.disposed) return;
     if (!descriptor.id || descriptor.id.trim().length === 0) {
       throw new Error('FluxCommand id must be non-empty');
     }
@@ -57,11 +54,6 @@ export class FluxCommandDispatcher {
     }
     const entry = descriptor as FluxCommandDescriptor<unknown, unknown>;
     this.commands.set(descriptor.id, entry);
-    return () => {
-      if (this.commands.get(descriptor.id) === entry) {
-        this.commands.delete(descriptor.id);
-      }
-    };
   }
 
   public resolveAdapter<T extends CompatibilityAdapter>(
