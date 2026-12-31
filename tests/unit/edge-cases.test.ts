@@ -359,8 +359,8 @@ describe('ads and the marks of the video', () => {
     // The ad is already forgotten when the next video reports.
     ad = false;
     playback.startSession({ videoId: 'bbbbbbbbbbb', durationSec: 600 });
-    await vi.waitFor(() => expect(storage.read('vireoplay.resume.v2')).toContain('300'));
-    expect(storage.read('vireoplay.resume.v2')).not.toContain('45');
+    await vi.waitFor(() => expect(storage.read('vireoplay.resume.v2')).toContain(',300,'));
+    expect(storage.read('vireoplay.resume.v2')).not.toContain(',45,');
   });
 });
 
