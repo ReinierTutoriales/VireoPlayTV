@@ -129,7 +129,7 @@ function session(seed) {
   const action = () => {
     const name = pick(['setting', 'setting', 'setting', 'speed', 'jump', 'jump', 'away', 'dark', 'enqueue', 'enqueue', 'end', 'end', 'end', 'next', 'seek', 'pause', 'resume', 'repeat', 'menu', 'reload', 'previous', 'previous', 'offline', 'live',
       ...(page.joined ? [] : ['midroll']),
-      'viewer', ...(kind === 'joined' ? ['joined', 'joined', 'joined'] : []), ...(kind === 'parts' ? ['marked', 'marked'] : [])]);
+      'viewer', 'account', ...(kind === 'joined' ? ['joined', 'joined', 'joined'] : []), ...(kind === 'parts' ? ['marked', 'marked'] : [])]);
     if (name === 'setting') {
       const [row, options] = pick(SETTINGS);
       return { name, row, option: options && pick(options) };
@@ -146,6 +146,7 @@ function session(seed) {
       return { name, id, list: Object.keys(page.lists).find((list) => list.endsWith(id)), sent: chance(0.3) || undefined };
     }
     if (name === 'viewer') return { name: 'resume' };
+    if (name === 'account') return viewed.length ? { name, who: pick(['111', '222', null]), id: viewed.shift() } : { name: 'resume' };
     if (name === 'end') return { name, lead: pick([0, 0, 0.4]), paused: chance(0.2) || undefined };
     if (name === 'seek') return { name, share: next() };
     if (name === 'menu') return { name, keys: Array.from({ length: whole(1, 6) }, () => pick(['ArrowUp', 'ArrowDown', 'ArrowRight', 'Escape'])) };
@@ -154,6 +155,11 @@ function session(seed) {
     return { name };
   };
   const steps = Array.from({ length: whole(4, 12) }, action);
+  // Someone else takes the TV while videos still wait.
+  if (chance(0.25) && queued.length && viewed.length) {
+    steps.splice(whole(0, steps.length), 0, { name: 'enqueue', id: queued.shift() },
+      { name: 'account', who: pick(['333', '444']), id: viewed.shift() }, pick([{ name: 'next' }, { name: 'end', lead: 0 }]));
+  }
   if (chance(0.2)) steps.push({ name: 'sleep', lead: pick([0, 2]) });
   return {
     name: `seed ${seed}`, kind, native: true, settings, storage, segments, page,

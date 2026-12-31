@@ -1,5 +1,5 @@
 diff --git a/cobalt/android/BUILD.gn b/cobalt/android/BUILD.gn
-index 9b70ba6..5a24897 100644
+index 7c968f1..e8e4002 100644
 --- a/cobalt/android/BUILD.gn
 +++ b/cobalt/android/BUILD.gn
 @@ -28,6 +28,9 @@ jinja_template("cobalt_manifest") {
@@ -21,10 +21,10 @@ index 9b70ba6..5a24897 100644
        "apk/app/src/main/java/dev/cobalt/coat/NetworkStatus.java",
        "apk/app/src/main/java/dev/cobalt/coat/PlatformError.java",
 diff --git a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
-index b795cbf..be94e55 100644
+index 92de2a4..63d7c38 100644
 --- a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
 +++ b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
-@@ -176,6 +176,7 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -182,6 +182,7 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
        "/repos/ReinierTutoriales/VireoPlayTV/releases/latest";
    private static final String VIREOPLAY_CHANNEL_RELEASE_PATH =
        "/ReinierTutoriales/VireoPlayTV/rules-channel/latest-release.json";
@@ -32,7 +32,7 @@ index b795cbf..be94e55 100644
    private final AtomicInteger mVireoPlayCommunityInFlight = new AtomicInteger();
    private final ExecutorService mVireoPlayCommunityExecutor =
        Executors.newFixedThreadPool(
-@@ -1372,6 +1373,20 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -1483,6 +1484,20 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
      }
    }
  
@@ -53,8 +53,8 @@ index b795cbf..be94e55 100644
    boolean startCommunityRequest(String token, String url, String etag, int kind) {
      if (isFinishing() || isDestroyed()) {
        return false;
-@@ -1664,6 +1679,25 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
-       return CobaltContentBrowserClient.getCosmeticSelectors(committed.getSpec());
+@@ -1772,6 +1787,25 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+       return CobaltContentBrowserClient.getCosmeticSelectors(url);
      }
  
 +    // Web content can only request the native consent dialog, with no URL or APK arguments.
@@ -79,8 +79,7 @@ index b795cbf..be94e55 100644
      @CobaltJavaScriptInterface
      public boolean requestCommunityData(String token, String url, String etag) {
        if (!isCallerAuthorized()
-@@ -1865,7 +1899,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
-       unregisterDisplayListener();
+@@ -1982,6 +2016,7 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
      }
      mVireoPlayDisplayGeneration.incrementAndGet();
      clearVireoPlayPendingFrameRate();
@@ -785,7 +784,7 @@ index 0000000..09057a8
 +  }
 +}
 diff --git a/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2 b/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2
-index cdd70e8..de73ff3 100644
+index 773e213..f4b27e2 100644
 --- a/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2
 +++ b/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2
 @@ -28,6 +28,9 @@

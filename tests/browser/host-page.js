@@ -343,6 +343,11 @@
     until,
     recommended,
     open: (id, listId) => open(id, 'viewer', listId),
+    /** Another account uses the client now, or a guest with null. The client keeps who it is here. */
+    account(id) {
+      const data = id === null ? { identityType: 'GUEST' } : { identityType: 'USER', effectiveObfuscatedGaiaId: id };
+      localStorage.setItem('yt.leanback.default::last-identity-used', JSON.stringify({ data }));
+    },
     /** The viewer goes back to Home, and the player lets its video go a moment later. */
     leave() {
       location.hash = '#/browse?c=FEtopics';

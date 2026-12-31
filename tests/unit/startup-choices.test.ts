@@ -35,6 +35,19 @@ describe('account question at start', () => {
     }
   });
 
+  it('knows the question by what it asks, and says when it finds none', () => {
+    const names = ['startup-screen-account-selector-with-guest', 'whos_watching_fullscreen_zero_accounts',
+      'startup-screen-signed-out-welcome-back', 'startup-screen-account-selector-v2', 'whos-watching-tv'];
+    const storage = area(true, { data: { data: Object.fromEntries(['startup-screen-survey', ...names].map((name) => [name, { lastFired: 5 }])) } });
+    expect(holdAccountQuestion(storage, NOW)).toBe('held');
+    const { data } = (JSON.parse(storage.getItem(ACTIONS) ?? '') as { data: { data: Record<string, { lastFired: number }> } }).data;
+    for (const name of names) expect(data[name]?.lastFired).toBe(NOW + WEEK);
+    expect(data['startup-screen-survey']?.lastFired).toBe(5);
+    expect(holdAccountQuestion(area(true, { data: { data: { other: { lastFired: 5 } } } }), NOW)).toBe('unknown');
+    expect(holdAccountQuestion(area(true, undefined), NOW)).toBe('unknown');
+    expect(holdAccountQuestion(area(false, undefined), NOW)).toBe('off');
+  });
+
   it('leaves missing or unknown data as it is', () => {
     for (const actions of [undefined, '{', '7', { data: [] }, { data: { data: { whos_watching_fullscreen_zero_accounts: {} } } }]) {
       const storage = area(true, actions);

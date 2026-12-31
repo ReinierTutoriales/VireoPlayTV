@@ -3,7 +3,7 @@ import { InMemoryStorageAdapter, type StorageAdapter } from '../../core/configur
 import { PlaybackStateMachine } from '../../core/lifecycle/playback-state-machine.js';
 import { FluxResume } from '../../modules/playback/flux-resume.js';
 
-const KEY = 'vireoplay.resume.v1';
+const KEY = 'vireoplay.resume.v2';
 const VIDEO = 'aaaaaaaaaaa';
 
 function setup(storage: StorageAdapter = new InMemoryStorageAdapter()) {
@@ -19,7 +19,7 @@ function setup(storage: StorageAdapter = new InMemoryStorageAdapter()) {
     playback.updateSession({ sessionId: playback.getSnapshot().sessionId, phase, currentTimeSec });
   };
   const open = (videoId = VIDEO): void => { playback.startSession({ videoId, durationSec: state.length ?? null }); };
-  const stored = (): unknown => JSON.parse(String(storage.read(KEY) ?? '[]'));
+  const stored = (): unknown => (JSON.parse(String(storage.read(KEY) ?? '{}')) as { guest?: unknown }).guest ?? [];
   return { playback, resume, state, seek, at, open, stored, storage };
 }
 

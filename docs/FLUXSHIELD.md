@@ -71,7 +71,7 @@ Dos pruebas más recorren las direcciones con cada tipo de solicitud que disting
 | `api/stats/playback`, `watchtime` | Permitido: son el historial y el punto donde se dejó el vídeo. Cortarlos los quita. |
 | `api/stats/delayplay` | Permitido: repite el vídeo y la sesión que ya lleva `playback`, así que cortarlo no oculta nada. |
 | `api/stats/atr` | Permitido: es la comprobación del cliente. Dos listas lo bloquearon en 2025, se relacionó con una caída de las visitas contadas a los canales y la regla se retiró. |
-| `att/get`, `jnn-pa.googleapis.com`, `oauth2`, `accounts.google.com`, alta de Widevine en `www.googleapis.com` | Permitido: comprobación del cliente, inicio de sesión y licencias. |
+| `att/get`, `jnn-pa.googleapis.com`, `oauth2`, `accounts.google.com`, alta de Widevine en `www.googleapis.com` | Permitido: comprobación del cliente, inicio de sesión y licencias. Las direcciones están en la lista de prueba de lo que nunca se bloquea, también `Waa/Create` y `Waa/GenerateIT` de `jnn-pa`. |
 | Sonda `*-panelresearch.googlevideo.com` | Permitida: su fallo es lo que inicia el registro en el panel, y ese registro sí está bloqueado. |
 
 **Lo que envía VireoPlayTV por su cuenta.** Ninguna función envía estadísticas de uso.
@@ -371,7 +371,7 @@ La carga de reglas se programa en `PreCreateThreads` para empezar al liberarse l
 
 Los marcos opacos o de otro origen **dentro de la página de TV** pasan por las reglas de red, y solo por ellas: sus solicitudes no se marcan y sus respuestas no se podan. Fuera de esa página no se interviene. No se vuelve a comprobar una redirección de esos marcos. El contexto lo da `top_frame_origin` de Chromium, no la página ([parche 0001](../engine/cobalt/patches/0001-vireoplay-content-engine.patch)). Requiere APK.
 
-La app retira `VireoPlayNativeBridge` de `window` antes de que se ejecuten los guiones de la página. Reduce la exposición, pero no es una frontera de seguridad: un marco del mismo origen puede obtener otro.
+La app retira `VireoPlayNativeBridge` de `window` antes de que se ejecuten los guiones de la página. Desde el parche 0035 el motor solo entrega el puente al documento principal, así que un marco del mismo origen ya no obtiene otro. El permiso de cada llamada lo decide el hilo de la interfaz al cambiar de página; las llamadas solo leen esa decisión y, si la primera de un documento llega antes, esperan 2 segundos como máximo.
 
 ## Cómo aislar una regresión
 

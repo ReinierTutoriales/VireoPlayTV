@@ -545,8 +545,8 @@ export const functions = [
       await again('second00000');
       await host.use('discover.clear', 'Confirm');
       await host.wait(100);
-      return { kept, cleared: !await again('requested00'), stored: localStorage.getItem('vireoplay.resume.v1') };`,
-    expect: { kept: true, cleared: true, stored: '[]' },
+      return { kept, cleared: !await again('requested00'), stored: localStorage.getItem('vireoplay.resume.v2') };`,
+    expect: { kept: true, cleared: true, stored: '{}' },
   },
   {
     name: 'FluxResume: the moment a video was left for Home is kept, not one from before',
@@ -559,7 +559,7 @@ export const functions = [
       await host.wait(600);
       host.leave();
       await host.wait(300);
-      const [[id, seconds]] = JSON.parse(localStorage.getItem('vireoplay.resume.v1'));
+      const [[id, seconds]] = JSON.parse(localStorage.getItem('vireoplay.resume.v2')).guest;
       return [id, seconds];`,
     expect: ['requested00', 110],
   },

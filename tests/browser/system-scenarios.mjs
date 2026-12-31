@@ -24,6 +24,93 @@ const thumbnail = (id) => `<ytlr-thumbnail-details style="display:block;width:20
 
 export const system = [
   {
+    name: 'accounts: each one, and the guest, goes on only where it left a video itself',
+    native, page: { lengths: { requested00: 400, second00000: 400 } }, settings: { ui: { resumePosition: true } },
+    // Of a version that kept one list for the whole TV: it goes to who uses it now.
+    storage: { 'vireoplay.resume.v1': () => JSON.stringify([['second00000', 200, Date.now() - 1000]]),
+      'yt.leanback.default::last-identity-used': JSON.stringify({ data: { effectiveObfuscatedGaiaId: '111' } }) },
+    run: dataOf(READY, `
+      const at = async (id) => {
+        host.open(id);
+        await host.playing(id);
+        await host.wait(1200);
+        return Math.round(host.video().currentTime / 100) * 100;
+      };
+      const earlier = await at('second00000');
+      await at('requested00');
+      host.video().currentTime = 100;
+      await host.wait(500);
+      host.account('222');
+      const other = [await at('second00000'), await at('requested00')];
+      host.account(null);
+      const guest = [await at('second00000'), await at('requested00')];
+      host.account('111');
+      const back = [await at('second00000'), await at('requested00')];
+      const kept = localStorage.getItem('vireoplay.resume.v2');
+      return { earlier, other, guest, back, named: /111|222/.test(kept), shared: localStorage.getItem('vireoplay.resume.v1') };`),
+    expect: { earlier: 200, other: [0, 0], guest: [0, 0], back: [200, 100], named: false, shared: '' },
+  },
+  {
+    name: 'accounts: the queue of one does not play for the next, and signing out counts as a change',
+    native,
+    run: dataOf(READY, `
+      const after = async () => {
+        await host.seekFromEnd(0.2);
+        await host.wait(1500);
+        return host.opened().at(-1);
+      };
+      host.account('111');
+      host.open('second00000');
+      await host.playing('second00000');
+      await host.queue('queued00001');
+      host.account(null);
+      host.open('third000000');
+      await host.playing('third000000');
+      const guest = await after();
+      await host.queue('queued00002');
+      host.account(null);
+      host.open('third000000');
+      await host.playing('third000000');
+      return { guest, same: await after() };`),
+    expect: { guest: 'host:recommend00', same: 'queued00002' },
+  },
+  {
+    name: 'accounts: hidden channels and the other settings belong to the TV',
+    native, settings: { contentFilter: { enabled: true, hiddenChannels: [CHANNEL_ID] } },
+    run: dataOf(READY, `
+      const hidden = () => window.nativeOptions.includes('${CHANNEL_ID}') && host.settings().contentFilter.hiddenChannels.length;
+      const before = hidden();
+      host.account('222');
+      host.open('second00000');
+      await host.playing('second00000');
+      return [before, hidden()];`),
+    expect: [1, 1],
+  },
+  {
+    name: 'accounts: with no storage the app plays and has one viewer',
+    native, page: { withoutStorage: true },
+    run: `${READY}
+      host.open('second00000');
+      await host.playing('second00000');
+      return host.opened();`,
+    expect: ['viewer:second00000'],
+  },
+  {
+    name: 'bridge: a frame of the same origin inside the TV document has none, nor does it run the app',
+    native,
+    run: dataOf(READY, `
+      const frame = document.createElement('iframe');
+      frame.src = '/tv/inside';
+      const loaded = new Promise((done) => { frame.addEventListener('load', done, { once: true }); });
+      document.body.append(frame);
+      await loaded;
+      await host.wait(300);
+      const inside = frame.contentWindow;
+      return { origin: inside.location.origin === location.origin, stood: Array.isArray(inside.tv?.calls),
+        page: 'VireoPlayNativeBridge' in window, frame: 'VireoPlayNativeBridge' in inside, app: inside.document.querySelector('[id^=vireoplay]') !== null };`),
+    expect: { origin: true, stood: true, page: false, frame: false, app: false },
+  },
+  {
     name: "player menu: its rows, with only what can act now, and what each one does",
     native, page: { levels: LEVELS, formats: FORMATS, ...PICTURE },
     segments: { requested00: [part('sponsor', 5, 10), part('poi_highlight', 25, 25, 'poi')] },
@@ -319,8 +406,8 @@ export const system = [
       host.open('second00000');
       await host.playing('second00000');
       // Half a minute of it counts as seen.
-      await host.until(() => localStorage.getItem('vireoplay.discovery.v1'), 20_000);
-      const kept = localStorage.getItem('vireoplay.discovery.v1')?.includes('second00000') ?? false;
+      await host.until(() => localStorage.getItem('vireoplay.discovery.v2'), 20_000);
+      const kept = localStorage.getItem('vireoplay.discovery.v2')?.includes('second00000') ?? false;
       host.open('requested00');
       await host.playing('requested00');
       await host.wait(200);

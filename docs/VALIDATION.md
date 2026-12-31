@@ -12,6 +12,30 @@ Of seeds 201–300, 99 passed and seed 290 reproduced a navigation fault. After 
 
 Checks included 579 app tests with two workers, type checking, lint and 13 embedded ad sessions with the native x86_64 filter. One test of randomized placements exceeded its five-second limit under concurrent load. The timeout was unchanged for the successful run.
 
+## Audit of sign-in and the native bridge on a7dea65 (2026-12-31)
+
+Six points, checked against the pinned Cobalt source and the code of the app.
+
+| No. | Finding | Result |
+|---|---|---|
+| 1a | Bridge permission read `WebContents` on the bridge's thread | True. `GinJavaBridgeDispatcherHost` runs every call on the JavaBridge thread. The UI thread now writes the address of the TV document at each navigation, and the calls read it (patch 0004). **More than proposed:** a plain flag would refuse the first call of a new document that arrives before the UI thread has seen the navigation, so that call waits, 2 seconds at most. `getCosmeticSelectors` read the page the same way and is corrected too |
+| 1b | Frames of the same origin had the bridge | True. The engine gives it to the main frame only (patch 0035), and the bundle takes it off a frame that has one |
+| 2 | `jnn-pa` missing from the list of addresses never blocked | Both addresses added. No rule blocked them before either |
+| 3 | History shared between accounts and guest | True. History and resume positions have one list per account and one for the guest; the queue, the channel being followed and Repeat end when the viewer changes. The old common list goes to whoever uses the TV first after the update. "Clear playback history" still clears everyone's. **Not taken:** hidden channels per account. They are a choice about the TV, the filter needs them before the page starts, and changing account would undo them |
+| 4 | Cobalt's Java objects allowed on every origin | There is one, `HTMLMediaElementExtension`, with one method that says whether a format plays. Limited to `https://www.youtube.com`. The sign-in pages lose nothing: Cobalt's own script uses it only if it is there |
+| 5 | "Enter without asking who you are" depends on three internal names | The question is known by what its name says, so a new ending does not bring it back, and `accounts.question found=false` in the log says when none is known. **Not taken:** asking anyway with several accounts, because that is what the viewer turned off; it is off by default |
+| 6 | The marked player request was sent uncompressed | True. It is compressed again and keeps its `Content-Encoding`. Authorization, cookies and the sensitive mark were already kept. What still differs is the mark itself, which prevents the black screen on pruned ads |
+
+**Who uses the client** comes from its own `last-identity-used` record, already read for autoplay. It is read at each route change and each new video, never sent, and the stored name is a hash that does not contain the account ID. If the client renames that record, everyone counts as the guest: one shared list, as before.
+
+**Why the checks missed this.** They measured whether each function is used and does its job, always with one viewer and one page. Of 236 sessions one touched accounts and none had a frame, and the bridge in Chromium is a JavaScript stand-in, so its Java permission never ran. Now: five sessions (three fail on `a7dea65`), a change of account in the random use (6 of 25 sessions fail on `a7dea65`), and a Java test of the real methods with a UI thread that is busy, late or silent, where reading `WebContents` off that thread fails.
+
+**Found while checking.** Random seed 730015 reported FluxSleep. It fails on `a7dea65` too: a track key with nothing to open counts for 5 seconds as the viewer's choice of the next video, and the simulated video was made to end inside them. The app keeps that rule, which protects a real choice; the check now waits.
+
+**Checks.** 620 app tests, types, lint, docs, 139 Rust tests, four host tests, the 35 patches applied in order on the pinned Cobalt, 241 whole sessions with 1,533 of 1,551 functions used and the rest with a reason, 13 embedded-ad sessions, and random sessions with new seeds (700000 to 760000).
+
+**Not verified.** No Cobalt build and no TV. Patch 0035 and the change of the loader are not compiled; the Java methods are compiled alone, with stand-ins. Independent review is unavailable. On a TV: sign in with the TV code and with a phone, switch account, sign out, keep the session across an update, and play as an account and as a guest, protected titles included. How the client writes its record when an account signs out is assumed, not seen.
+
 ## External audit of bce8590: 55 findings (2026-12-31)
 
 Each finding was checked against the code, and each proposed change against what it could break. 54 lead to a change and one to none. "As proposed" means the same effect, not always the same lines. The 21 cases first written in `tests/unit/edge-cases.test.ts` were also run on `bce8590`, and all fail there; so do the new sessions for 2, 4, 5, 24, 25, 26 and 42. Points 35, 36, 43, 46 and 47 are guards with no test of their own.

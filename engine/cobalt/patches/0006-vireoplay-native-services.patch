@@ -1,5 +1,5 @@
 diff --git a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
-index 1145ba1..26f74d9 100644
+index 62ff9c1..eaebcf5 100644
 --- a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
 +++ b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
 @@ -20,6 +20,9 @@ import android.content.Context;
@@ -43,7 +43,7 @@ index 1145ba1..26f74d9 100644
  import java.util.concurrent.atomic.AtomicInteger;
  import org.chromium.base.ActivityState;
  import org.chromium.base.ApplicationStatus;
-@@ -141,6 +154,39 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -147,6 +160,39 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
                    "guide.hide-gaming",
                    "guide.hide-news",
                    "guide.hide-sports")));
@@ -83,7 +83,7 @@ index 1145ba1..26f74d9 100644
    private final AtomicInteger mVireoPlayDisplayGeneration = new AtomicInteger();
    @Nullable private android.view.SurfaceHolder mVireoPlayPendingHolder;
    @Nullable private android.view.SurfaceHolder.Callback mVireoPlayPendingCallback;
-@@ -658,6 +704,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -671,6 +717,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
          CobaltJavaScriptInterface.class,
          /* originAllowlist= */ List.of(VIREOPLAY_ALLOWED_ORIGIN));
  
@@ -92,7 +92,7 @@ index 1145ba1..26f74d9 100644
      CobaltContentBrowserClient.setContentEngineResponseOptions(
          sanitizeResponseOptions(
              getSharedPreferences(VIREOPLAY_PREFS_NAME, Context.MODE_PRIVATE)
-@@ -1101,12 +1149,401 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -1185,12 +1233,401 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
        caps.put("supportsHdr", supportsHdr);
        caps.put("supportedRefreshRates", rates);
        caps.put("contentEngineAvailable", contentEngineAvailable);
@@ -494,9 +494,9 @@ index 1145ba1..26f74d9 100644
    private static final class VireoPlayBridgeObject implements CobaltJavaScriptAndroidObject {
      private final CobaltActivity mActivity;
      private final Context mContext;
-@@ -1219,6 +1656,80 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -1300,6 +1737,80 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
        }
-       return CobaltContentBrowserClient.getCosmeticSelectors(committed.getSpec());
+       return CobaltContentBrowserClient.getCosmeticSelectors(url);
      }
 +
 +    @CobaltJavaScriptInterface
@@ -575,7 +575,7 @@ index 1145ba1..26f74d9 100644
    }
  
    /**
-@@ -1356,6 +1867,7 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -1437,6 +1948,7 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
      }
      mVireoPlayDisplayGeneration.incrementAndGet();
      clearVireoPlayPendingFrameRate();
@@ -584,7 +584,7 @@ index 1145ba1..26f74d9 100644
        mVireoPlayObserver.observe(null);
        mVireoPlayObserver = null;
 diff --git a/cobalt/shell/android/BUILD.gn b/cobalt/shell/android/BUILD.gn
-index 9518351..8a42333 100644
+index 9518351..bf6be0a 100644
 --- a/cobalt/shell/android/BUILD.gn
 +++ b/cobalt/shell/android/BUILD.gn
 @@ -41,6 +41,8 @@ android_resources("cobalt_shell_java_resources") {
@@ -598,7 +598,7 @@ index 9518351..8a42333 100644
    deps = [ "//third_party/androidx:androidx_leanback_leanback_java" ]
 diff --git a/cobalt/shell/android/java/res/xml/vireoplay_backup_rules.xml b/cobalt/shell/android/java/res/xml/vireoplay_backup_rules.xml
 new file mode 100644
-index 0000000..41d5b1b
+index 0000000..80b3b06
 --- /dev/null
 +++ b/cobalt/shell/android/java/res/xml/vireoplay_backup_rules.xml
 @@ -0,0 +1,5 @@
@@ -609,7 +609,7 @@ index 0000000..41d5b1b
 +</full-backup-content>
 diff --git a/cobalt/shell/android/java/res/xml/vireoplay_data_extraction_rules.xml b/cobalt/shell/android/java/res/xml/vireoplay_data_extraction_rules.xml
 new file mode 100644
-index 0000000..40795fe
+index 0000000..29f5ee9
 --- /dev/null
 +++ b/cobalt/shell/android/java/res/xml/vireoplay_data_extraction_rules.xml
 @@ -0,0 +1,11 @@
@@ -625,7 +625,7 @@ index 0000000..40795fe
 +    </device-transfer>
 +</data-extraction-rules>
 diff --git a/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2 b/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2
-index cd131d3..cdd70e8 100644
+index af1c2ea..773e213 100644
 --- a/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2
 +++ b/cobalt/shell/android/shell_apk/AndroidManifest.xml.jinja2
 @@ -51,6 +51,9 @@

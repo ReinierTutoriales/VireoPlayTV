@@ -1,8 +1,11 @@
 import type { StorageAdapter } from '../../core/configuration/configuration-store.js';
+import { GUEST, ViewerRecords } from '../../core/configuration/viewer-records.js';
 import type { PlaybackSessionSnapshot } from '../../core/lifecycle/playback-state-machine.js';
 import { VIDEO_ID } from '../../core/validation/media-input.js';
 
-const HISTORY = 'vireoplay.discovery.v1';
+const HISTORY = 'vireoplay.discovery.v2';
+/** One list for the whole TV, up to 0.1.30. */
+const SHARED_HISTORY = 'vireoplay.discovery.v1';
 const DAY = 86_400_000;
 /** A video played on this TV within this many days counts as a repeat for autoplay. */
 const REPEAT_DAYS = 7;
@@ -14,30 +17,38 @@ export class FluxDiscovery {
   private readonly played = new Set<string>();
   private session = -1;
   private seconds = 0;
-  private writes = Promise.resolve();
-  private loading?: Promise<void>;
+  private loading: Promise<void> | undefined;
+  private readonly records: ViewerRecords;
 
-  public constructor(private readonly storage: StorageAdapter) {}
+  public constructor(storage: StorageAdapter, private viewer = GUEST) {
+    this.records = new ViewerRecords(storage, HISTORY, SHARED_HISTORY, LIMIT * 40);
+  }
+
+  /** Another account, or a guest, uses the TV now: nothing of the one before is used. */
+  public setViewer(viewer: string): void {
+    if (viewer === this.viewer) return;
+    this.viewer = viewer;
+    this.recent.clear();
+    this.played.clear();
+    this.session = -1;
+    this.seconds = 0;
+    this.loading = undefined;
+  }
 
   public load(): Promise<void> {
     return this.loading ??= this.restore();
   }
 
   private async restore(): Promise<void> {
-    try {
-      const raw = await this.storage.read(HISTORY);
-      if (!raw || raw.length > LIMIT * 40) return;
-      const entries: unknown = JSON.parse(raw);
-      if (!Array.isArray(entries)) return;
-      const now = Date.now();
-      for (const pair of entries.slice(-LIMIT)) {
-        if (!Array.isArray(pair)) continue;
-        const [id, time] = pair as unknown[];
-        if (typeof id === 'string' && VIDEO_ID.test(id) && typeof time === 'number' &&
-            Number.isSafeInteger(time) && time <= now && time > now - 90 * DAY) this.recent.set(id, time);
-      }
-    } catch {
-      // A damaged or unavailable local history must never block playback.
+    const { viewer } = this;
+    const entries = await this.records.read(viewer);
+    if (viewer !== this.viewer) return;
+    const now = Date.now();
+    for (const pair of entries.slice(-LIMIT)) {
+      if (!Array.isArray(pair)) continue;
+      const [id, time] = pair as unknown[];
+      if (typeof id === 'string' && VIDEO_ID.test(id) && typeof time === 'number' &&
+          Number.isSafeInteger(time) && time <= now && time > now - 90 * DAY) this.recent.set(id, time);
     }
   }
 
@@ -70,8 +81,11 @@ export class FluxDiscovery {
     if (!(delta > 0 && delta <= 5)) return;
     this.seconds += delta;
     if (this.seconds < 30 || !VIDEO_ID.test(current.videoId)) return;
-    const videoId = current.videoId;
-    void this.load().then(() => this.remember(videoId));
+    const { videoId } = current;
+    const { viewer } = this;
+    void this.load().then(() => {
+      if (viewer === this.viewer) this.remember(videoId);
+    });
   }
 
   private remember(videoId: string): void {
@@ -84,18 +98,17 @@ export class FluxDiscovery {
     void this.save().catch(() => undefined);
   }
 
+  /** Forgets what every viewer of this TV played. */
   public async clear(): Promise<void> {
     await this.load();
     this.recent.clear();
     this.played.clear();
     this.seconds = 0;
-    return this.save();
+    return this.records.clear();
   }
 
   private save(): Promise<void> {
-    const value = JSON.stringify([...this.recent]);
-    this.writes = this.writes.catch(() => undefined).then(() => this.storage.writeAtomic(HISTORY, value));
-    return this.writes;
+    return this.records.write(this.viewer, [...this.recent]);
   }
 
   /** The first video of `suggested`, in the client's order, that is not a repeat. */

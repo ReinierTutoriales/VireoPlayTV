@@ -1,5 +1,5 @@
 diff --git a/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java b/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java
-index 111dc2d..7f8b306 100644
+index 0b4511e..a50cb4f 100644
 --- a/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java
 +++ b/cobalt/android/apk/app/src/app/java/dev/cobalt/app/MainActivity.java
 @@ -138,7 +138,7 @@ public class MainActivity extends CobaltActivity {
@@ -12,7 +12,7 @@ index 111dc2d..7f8b306 100644
        }
        return true;
 diff --git a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
-index 5f04631..787872b 100644
+index 5f04631..62ff9c1 100644
 --- a/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
 +++ b/cobalt/android/apk/app/src/main/java/dev/cobalt/coat/CobaltActivity.java
 @@ -16,7 +16,10 @@ package dev.cobalt.coat;
@@ -56,12 +56,13 @@ index 5f04631..787872b 100644
  import java.util.concurrent.atomic.AtomicInteger;
  import org.chromium.base.ActivityState;
  import org.chromium.base.ApplicationStatus;
-@@ -70,11 +82,19 @@ import org.chromium.base.metrics.RecordHistogram;
+@@ -70,11 +82,20 @@ import org.chromium.base.metrics.RecordHistogram;
  import org.chromium.content.browser.input.ImeAdapterImpl;
  import org.chromium.content_public.browser.BrowserStartupController;
  import org.chromium.content_public.browser.DeviceUtils;
 +import org.chromium.content_public.browser.GlobalRenderFrameHostId;
  import org.chromium.content_public.browser.JavascriptInjector;
++import org.chromium.content_public.browser.NavigationHandle;
 +import org.chromium.content_public.browser.Page;
 +import org.chromium.content_public.browser.RenderFrameHost;
  import org.chromium.content_public.browser.WebContents;
@@ -76,7 +77,7 @@ index 5f04631..787872b 100644
  
  /* Abstract activity used by AndroidTV. Extends the base with the Chromium content-shell wiring. */
  public abstract class CobaltActivity extends BaseCobaltActivity {
-@@ -83,6 +103,75 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -83,6 +104,80 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
    private static final String YOUTUBE_URL = "https://www.youtube.com/tv";
    private static final String COBALT_USING_ANDROID_OVERLAY = "cobalt-using-android-overlay";
  
@@ -138,6 +139,11 @@ index 5f04631..787872b 100644
 +  @Nullable private WebContents mVireoPlayObservedWebContents;
 +  @Nullable private Page mVireoPlayLastInjectedPage;
 +  @Nullable private volatile Page mVireoPlayPrimaryPage;
++  // Address of the TV document on screen, or null. WebContents belongs to the UI thread, so only
++  // that thread writes this; the bridge methods, which run on the JavaBridge thread, read it.
++  @Nullable private volatile String mVireoPlayAuthorizedUrl;
++  private final Object mVireoPlayAuthorizedLock = new Object();
++  private static final long VIREOPLAY_AUTHORIZATION_WAIT_MS = 2000;
 +  @Nullable private Runnable mVireoPlayPendingActivation;
 +  @Nullable private String mVerifiedVireoPlayBundle;
 +  private boolean mVireoPlayBundleLoadStarted;
@@ -152,7 +158,7 @@ index 5f04631..787872b 100644
    // How many seconds before the app exits if it fails to land YouTube home page.
    private static final int DEFAULT_HANG_APP_CRASH_TIMEOUT_SECONDS = 120;
  
-@@ -502,6 +591,9 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -502,6 +597,9 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
      super.onCreate(savedInstanceState);
  
      setupStartupGuard();
@@ -162,7 +168,7 @@ index 5f04631..787872b 100644
      createContent(savedInstanceState);
  
      NetworkChangeNotifier.init();
-@@ -550,7 +642,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -550,7 +648,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
      //    This makes the annotated methods in these objects accessible from JavaScript.
      JavascriptInjector javascriptInjector = JavascriptInjector.fromWebContents(webContents);
  
@@ -172,7 +178,7 @@ index 5f04631..787872b 100644
      for (CobaltJavaScriptAndroidObject javascriptAndroidObject : mJavaScriptAndroidObjectList) {
        Log.d(
            TAG,
-@@ -559,12 +652,588 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -559,11 +658,647 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
            javascriptAndroidObject,
            javascriptAndroidObject.getJavaScriptInterfaceName(),
            CobaltJavaScriptInterface.class,
@@ -180,9 +186,12 @@ index 5f04631..787872b 100644
 -          // injected Java object. "*" restores the pre-M138 behaviour of allowing all
 -          // origins.
 -          // TODO(b/543808733): consider a stricter allowlist than "*".
-+          // Preserve upstream origin allowlist for official Cobalt bridge objects.
-           /* originAllowlist= */ List.of("*"));
-     }
+-          /* originAllowlist= */ List.of("*"));
++          // Upstream allows every origin. Its only object answers canPlayType, and Cobalt's own
++          // script falls back to the engine's answer where the object is missing, as on the
++          // sign-in pages.
++          /* originAllowlist= */ List.of(VIREOPLAY_ALLOWED_ORIGIN));
++    }
 +
 +    VireoPlayBridgeObject vireoPlayBridge = new VireoPlayBridgeObject(this);
 +    javascriptInjector.addPossiblyUnsafeInterface(
@@ -217,6 +226,17 @@ index 5f04631..787872b 100644
 +                  mVireoPlayLastInjectedPage = page;
 +                }
 +              }
++              updateVireoPlayAuthorizedUrl();
++            }
++
++            @Override
++            public void didFinishNavigationInPrimaryMainFrame(NavigationHandle navigationHandle) {
++              updateVireoPlayAuthorizedUrl();
++            }
++
++            @Override
++            public void webContentsDestroyed() {
++              updateVireoPlayAuthorizedUrl();
 +            }
 +
 +            @Override
@@ -237,6 +257,61 @@ index 5f04631..787872b 100644
 +              activateVireoPlayBundleIfReady();
 +            }
 +          };
++    }
++    updateVireoPlayAuthorizedUrl();
++  }
++
++  /** Reads which document is on screen. UI thread only. */
++  private void updateVireoPlayAuthorizedUrl() {
++    WebContents contents = mVireoPlayObservedWebContents;
++    GURL url =
++        isFinishing()
++                || isDestroyed()
++                || contents == null
++                || contents.isDestroyed()
++                || contents != getActiveWebContents()
++            ? null
++            : contents.getLastCommittedUrl();
++    synchronized (mVireoPlayAuthorizedLock) {
++      mVireoPlayAuthorizedUrl = isAuthorizedTvUrl(url) ? url.getSpec() : null;
++      mVireoPlayAuthorizedLock.notifyAll();
++    }
++  }
++
++  /**
++   * Address of the TV document on screen, or null when another page is there. The first call of a
++   * new document can come before the UI thread has seen its navigation, so a call from another
++   * thread waits a bounded time for it.
++   */
++  @Nullable
++  String getVireoPlayAuthorizedUrl() {
++    if (isFinishing() || isDestroyed()) {
++      return null;
++    }
++    if (Looper.myLooper() == Looper.getMainLooper()) {
++      updateVireoPlayAuthorizedUrl();
++      return mVireoPlayAuthorizedUrl;
++    }
++    String known = mVireoPlayAuthorizedUrl;
++    if (known != null) {
++      return known;
++    }
++    runOnUiThread(this::updateVireoPlayAuthorizedUrl);
++    long deadline = SystemClock.elapsedRealtime() + VIREOPLAY_AUTHORIZATION_WAIT_MS;
++    synchronized (mVireoPlayAuthorizedLock) {
++      while (mVireoPlayAuthorizedUrl == null) {
++        long left = deadline - SystemClock.elapsedRealtime();
++        if (left <= 0) {
++          return null;
++        }
++        try {
++          mVireoPlayAuthorizedLock.wait(left);
++        } catch (InterruptedException e) {
++          Thread.currentThread().interrupt();
++          return null;
++        }
++      }
++      return mVireoPlayAuthorizedUrl;
 +    }
 +  }
 +
@@ -655,11 +730,7 @@ index 5f04631..787872b 100644
 +    }
 +
 +    private boolean isCallerAuthorized() {
-+      if (mActivity.isFinishing() || mActivity.isDestroyed()) {
-+        return false;
-+      }
-+      WebContents wc = mActivity.getActiveWebContents();
-+      return wc != null && isAuthorizedTvUrl(wc.getLastCommittedUrl());
++      return mActivity.getVireoPlayAuthorizedUrl() != null;
 +    }
 +
 +    /** One diagnostic line from the bundle; control characters become spaces. */
@@ -752,20 +823,15 @@ index 5f04631..787872b 100644
 +
 +    @CobaltJavaScriptInterface
 +    public String getCosmeticSelectors() {
-+      if (!isCallerAuthorized()) {
++      String url = mActivity.getVireoPlayAuthorizedUrl();
++      if (url == null) {
 +        return "{\"status\":\"error\",\"generation\":0,\"selectors\":[]}";
 +      }
-+      WebContents wc = mActivity.getActiveWebContents();
-+      GURL committed = wc != null ? wc.getLastCommittedUrl() : null;
-+      if (!isAuthorizedTvUrl(committed)) {
-+        return "{\"status\":\"error\",\"generation\":0,\"selectors\":[]}";
-+      }
-+      return CobaltContentBrowserClient.getCosmeticSelectors(committed.getSpec());
-+    }
++      return CobaltContentBrowserClient.getCosmeticSelectors(url);
+     }
    }
  
-   /**
-@@ -641,6 +1310,9 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -641,6 +1376,9 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
      if (isNvidiaShield()) {
        unregisterDisplayListener();
      }
@@ -775,7 +841,7 @@ index 5f04631..787872b 100644
      DisplayUtil.removeDisplayListener(this);
      AudioOutputManager.removeAudioDeviceListener(this);
      super.onStop();
-@@ -697,6 +1369,17 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
+@@ -697,6 +1435,18 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
      if (isNvidiaShield()) {
        unregisterDisplayListener();
      }
@@ -786,6 +852,7 @@ index 5f04631..787872b 100644
 +      mVireoPlayObserver = null;
 +    }
 +    mVireoPlayObservedWebContents = null;
++    updateVireoPlayAuthorizedUrl();
 +    mVireoPlayLastInjectedPage = null;
 +    mVireoPlayPrimaryPage = null;
 +    mVireoPlayPendingActivation = null;

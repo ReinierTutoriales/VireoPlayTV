@@ -332,7 +332,10 @@ window.explore = async ({ rate, chosen, steps }) => {
       const id = following();
       const wanted = !model.queue.length && model.list.length ? `viewer:${id}` : id;
       // With nothing to go to, the key is the client's, and what it opens in the next seconds counts as chosen.
-      if (!id && !scenario.leaves) await opens(null, () => host.key('MediaTrackNext'));
+      if (!id && !scenario.leaves) {
+        await opens(null, () => host.key('MediaTrackNext'));
+        model.keyAt = performance.now();
+      }
       if (id && await opens(wanted, () => host.key('MediaTrackNext'))) await goTo(id);
     },
     /** Another video, chosen with the remote, or `sent` from a phone or by voice, without a key. */
@@ -344,6 +347,24 @@ window.explore = async ({ rate, chosen, steps }) => {
       model.row = [];
       model.whole = false;
       await goTo(id, list);
+    },
+    /** Another account, or a guest, takes the TV and chooses a video: nothing of the one before follows it. */
+    async account({ who, id }) {
+      const changes = who !== (model.who ?? null);
+      await opens(`viewer:${id}`, () => {
+        host.account(who);
+        host.key('Enter');
+        host.open(id);
+      });
+      model.who = who;
+      model.row = [];
+      model.whole = false;
+      if (changes) {
+        model.queue = [];
+        model.played.clear();
+        model.place.clear();
+      }
+      await goTo(id);
     },
     /** The remote's previous key goes back to the video before, and what followed it follows again. */
     async previous() {
@@ -451,6 +472,8 @@ window.explore = async ({ rate, chosen, steps }) => {
     async sleep({ lead }) {
       await resume();
       if (model.repeat) await actions.repeat();
+      // The end of the video must come after what a key with nothing to open still counts for.
+      await host.wait(Math.max(0, (model.keyAt ?? -Infinity) + 5000 - performance.now()));
       host.send('flux.ui.toggleSettings');
       for (const row of ['[role="tab"][data-page="Playback"]', '[data-id="page.PlaybackMore"]']) {
         await host.wait(80);

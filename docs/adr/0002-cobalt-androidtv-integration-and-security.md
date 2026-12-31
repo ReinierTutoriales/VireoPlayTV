@@ -30,3 +30,9 @@ Following ADR 0001, we inspected the exact pinned upstream Cobalt `27.lts.20` so
 ## Second media server (patch 0033, 2026-12-26)
 
 The intercepted loader may send a media request to the second server that the request's own URL names, once, and only when the first one fails or stays silent for 2 seconds. The destination stays under `googlevideo.com`, over HTTPS, with the same body and credentials mode, and the network service still applies its origin checks to the answer. Live streams and bodies that cannot be read twice are excluded. See [the contract](../FLUXSHIELD.md#segundo-servidor-de-vídeo).
+
+## Bridge permission by document (2026-12-31)
+
+- `JavascriptInjector` runs the bridge methods on its own thread, and `WebContents` belongs to the UI thread. The UI thread now decides, at each navigation of the main frame, whether the TV document is on screen; the bridge methods read that decision. A first call that arrives before the navigation waits at most 2 seconds for it.
+- Patch 0035 gives `VireoPlayNativeBridge` to the main frame only. The origin list cannot tell a frame from the document around it.
+- Cobalt's own object (`HTMLMediaElementExtension`, one method, `canPlayType`) is limited to `https://www.youtube.com` instead of `*`. Cobalt's script checks that the object exists, so on any other page the engine answers. Evidence: [validation](../VALIDATION.md#audit-of-sign-in-and-the-native-bridge-on-a7dea65-2026-12-31).

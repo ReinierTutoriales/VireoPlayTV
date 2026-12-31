@@ -1,3 +1,4 @@
+import { GUEST } from '../configuration/viewer-records.js';
 import { FluxDiscovery } from '../../modules/interface/flux-discovery.js';
 import { VIDEO_ID, isRecord } from '../validation/media-input.js';
 import { suggestedVideos } from './channel-sequence.js';
@@ -95,6 +96,8 @@ function readEngineCounters(raw: unknown): ((name: string) => number) | null {
 
 export interface VireoPlayRuntimeOptions {
   readonly storage?: StorageAdapter;
+  /** Who uses the client now, as a short local name; without it the TV has one viewer. */
+  readonly getViewer?: () => string;
   readonly allowedOrigins?: readonly string[];
   readonly fetchFn?: FetchLike;
   /** Loads a replacement thumbnail as a URL the page may show, or null to keep the original. */
@@ -199,6 +202,8 @@ export class VireoPlayRuntime {
   public readonly bridge: FluxBridgeClient;
   public readonly commands: FluxCommandDispatcher;
   public readonly playback: PlaybackStateMachine;
+  private readonly getViewer: () => string;
+  private viewer: string;
   private readonly discovery: FluxDiscovery;
   private readonly resume: FluxResume;
   /** The video that starts again when it ends, until another one plays or the app closes. */
@@ -249,7 +254,9 @@ export class VireoPlayRuntime {
 
     const storage = options?.storage ?? new InMemoryStorageAdapter();
     this.config = new ConfigurationStore(storage);
-    this.discovery = new FluxDiscovery(storage);
+    this.getViewer = options?.getViewer ?? (() => GUEST);
+    this.viewer = this.getViewer();
+    this.discovery = new FluxDiscovery(storage, this.viewer);
     this.openVideo = options?.onOpenQueuedVideo ?? (() => false);
     this.continuation = options?.continuation;
     this.bridge = new FluxBridgeClient({
@@ -365,6 +372,7 @@ export class VireoPlayRuntime {
     const isAdShowing = (): boolean => this.isAdShowing();
     this.resume = new FluxResume({
       storage,
+      viewer: this.viewer,
       isEnabled: () => this.config.get().ui.resumePosition,
       isHeld: () => this.smartSpeed.isPlayerManaged || isAdShowing(),
       getContentLength: options?.getContentLength ?? (() => undefined),
@@ -430,10 +438,7 @@ export class VireoPlayRuntime {
           }, { unavailable: () => (this.hasNext() ? null : 'queue.empty') }),
         actionItem('playback.clearQueue', 'PlaybackMore', 'Clear queue',
           'Removes every queued video; the current one keeps playing', () => {
-            this.queue.clear();
-            this.continuation?.clear();
-            this.clearUpNext();
-            this.syncPlayerHud();
+            this.clearQueue();
             return Promise.resolve(this.ui.text('queue.cleared'));
           }, {
             keepOpen: true,
@@ -1151,6 +1156,29 @@ export class VireoPlayRuntime {
     return this.discovery.isRepeat(videoId);
   }
 
+  /**
+   * Another account, or a guest, may use the client now. What was played, left or lined up on this
+   * TV stays with whoever did it; settings, hidden channels included, belong to the TV.
+   */
+  public syncViewer(): void {
+    const viewer = this.getViewer();
+    if (viewer === this.viewer) return;
+    this.viewer = viewer;
+    this.discovery.setViewer(viewer);
+    this.resume.setViewer(viewer);
+    this.autoplayEnd = null;
+    this.repeatedVideo = null;
+    this.repeatOver = null;
+    this.clearQueue();
+  }
+
+  private clearQueue(): void {
+    this.queue.clear();
+    this.continuation?.clear();
+    this.clearUpNext();
+    this.syncPlayerHud();
+  }
+
   /** Remote input: a session that follows is the user's choice, never replaced. */
   public noteDiscoveryInput(): void {
     this.autoplayEnd = null;
@@ -1231,6 +1259,7 @@ export class VireoPlayRuntime {
     }
 
     this.hudSub = this.playback.on('stateChanged', ({ previous, current }) => {
+      if (previous.sessionId !== current.sessionId) this.syncViewer();
       if (!this.isAdShowing()) this.discovery.observe(previous, current);
       this.resume.observe(previous, current);
       if (current.videoId && current.videoId !== this.repeatOver) {

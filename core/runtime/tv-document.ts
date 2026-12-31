@@ -24,7 +24,8 @@ import { StreamStartGuard } from '../../modules/content/stream-start-guard.js';
 import { effectiveVideoCodec, VireoPlayRuntime } from './vireoplay-runtime.js';
 import { alternateAudioRole, currentAudioTrackId, findPlayerApi, findPlayerWith } from './player-api.js';
 import { SharpThumbnails } from '../../modules/interface/sharp-thumbnails.js';
-import { clientAutoplays } from './client-autoplay.js';
+import { GUEST } from '../configuration/viewer-records.js';
+import { clientAutoplays, clientViewer } from './client-autoplay.js';
 import { holdAccountQuestion, isHomeRoute, START_PAGE_BROWSE_IDS } from './startup-choices.js';
 import { speedCeiling } from './speed-quality.js';
 import { StallWatch } from './stall-watch.js';
@@ -131,8 +132,8 @@ type NativeBridgeObject = NonNullable<WindowWithNativeBridge['VireoPlayNativeBri
 
 /**
  * Keeps the native bridge for this bundle and takes it off the page, before any page script when the
- * bundle runs at document start. It narrows who can turn FluxShield off; a frame of the same origin
- * still gets its own bridge, so it is no security boundary.
+ * bundle runs at document start. The engine gives it to the main frame only (patch 0035); this also
+ * takes it off a frame of the same origin, should an engine give it one.
  */
 function takeNativeBridge(view: WindowWithNativeBridge): NativeBridgeObject | undefined {
   const bridge = view.VireoPlayNativeBridge;
@@ -480,13 +481,17 @@ const QUALITY_API_MAP = new Map<string, string>(VIDEO_LEVELS.map(([, label, api]
 export function activateTvDocument(view: Window): void {
   const url = new URL(view.location.href);
   if (view !== view.top || url.origin !== 'https://www.youtube.com' ||
-      (url.pathname !== '/tv' && !url.pathname.startsWith('/tv/'))) return;
+      (url.pathname !== '/tv' && !url.pathname.startsWith('/tv/'))) {
+    takeNativeBridge(view);
+    return;
+  }
 
   const doc = view.document;
   if (!claimDocument(doc)) return;
   const nativeBridge = takeNativeBridge(view);
   try {
-    holdAccountQuestion(view.localStorage);
+    const asked = holdAccountQuestion(view.localStorage);
+    if (asked !== 'off') nativeDiagnosticLog(nativeBridge)('accounts.question', { found: asked === 'held' });
   } catch {
     // No storage in this document.
   }
@@ -666,6 +671,9 @@ function startTvRuntime(
   const runtime = new VireoPlayRuntime({
     document: doc,
     storage: settingsStorage,
+    getViewer: () => {
+      try { return clientViewer(view.localStorage); } catch { return GUEST; }
+    },
     ...(startup.appVersion !== undefined ? { appVersion: startup.appVersion } : {}),
     ...(startup.abi !== undefined ? { abi: startup.abi } : {}),
     ...(startup.androidApi !== undefined ? { androidApi: startup.androidApi } : {}),
@@ -2075,6 +2083,7 @@ function startTvRuntime(
       runtime.playback.updateSession({ sessionId, phase: 'ended', currentTimeSec: video.currentTime });
     }, { capture: true, signal });
     const onRouteChange = (): void => {
+      runtime.syncViewer();
       const url = new URL(view.location.href);
       // `sync` follows a video; leaving the player ends the channel.
       if (watchId(url) === null) followChannel(tvRoute(url), null);
