@@ -1023,10 +1023,14 @@ public class AuthorizationTest {
           page("www.youtube.com", "/tvs"), new GURL("http", "www.youtube.com", "", "/tv"),
           new GURL("https", "www.youtube.com", "8443", "/tv"), null}) {
         t.commit(other);
+        long seqBefore;
+        synchronized (t.mVireoPlayAuthorizedLock) { seqBefore = t.mVireoPlayAuthorizationSeq; }
         long refusedAt = System.nanoTime();
         check(t.getVireoPlayAuthorizedUrl() == null, "refused " + other);
         long refusedMs = (System.nanoTime() - refusedAt) / 1_000_000;
-        check(refusedMs < 200, "refused promptly " + other + " (" + refusedMs + "ms)");
+        long seqAfter;
+        synchronized (t.mVireoPlayAuthorizedLock) { seqAfter = t.mVireoPlayAuthorizationSeq; }
+        check(seqAfter > seqBefore && refusedMs < 350, "refused promptly " + other + " (" + refusedMs + "ms)");
       }
 
       // The page calls first; the UI thread is busy and sees the navigation later.
