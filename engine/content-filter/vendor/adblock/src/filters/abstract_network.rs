@@ -143,9 +143,15 @@ impl AbstractNetworkFilter<'_> {
             exception = true;
         }
 
-        // A complete /...$/ expression has no options after the closing slash.
+        // A dollar inside /.../ can anchor any alternative, including in exceptions.
+        // Preserve an option with a slash-terminated value after the closing delimiter.
         let pattern = &line[filter_index_start..];
-        let maybe_options_index = if pattern.starts_with('/') && pattern.ends_with("$/") {
+        let maybe_options_index = if pattern.starts_with('/')
+            && pattern.ends_with('/')
+            && !pattern
+                .rsplit_once("/$")
+                .is_some_and(|(prefix, tail)| !prefix.ends_with('\\') && tail.contains('='))
+        {
             None
         } else {
             find_char_reverse(b'$', line.as_bytes())

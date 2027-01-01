@@ -1170,6 +1170,18 @@ mod tests {
     fn network_rule_boundaries() {
         super::domains::install();
         let cases = [
+            ("/ads(/\n/ads)/", "ads", false),
+            ("/ads(?<slot>1)/\n/ads(?<slot>2)/", "ads1", true),
+            ("/ads(?<slot>1)/\n/ads(?<slot>2)/", "ads2", true),
+            ("/ads(?<slot>1)/\n/ads(?<slot>2)/", "ads3", false),
+            ("||example.test^\n@@/ads(/\n@@/ads)/", "ads", true),
+            ("/ads$|promo/", "ads", true),
+            ("/ads$|promo/", "promo", true),
+            (r"/ads\/$|promo=x/", "ads/", true),
+            ("/ads$|promo/$image", "ads", false),
+            ("/ads$|promo/$script", "ads", true),
+            ("/ads$|promo/", "ads123", false),
+            ("||example.test^\n@@/ads$|promo/", "ads", false),
             (r"/\.json$/", "a.json", true),
             (r"/\.json$/", "a.json.txt", false),
             (r"/\.json$/$script", "a.json", true),
