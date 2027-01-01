@@ -217,10 +217,7 @@ where
         let pattern = format!("(?:{})", escaped_patterns.join("|"));
         match BytesRegexBuilder::new(&pattern).unicode(false).build() {
             Ok(compiled) => CompiledRegex::Compiled(compiled),
-            Err(e) => {
-                // println!("Regex parsing failed ({:?})", e);
-                CompiledRegex::RegexParsingError(e)
-            }
+            Err(e) => CompiledRegex::RegexParsingError(e),
         }
     }
 }

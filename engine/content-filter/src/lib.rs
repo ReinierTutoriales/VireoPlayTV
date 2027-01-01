@@ -1125,9 +1125,63 @@ mod tests {
     use std::ptr;
 
     #[test]
+    fn malformed_complete_regex_does_not_disable_valid_rules() {
+        super::domains::install();
+        let request = super::Request::new(
+            "https://example.test/ads123",
+            "https://youtube.com/",
+            "script",
+            "GET",
+        )
+        .unwrap();
+        for rules in [
+            "/ads[0-9]+/",
+            "/ads[0-9]+/\n/ads(?=foo)/",
+            "/ads[0-9]+/\n/ads[/",
+        ] {
+            let engine = super::Engine::new_with_list_text(rules);
+            assert!(
+                engine.check_network_request(&request).should_block(),
+                "{rules}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_complete_regex_preserves_exceptions_and_unrelated_requests() {
+        super::domains::install();
+        let engine =
+            super::Engine::new_with_list_text("||example.test^\n@@/ads[0-9]+/\n@@/ads(?=foo)/");
+        for (url, blocked) in [
+            ("https://example.test/ads123", false),
+            ("https://example.test/ordinary", true),
+        ] {
+            let request =
+                super::Request::new(url, "https://youtube.com/", "script", "GET").unwrap();
+            assert_eq!(
+                engine.check_network_request(&request).should_block(),
+                blocked,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
     fn network_rule_boundaries() {
         super::domains::install();
         let cases = [
+            ("/ads(/\n/ads)/", "ads", false),
+            ("/ads(?<slot>1)/\n/ads(?<slot>2)/", "ads1", true),
+            ("/ads(?<slot>1)/\n/ads(?<slot>2)/", "ads2", true),
+            ("/ads(?<slot>1)/\n/ads(?<slot>2)/", "ads3", false),
+            ("||example.test^\n@@/ads(/\n@@/ads)/", "ads", true),
+            ("/ads$|promo/", "ads", true),
+            ("/ads$|promo/", "promo", true),
+            (r"/ads\/$|promo=x/", "ads/", true),
+            ("/ads$|promo/$image", "ads", false),
+            ("/ads$|promo/$script", "ads", true),
+            ("/ads$|promo/", "ads123", false),
+            ("||example.test^\n@@/ads$|promo/", "ads", false),
             (r"/\.json$/", "a.json", true),
             (r"/\.json$/", "a.json.txt", false),
             (r"/\.json$/$script", "a.json", true),

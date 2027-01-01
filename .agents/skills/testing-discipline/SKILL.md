@@ -50,6 +50,6 @@ For remote selections followed by menu actions, send both key-down and key-up un
 
 When testing viewer identity, start with missing, malformed, guest, signed-in and incognito records. Change identity during the same video as well as across routes. Check that transient viewers neither read nor write persistent records and never consume the legacy migration.
 
-For rule compiler changes, test both request decisions with and without exceptions, including a valid rule grouped with a problematic pattern. For playback and card races, simulate a missing event and a host update on the same DOM node before an asynchronous lookup completes. Check the retry limit and restoration on teardown.
+For rule compiler changes, test both request decisions with and without exceptions, including a valid rule grouped with a problematic pattern. Compare combined decisions against independent rules, including duplicate capture names and malformed patterns that become valid when concatenated. For playback and card races, simulate a missing event and a host update on the same DOM node before an asynchronous lookup completes. Check the retry limit and restoration on teardown.
 
 When adding a playback function, cover it through a browser session and run the full `npm run test:sessions` gate. Check its exit status and the function inventory. A filtered run skips that inventory, and even a full run with every scenario passing can still report an unsimulated function.

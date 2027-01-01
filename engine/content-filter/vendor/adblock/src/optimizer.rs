@@ -16,6 +16,9 @@ pub fn is_filter_optimizable_by_patterns(filter: &NetworkFilter<'_>) -> bool {
         && filter.opt_not_domains.is_none()
         && filter.opt_to_domains.is_none()
         && filter.opt_not_to_domains.is_none()
+        // Full expressions have independent syntax, named captures and flags.
+        // Joining them can change which URLs match even when the result compiles.
+        && !filter.is_complete_regex()
         && !filter.is_hostname_anchor()
         && !filter.is_redirect()
         && !filter.is_csp()
