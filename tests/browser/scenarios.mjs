@@ -612,6 +612,22 @@ export const scenarios = [
     expect: { seen: true, at: 20, opened: [] },
   },
   {
+    name: 'FluxSpeed: a silent startup reset is recovered on timeupdate at most three times',
+    settings: { smartSpeed: { defaultRate: 1.5 } },
+    run: `
+      await host.playing('requested00');
+      const video = host.video();
+      const rates = [video.playbackRate];
+      // Keep all four resets in one task, before Chromium delivers its queued ratechange events.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        video.playbackRate = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        rates.push(video.playbackRate);
+      }
+      return rates;`,
+    expect: [1.5, 1.5, 1.5, 1.5, 1],
+  },
+  {
     name: 'FluxSpeed: the chosen speed and sound come back after an ad played faster',
     settings: { smartSpeed: { defaultRate: 1.5 }, contentFilter: { enabled: true, fastForwardPlayerAds: true } },
     run: `

@@ -2,6 +2,12 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## Silent startup speed reset in the browser
+
+On `32d5e78` all 245 sessions passed but the function inventory missed `recoverSilentReset`. The new [FluxSpeed session](../tests/browser/scenarios.mjs) resets a playing video to 1× four times in one task, dispatching `timeupdate` before Chromium delivers queued `ratechange` events. Starting at 1.5×, the first three attempts restore 1.5× and the fourth leaves 1×. A temporary bundle with the recovery call removed stayed at 1× on every attempt and failed the test. The simulation does not establish how often the TV omits that event.
+
+Run `npm run test:sessions` without a filter and require exit code 0. The full run passed 246/246 sessions and exercised 1541/1559 functions, with the existing 18 documented exclusions unchanged. The inventory covered 99 menu rows, 113 options, 20 native calls and 18 filter options. `npm run check` passed 625 tests and produced the same 387777-byte bundle.
+
 ## Network rules and player events
 
 Starting from `c68ea65`, eight of the thirteen request decisions in `network_rule_boundaries` failed with the previous matcher. The cases cover a final dollar anchor with and without options, exceptions, consecutive separators, literal backslashes, grouped rules and redirect selection. They exercise synthetic rules. No additional blocks from the bundled list have been measured. Keep the [maintenance checks](FLUXSHIELD.md#dependencias-y-adaptaciones-que-hay-que-conservar) when replacing the pinned matcher.
