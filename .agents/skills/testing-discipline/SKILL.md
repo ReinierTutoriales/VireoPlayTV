@@ -49,3 +49,5 @@ For manual skip prompts test a rewind before and after the media event, and a ti
 For remote selections followed by menu actions, send both key-down and key-up unless testing a held key. For FluxShield verify the native stream option and the actual playback position through disable and re-enable. A disabled jump alone does not show that the reader option was withdrawn.
 
 When testing viewer identity, start with missing, malformed, guest, signed-in and incognito records. Change identity during the same video as well as across routes. Check that transient viewers neither read nor write persistent records and never consume the legacy migration.
+
+For rule compiler changes, test both request decisions with and without exceptions, including a valid rule grouped with a problematic pattern. For playback and card races, simulate a missing event and a host update on the same DOM node before an asynchronous lookup completes. Check the retry limit and restoration on teardown.

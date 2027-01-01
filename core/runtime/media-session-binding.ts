@@ -83,7 +83,12 @@ export class MediaSessionBinding {
     }, { signal });
     for (const event of ['timeupdate', 'durationchange', 'ratechange']) {
       video.addEventListener(event, () => {
-        if (event === 'timeupdate') this.adSkipper?.onTimeUpdate();
+        if (event === 'timeupdate') {
+          this.adSkipper?.onTimeUpdate();
+          if (video === this.video && video.playbackRate === 1 && this.playback.getSnapshot().playbackRate !== 1) {
+            this.speed.recoverSilentReset();
+          }
+        }
         update();
       }, { signal });
     }

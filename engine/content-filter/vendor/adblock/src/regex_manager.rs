@@ -4,8 +4,7 @@
 
 use crate::filters::network::{NetworkFilterMask, NetworkFilterMaskHelper};
 
-use regex::{Regex, bytes::Regex as BytesRegex, bytes::RegexBuilder as BytesRegexBuilder};
-use std::sync::LazyLock;
+use regex::bytes::{Regex as BytesRegex, RegexBuilder as BytesRegexBuilder};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -164,16 +163,6 @@ pub(crate) fn compile_regex<'a, I>(
 where
     I: Iterator<Item = &'a str> + ExactSizeIterator,
 {
-    // Escape special regex characters: |.$+?{}()[]\
-    static SPECIAL_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"([\|\.\$\+\?\{\}\(\)\[\]])").unwrap());
-    // * can match anything
-    static WILDCARD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\*").unwrap());
-    // ^ can match any separator or the end of the pattern
-    static ANCHOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\^(.)").unwrap());
-    // ^ can match any separator or the end of the pattern
-    static ANCHOR_RE_EOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\^$").unwrap());
-
     let mut escaped_patterns = Vec::with_capacity(filters.len());
     for filter_str in filters {
         // If any filter is empty, the entire set matches anything
@@ -188,18 +177,27 @@ where
 
             escaped_patterns.push(unescaped);
         } else {
-            let repl = SPECIAL_RE.replace_all(filter_str, "\\$1");
-            let repl = WILDCARD_RE.replace_all(&repl, ".*");
-            // in adblock rules, '^' is a separator.
-            // The separator character is anything but a letter, a digit, or one of the following: _ - . %
-            let repl = ANCHOR_RE.replace_all(&repl, "(?:[^\\w\\d\\._%-])$1");
-            let repl = ANCHOR_RE_EOL.replace_all(&repl, "(?:[^\\w\\d\\._%-]|$)");
-
-            // Should match start or end of url
-            let left_anchor = if is_left_anchor { "^" } else { "" };
-            let right_anchor = if is_right_anchor { "$" } else { "" };
-            let filter = format!("{left_anchor}{repl}{right_anchor}");
-
+            // Translate each wildcard independently. Only a final separator can match EOF.
+            let mut filter = String::with_capacity(filter_str.len());
+            if is_left_anchor {
+                filter.push('^');
+            }
+            for (index, ch) in filter_str.char_indices() {
+                match ch {
+                    '*' => filter.push_str(".*"),
+                    '^' if index + 1 == filter_str.len() => filter.push_str(r"(?:[^\w.%-]|$)"),
+                    '^' => filter.push_str(r"[^\w.%-]"),
+                    _ => {
+                        if r"\|.$+?{}()[]".contains(ch) {
+                            filter.push('\\');
+                        }
+                        filter.push(ch);
+                    }
+                }
+            }
+            if is_right_anchor {
+                filter.push('$');
+            }
             escaped_patterns.push(filter);
         }
     }

@@ -2134,3 +2134,21 @@ it('keeps the queue while the app is offline or hidden, then skips a video that 
     failure.mockRestore();
   }
 });
+
+it('recovers a silent startup reset on timeupdate and respects the retry cap', async () => {
+  const runtime = new VireoPlayRuntime();
+  await runtime.start();
+  try {
+    await runtime.smartSpeed.setPlaybackRate(1.5);
+    const video = videoFixture();
+    runtime.player.bind(video, { videoId: 'abcDEF12345' });
+    for (const expected of [1.5, 1.5, 1.5, 1]) {
+      video.playbackRate = 1;
+      video.dispatchEvent(new Event('timeupdate'));
+      expect(video.playbackRate).toBe(expected);
+      expect(runtime.playback.getSnapshot().playbackRate).toBe(expected);
+    }
+  } finally {
+    await runtime.dispose();
+  }
+});

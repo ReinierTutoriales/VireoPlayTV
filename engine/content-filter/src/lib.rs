@@ -1125,6 +1125,44 @@ mod tests {
     use std::ptr;
 
     #[test]
+    fn network_rule_boundaries() {
+        super::domains::install();
+        let cases = [
+            (r"/\.json$/", "a.json", true),
+            (r"/\.json$/", "a.json.txt", false),
+            (r"/\.json$/$script", "a.json", true),
+            (r"/\.json$/$image", "a.json", false),
+            ("||example.test^\n@@/safe$/", "safe", false),
+            ("/ads^^x", "ads//x", true),
+            ("/ads^^x", "ads/x", false),
+            (r"?a=x\d^", "?a=x5", false),
+            (r"?a=x\d^", r"?a=x\d", true),
+            ("/ads*x.js\n/ads*\\m", "ads/1/x.js", true),
+            (
+                "||example.test^$redirect-rule=noop.js,important",
+                "file",
+                false,
+            ),
+            (
+                "||example.test^\n@@||example.test^$redirect-rule=noop.js",
+                "file",
+                true,
+            ),
+            ("||example.test^$redirect=noop.js", "file", true),
+        ];
+        let mut failures = Vec::new();
+        for (rule, path, expected) in cases {
+            let engine = super::Engine::new_with_list_text(rule);
+            let url = format!("https://example.test/{path}");
+            let request = super::Request::new(&url, "https://site.test", "script", "GET").unwrap();
+            if engine.check_network_request(&request).should_block() != expected {
+                failures.push((rule, path));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
     fn empty_domain_entries_do_not_match_unrelated_sources() {
         super::domains::install();
         let mut filters = super::FilterSet::new(false);
