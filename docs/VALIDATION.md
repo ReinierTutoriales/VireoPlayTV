@@ -93,6 +93,17 @@ Each finding was checked against the code, and each proposed change against what
 **Checks.** 611 app tests, types, lint, docs, 139 Rust tests in debug and release, Clippy, three host tests, 236 whole sessions with every function used or its reason given, 13 embedded-ad sessions with the x86-64 module, and 192 random sessions (60 fixed; seeds 330000 to 360000).
 
 **Not verified.** No Cobalt build and no TV. If the client loads its next video before it changes the route, our side takes it for the viewer's choice; whether the real one does so is not known, and `playback.clientWentOn` in the log tells.
+## FluxShield and simulator checks after 5f0a6f9
+
+A stream with an announced break retained `ads.read-stream` in the native options after FluxShield was turned off. The [menu regression](../tests/browser/scenarios.mjs) checks both the option and the actual playback position through disable and re-enable. The user can still keep independent filter preferences. See [maintenance](FLUXSHIELD.md).
+
+The audit previously counted an empty options list as a nineteenth name. It now compares the nonempty names with the declarations in both directions. Repeated values of the same setting count once. The random driver now locates a setting once, checks availability there and releases Enter after selecting a title. It also records a Repeat change before watching for a client navigation, since the video can end during that interval.
+
+The simulator caches menu paths from the rendered rows within a session. It looks up each element again after navigation and falls back to discovery if the path is stale. Reading a switch or action no longer counts as using it. The fixed sessions use at most two pages per available processor, capped at nine. The frame-rate handoff and the startup failure tests use their real timeouts. A dedicated session leaves the page before a pending frame-rate request is answered.
+
+A pending FluxSkip question used to return on menu close even when a seek had already left its segment and the next position event had yet to arrive. Recheck the session, ad state and media clock before restoring the question. The browser test checks a still-active prompt, natural expiry and a seek past the end in the same turn as closing the menu.
+
+On the 0.1.31 source with these changes, 622 app tests, type checking, lint and docs passed. The complete browser run passed 241 of 243 sessions. The recovery session used a modified timeout and failed, then passed with its original timing restored. FluxSleep failed once under load and passed on repeat. Fourteen embedded-ad sessions passed with the x86_64 native reader. Sixty random sessions passed. Cobalt and a physical TV were not tested.
 
 ## Every function in the simulator (2026-12-31)
 
@@ -104,7 +115,7 @@ Owner request: the simulator must cover all our technology and stay in step with
 |---|---|---|
 | Menu rows and their options | The menu itself, as it is drawn | 99 rows, 113 options |
 | Native calls | The type of the bridge in `tv-document.ts` | 20 of 20 |
-| Options sent to the filter | `response-options.ts` | 19 of 19 |
+| Options sent to the filter | `response-options.ts` | 18 of 18 |
 | Functions of the app | V8 coverage of the real bundle, named by its source map | 1498 of 1517 |
 
 The 19 functions left are in `tests/browser/without-session.mjs`, each with its reason and the test that runs it. A line there that is no longer true also fails. Nothing is listed by hand elsewhere, so a function, row or call added later is noticed by itself.

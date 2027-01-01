@@ -768,6 +768,12 @@ function startTvRuntime(
       runtime.ui.showSkipPrompt(runtime.ui.text('skip.prompt', { category }), () => {
         // Through SmartSkip, so the skip can be undone like an automatic one.
         runtime.smartSkip.acceptManualSkip(prompt);
+      }, undefined, () => {
+        // A seek can leave the segment before the next timeupdate reaches FluxSkip.
+        const video = runtime.player.getActiveVideo();
+        return video !== null && !video.ended && !video.error && !runtime.stitchedAds.deferContentActions() &&
+          runtime.playback.getSnapshot().sessionId === prompt.sessionId &&
+          video.currentTime >= prompt.segment.startSec && video.currentTime < prompt.segment.endSec;
       });
     },
     ...(nativeBridge

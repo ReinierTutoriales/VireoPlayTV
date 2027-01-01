@@ -133,6 +133,8 @@ El servidor puede unir los anuncios al vídeo en un solo flujo. No hay entonces 
 
 **Evitar un segundo salto.** Si el reproductor mantiene el mismo identificador tras el salto, se deja pasar el tiempo hasta tener datos nuevos. Cada identificador del flujo se usa una vez por pausa. Una marca de pausa (parte 69) debe quedar a 2,5 segundos o menos del inicio estimado cuando se conoce, salvo que otra marca de la misma pausa ya acertara. Lo que dicen los segmentos o la parte 71 va en el reloj del propio vídeo y no lo necesita: así se salta el segundo anuncio aunque el primero no se anunciara. Cambiar de título borra el historial de la pausa aunque se reutilice el elemento de vídeo.
 
+**Cambio desde el menú.** Al apagar FluxShield, la app retira `ads.read-stream` de las opciones enviadas al motor aunque el vídeo anuncie publicidad embebida. Al reactivarlo, vuelve a evaluar si necesita leer el flujo. Para comprobarlo, ejecuta `bash tooling/test-embedded-ads.sh` con el módulo nativo y el paquete de la app compilados. El caso de cambio desde el menú comprueba la opción enviada y el punto de llegada al reactivar el bloqueo. La prueba no mide las copias de una descarga ya abierta en Cobalt.
+
 **Coste.** Con la lectura apagada: el vídeo conserva su canal original. Con la opción activa, el proceso nativo copia el vídeo una vez, de un canal al otro, sin memoria intermedia ni cambio de hilo. Lo que no cabe espera en el canal de la red.
 
 **Pausas acortadas.** Si una pausa de la parte 69 termina antes de lo previsto por la parte 71, limita el anuncio solapado al cierre más temprano. Comprueba ambos órdenes de llegada. Compara los límites en milisegundos para conservar el anuncio que empieza justo al cierre, también cuando llega en un segmento MP4 o WebM.

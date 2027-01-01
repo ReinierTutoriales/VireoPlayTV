@@ -186,13 +186,8 @@ window.explore = async ({ rate, chosen, steps }) => {
     async setting({ row, option }) {
       if (!model.paused && !scenario.protected?.includes(model.current)) video.currentTime = place(0.2);
       const at = video.currentTime;
-      await opens(null, async () => {
-        const element = await host.find(row);
-        const off = element?.getAttribute('aria-disabled') === 'true';
-        if (!element) fault('every setting is in the menu', row);
-        if (element && !off) await host.use(row, option);
-        else host.closeMenu();
-      });
+      // Find the row once. Its availability depends on the settings already changed in this session.
+      await opens(null, () => host.use(row, option, { skipDisabled: true }));
       if (model.paused ? Math.abs(video.currentTime - at) > 0.3 : video.currentTime < at) fault('a setting does not move the video', `${row}: ${at} -> ${video.currentTime}`);
       if (video.paused !== model.paused) fault('a setting does not stop the video', row);
     },
@@ -271,8 +266,11 @@ window.explore = async ({ rate, chosen, steps }) => {
     },
     resume,
     async repeat() {
-      await opens(null, () => press('playback.repeat'));
-      model.repeat = !model.repeat;
+      await opens(null, async () => {
+        await press('playback.repeat');
+        // The title can end during the observation period after the menu closes.
+        model.repeat = !model.repeat;
+      });
     },
     async menu({ keys }) {
       await opens(null, async () => {
@@ -341,7 +339,7 @@ window.explore = async ({ rate, chosen, steps }) => {
     /** Another video, chosen with the remote, or `sent` from a phone or by voice, without a key. */
     async viewer({ id, list, sent }) {
       await opens(`viewer:${id}`, () => {
-        if (!sent) host.key('Enter');
+        if (!sent) void host.tap('Enter');
         host.open(id, list);
       });
       model.row = [];

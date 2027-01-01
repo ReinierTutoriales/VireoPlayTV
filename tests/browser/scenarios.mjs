@@ -746,6 +746,26 @@ export const scenarios = [
     expect: { landed: [15, 27] },
   },
   {
+    name: 'embedded ad: the menu stops the stream reader and jumps, then restores both',
+    native: true,
+    stream: [['requested00', 40], { at: 10, seconds: 15 }],
+    page: { joined: { at: 10, seconds: 15, undeclared: true }, playerConfig: { daiConfig: { enableServerStitchedDai: true } } },
+    run: `
+      await host.playing('requested00');
+      const reads = () => window.nativeOptions?.split(',').includes('ads.read-stream');
+      const video = host.video();
+      const before = reads();
+      await host.press('Ads', 'contentFilter.enabled');
+      const off = reads();
+      video.currentTime = 11;
+      await host.wait(1900);
+      const stayed = video.currentTime > 11 && video.currentTime < 15;
+      await host.press('Ads', 'contentFilter.enabled');
+      const jumped = await host.until(() => video.currentTime >= 24.9, 4500);
+      return { before, off, stayed, restored: reads(), jumped, kept: video.currentTime < 26 };`,
+    expect: { before: true, off: false, stayed: true, restored: true, jumped: true, kept: true },
+  },
+  {
     name: 'first embedded ad on a TV, in a video announced with joined ads: passed over',
     native: true,
     stream: [['requested00', 40], { at: 10, seconds: 15 }],

@@ -45,3 +45,5 @@ For queue changes, replay removal of the ad marker both before and after the fin
 For track selection, replay missing formats followed by complete metadata in the same session, including an intervening manual selection. Test a valid role followed by corrupt data as well as corrupt prefixes.
 
 For manual skip prompts test a rewind before and after the media event, and a timer ahead of the last snapshot. Interleave manual and automatic marks in overlap fixtures and preserve real gaps.
+
+For remote selections followed by menu actions, send both key-down and key-up unless testing a held key. For FluxShield verify the native stream option and the actual playback position through disable and re-enable. A disabled jump alone does not show that the reader option was withdrawn.

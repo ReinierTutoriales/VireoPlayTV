@@ -565,20 +565,21 @@ export const functions = [
   },
   {
     name: 'FluxSkip: a question that comes while the menu is open waits for it, unless its part is over',
-    native, segments: { requested00: [part('sponsor', 5, 12), part('intro', 20, 22)] },
+    native, segments: { requested00: [part('sponsor', 5, 12), part('intro', 20, 22), part('intro', 30, 32)] },
     settings: { smartSkip: { enabled: true, categoryPolicies: { sponsor: 'manual', intro: 'manual' } } },
     run: `${READY}
       const asked = () => document.querySelector('#vireoplay-skip-toast') !== null;
-      const during = async (from, ms) => {
+      const during = async (from, until, seek) => {
         host.send('flux.ui.toggleSettings');
         host.video().currentTime = from;
-        await host.wait(ms);
+        if (!await host.until(() => !host.video().seeking && host.video().currentTime >= until)) return 'stalled';
         const covered = asked();
+        // Close before the next timeupdate can tell the app about the seek.
+        if (seek !== undefined) host.video().currentTime = seek;
         host.closeMenu();
-        await host.wait(50);
         return [covered, asked()];
       };
-      const waits = await during(4.7, 1000);
+      const waits = await during(4.7, 5.8);
       host.send('flux.ui.toggleSettings');
       await host.wait(100);
       host.closeMenu();
@@ -586,8 +587,8 @@ export const functions = [
       const back = asked();
       await host.tap('Enter');
       await host.wait(150);
-      return { waits, back, skipped: host.video().currentTime >= 11.9, over: await during(19.7, 3000) };`,
-    expect: { waits: [false, true], back: true, skipped: true, over: [false, false] },
+      return { waits, back, skipped: host.video().currentTime >= 11.9, over: await during(19.7, 22.5), sought: await during(29.7, 30.8, 32.5) };`,
+    expect: { waits: [false, true], back: true, skipped: true, over: [false, false], sought: [false, false] },
   },
   {
     name: 'FluxQueue: played next, listed, played from the menu and cleared',
