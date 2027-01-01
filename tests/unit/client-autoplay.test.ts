@@ -21,16 +21,14 @@ describe('who uses the client', () => {
     for (const name of names) expect(name).toMatch(/^[0-9a-z]{1,7}-[0-9a-z]{1,7}$/);
   });
 
-  it('is the guest without a known account', () => {
-    for (const identity of [
-      undefined, '{', '7', { data: [] }, { data: {} }, account(''), { data: { effectiveObfuscatedGaiaId: 7 } },
-      { data: { identityType: 'GUEST', effectiveObfuscatedGaiaId: '111' } },
-      { data: { identityType: 'SIGNED_OUT', effectiveObfuscatedGaiaId: '111' } },
-      { data: { identityType: 'INCOGNITO', effectiveObfuscatedGaiaId: '111' } },
-    ]) {
-      expect(viewer(identity)).toBe('guest');
+  it('separates incognito and unknown identities from an explicit guest', () => {
+    for (const identity of [undefined, '{', '7', { data: [] }, { data: {} }, account(''), { data: { effectiveObfuscatedGaiaId: 7 } }]) {
+      expect(viewer(identity)).toBe('unknown');
     }
+    for (const type of ['GUEST', 'SIGNED_OUT']) expect(viewer({ data: { identityType: type } })).toBe('guest');
+    expect(viewer({ data: { identityType: 'INCOGNITO', effectiveObfuscatedGaiaId: '111' } })).toBe('incognito');
   });
+
 });
 
 describe("the client's autoplay setting", () => {

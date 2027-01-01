@@ -24,6 +24,6 @@ serde_json = { version = "=1.0.157", features = ["raw_value"] }
 lto = "fat"
 codegen-units = 1
 
-# Temporary terminal hostname boundary fix. See THIRD_PARTY_NOTICES.md and ADR 0003.
+# Temporary network matcher and rule compiler fixes. See THIRD_PARTY_NOTICES.md and ADR 0003.
 [patch.crates-io]
 adblock = { path = "vendor/adblock" }

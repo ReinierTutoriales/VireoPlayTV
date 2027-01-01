@@ -113,7 +113,9 @@ export async function play({ send, listeners }, scenario, { bundle, page: hostPa
     const settings = {
       schemaVersion: 6, contentFilter: { enabled: true }, ...scenario.settings,
     };
-    const storage = { 'vireoplay.settings': JSON.stringify(settings) };
+    // Most sessions represent an explicitly signed-out viewer. Scenarios can remove this key.
+    const storage = { 'vireoplay.settings': JSON.stringify(settings),
+      'yt.leanback.default::last-identity-used': JSON.stringify({ data: { identityType: 'GUEST' } }) };
     for (const [key, value] of Object.entries(scenario.storage ?? {})) {
       storage[key] = typeof value === 'function' ? value() : value;
     }

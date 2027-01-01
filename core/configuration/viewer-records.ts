@@ -3,6 +3,10 @@ import type { StorageAdapter } from './configuration-store.js';
 
 /** Whoever uses the TV without an account, or with one the client does not name. */
 export const GUEST = 'guest';
+/** No persistent records are read or written when the identity is private or uncertain. */
+export const INCOGNITO = 'incognito';
+export const UNKNOWN_VIEWER = 'unknown';
+const isTransient = (viewer: string): boolean => viewer === INCOGNITO || viewer === UNKNOWN_VIEWER;
 /** Accounts kept on one TV; the one used longest ago gives way. */
 const MAX_VIEWERS = 8;
 
@@ -25,11 +29,13 @@ export class ViewerRecords {
 
   /** The viewer's list; empty when there is none or it cannot be read. */
   public async read(viewer: string): Promise<readonly unknown[]> {
+    if (isTransient(viewer)) return [];
     return (await this.all(viewer)).get(viewer) ?? [];
   }
 
   /** Rejects when the storage refuses it. */
   public async write(viewer: string, list: readonly unknown[]): Promise<void> {
+    if (isTransient(viewer)) return;
     const lists = await this.all(viewer);
     lists.delete(viewer);
     if (list.length > 0) lists.set(viewer, list);

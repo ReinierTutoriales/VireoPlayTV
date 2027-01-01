@@ -51,6 +51,47 @@ export const system = [
     expect: { earlier: 200, other: [0, 0], guest: [0, 0], back: [200, 100], named: false, shared: '' },
   },
   {
+    name: 'accounts: incognito and uncertain identity leave guest and legacy records untouched',
+    native, settings: { ui: { resumePosition: true } }, page: { lengths: { requested00: 600, second00000: 600, third000000: 600 } },
+    storage: { 'vireoplay.resume.v1': () => JSON.stringify([['requested00', 200, Date.now()]]), 'yt.leanback.default::last-identity-used': null },
+    run: dataOf(READY, `
+      const key = 'yt.leanback.default::last-identity-used';
+      const at = async (id) => { host.open(id); await host.playing(id); await host.wait(500); };
+      const shared = localStorage.getItem('vireoplay.resume.v1');
+      const before = localStorage.getItem('vireoplay.resume.v2');
+      await at('second00000');
+      const unknown = [localStorage.getItem('vireoplay.resume.v1'), localStorage.getItem('vireoplay.resume.v2')];
+      localStorage.setItem(key, JSON.stringify({ data: { identityType: 'INCOGNITO' } }));
+      await at('third000000');
+      host.video().currentTime = 150;
+      await host.wait(300);
+      await at('requested00');
+      const privateRecords = [localStorage.getItem('vireoplay.resume.v1'), localStorage.getItem('vireoplay.resume.v2')];
+      host.account(null);
+      await at('second00000');
+      await at('requested00');
+      await host.wait(700);
+      return { legacyKept: unknown[0] === shared && privateRecords[0] === shared, noWrites: before === null && unknown[1] === null && privateRecords[1] === null, guest: Math.round(host.video().currentTime / 100) * 100 };`),
+    expect: { legacyKept: true, noWrites: true, guest: 200 },
+  },
+  {
+    name: 'accounts: changing to incognito while the same video plays stops persistent history',
+    native, settings: { ui: { resumePosition: true } }, page: { lengths: { requested00: 600 } },
+    storage: { 'yt.leanback.default::last-identity-used': JSON.stringify({ data: { identityType: 'GUEST' } }) },
+    run: dataOf(READY, `
+      host.video().currentTime = 100;
+      await host.wait(800);
+      localStorage.setItem('yt.leanback.default::last-identity-used', JSON.stringify({ data: { identityType: 'INCOGNITO' } }));
+      await host.wait(700);
+      const saved = localStorage.getItem('vireoplay.resume.v2');
+      host.video().currentTime = 300;
+      await host.wait(1500);
+      host.video().pause();
+      await host.wait(400);
+      return { unchanged: localStorage.getItem('vireoplay.resume.v2') === saved, guestSaved: Boolean(saved?.includes('guest')) };`),
+    expect: { unchanged: true, guestSaved: true },
+  },
+  {
     name: 'accounts: the queue of one does not play for the next, and signing out counts as a change',
     native,
     run: dataOf(READY, `
@@ -480,23 +521,28 @@ export const system = [
   },
   {
     name: 'app: the rate of the TV stays between two videos, and comes back on Home or when nothing plays',
-    native, hurry: { from: 4500, by: 3 }, page: { ...PICTURE, neverStarts: ['broken00000'] }, settings: { display: { enabled: true, autoFrameRate: true } },
+    native, page: { ...PICTURE, neverStarts: ['broken00000'] }, settings: { display: { enabled: true, autoFrameRate: true } },
     run: dataOf(READY, `
-      await host.until(() => tv.count('setFrameRateHint') > 0, 3000);
+      // Keep the real five-second carry window. Each video must claim the surface itself.
+      const hinted = (n) => host.until(() => tv.count('setFrameRateHint') > n, 5000);
+      if (!await hinted(0)) return 'first hint missing';
+      const first = tv.count('setFrameRateHint');
       host.open('second00000');
       await host.playing('second00000');
-      await host.wait(2000);
+      if (!await hinted(first)) return 'second hint missing';
+      await host.wait(5200);
       const seen = [tv.count('restoreFrameRate')];
       host.leave();
-      await host.wait(300);
+      await host.until(() => tv.count('restoreFrameRate') > 0, 1000);
       seen.push(tv.count('restoreFrameRate'));
+      const second = tv.count('setFrameRateHint');
       host.open('third000000');
       await host.playing('third000000');
-      await host.until(() => tv.count('setFrameRateHint') > 1, 3000);
+      if (!await hinted(second)) return 'third hint missing';
       host.open('broken00000');
       await host.wait(300);
       seen.push(tv.count('restoreFrameRate'));
-      await host.until(() => tv.count('restoreFrameRate') > 1, 3000);
+      await host.until(() => tv.count('restoreFrameRate') > 1, 6500);
       return [...seen, tv.count('restoreFrameRate')];`),
     expect: [0, 1, 1, 2],
   },
@@ -524,6 +570,15 @@ export const system = [
       const back = state();
       return { on, left, dead, back, menu: await host.find('ui.clock') !== null };`),
     expect: { on: [true, true, 'none'], left: [[], 0, 'block', 1], dead: true, back: [true, true, 'none'], menu: true },
+  },
+  {
+    name: 'app: leaving before the frame rate reply cancels the pending request',
+    native, page: { ...PICTURE, tv: { silent: true } }, settings: { display: { enabled: true, autoFrameRate: true } },
+    run: dataOf('', `
+      if (!await host.until(() => tv.count('setFrameRateHint') > 0, 3000)) return false;
+      host.page(false);
+      return host.until(() => tv.logged('display.frame-rate').some((line) => line.includes('aborted')), 1000);`),
+    expect: true,
   },
   {
     name: 'app: a page left while the native side owes answers throws nothing',
@@ -643,25 +698,26 @@ export const system = [
   },
   ...[['never arrives', { neverStarts: ['second00000'] }, 'timeout'], ['fails', { fails: ['second00000'] }, 'error']].map(([what, more, reason]) => ({
     name: `FluxShield: closing the joined start is given up when a video ${what}`,
-    native, hurry: { from: 14_000, by: 20 }, page: { ...more, withoutLoad: true },
+    native, page: { ...more, withoutLoad: true },
     storage: { 'vireoplay.stream-start.v1': () => String(Date.now() + 3_600_000) },
     run: dataOf(READY, `
       const closed = () => host.options().includes('ads.block-stream-start');
       const before = closed();
       host.open('second00000');
-      await host.until(() => !closed(), 4000);
+      await host.until(() => !closed(), 17_000);
       return [before, closed(), tv.logged('ads.streamStart').some((line) => line.includes('${reason}')), localStorage.getItem('vireoplay.stream-start.v1')];`),
     expect: [true, false, true, null],
   })),
   {
     name: 'FluxShield: ads seen with the joined start closed change the way of asking, and clean videos keep it closed',
-    native, page: { preroll: Object.fromEntries(['second00000', 'third000000', 'fourth00000'].map((id) => [id, { seconds: 8 }])) }, hurry: { from: 14_000, by: 20 },
+    native, page: { preroll: Object.fromEntries(['second00000', 'third000000', 'fourth00000'].map((id) => [id, { seconds: 8 }])) }, hurry: { from: 14_000, by: 5 },
     run: dataOf(READY, `
       const seen = [];
       for (const id of ['second00000', 'third000000', 'fourth00000', 'clean000001', 'clean000002', 'clean000003', 'clean000004']) {
         host.open(id);
         await host.playing(id);
-        await host.wait(900);
+        // Only a clean start needs the guard's timer. An ad is reported during playback.
+        if (id.startsWith('clean')) await host.wait(3200);
         seen.push([host.options().includes('ads.block-stream-start'), host.options().find((option) => option.startsWith('ads.seen-marked')) ?? 'none']);
       }
       return { seen, kept: Number(localStorage.getItem('vireoplay.stream-start.v1')) > Date.now() };`),
@@ -857,7 +913,7 @@ export const system = [
   },
   {
     name: 'quality: a fixed level whose frames are lost is given up, at the start or minutes later',
-    native, hurry: { from: 7900, by: 20 }, page: { levels: LEVELS, formats: FORMATS, ...PICTURE, lengths: { requested00: 400, second00000: 400 } }, settings: { smartSpeed: { preferredQuality: '2160p' } },
+    native, hurry: { from: 7900, by: 5 }, page: { levels: LEVELS, formats: FORMATS, ...PICTURE, lengths: { requested00: 400, second00000: 400 } }, settings: { smartSpeed: { preferredQuality: '2160p' } },
     run: dataOf(READY, `
       let frames = 0;
       let dropped = 0;
@@ -872,11 +928,11 @@ export const system = [
         await host.playing(id);
         seen.push(host.log.ranges.at(-1));
         if (late) {
-          await host.wait(1200);
+          await host.wait(2400);
           seen.push(host.log.ranges.at(-1));
           share = 0.5;
         }
-        await host.until(() => host.log.ranges.at(-1).startsWith('tiny'), 6000);
+        await host.until(() => host.log.ranges.at(-1).startsWith('tiny'), 15_000);
         seen.push(host.log.ranges.at(-1));
       }
       clearInterval(count);
@@ -1003,9 +1059,9 @@ export const system = [
       host.closeMenu();
       await host.queue('queued00001');
       host.video().currentTime = 82;
-      await host.until(() => document.querySelector('#vireoplay-up-next'), 1500);
-      await host.wait(300);
-      seen.push(document.querySelector('#vireoplay-up-next img') === null);
+      // The failed thumbnail must disappear while the next-video card is still on screen.
+      seen.push(await host.until(() => document.querySelector('#vireoplay-up-next') &&
+        !document.querySelector('#vireoplay-up-next img'), 3000));
       return seen;`),
     expect: [true, true, true, true, true, true],
   },

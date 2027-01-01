@@ -33,7 +33,8 @@ export class Audit {
   add({ used = [], called = [], options = [], rows = [] }) {
     for (const item of used) this.used.add(item);
     for (const item of called) this.called.add(item);
-    for (const item of options) this.options.add(item.split('=')[0]);
+    // An empty list clears the native settings. It is not an additional filter option.
+    for (const item of options) if (item) this.options.add(item.split('=', 1)[0]);
     if (rows.length > this.rows.length) this.rows = rows;
   }
 
@@ -56,9 +57,9 @@ export class Audit {
     }
     const names = body(read('modules/content/response-options.ts'), 'RESPONSE_OPTION_NAMES = [').split('] as const')[0];
     const constants = { STREAM_START_OPTION: 'ads.block-stream-start', ADS_SEEN_OPTION: 'ads.seen-marked', READ_STREAM_OPTION: 'ads.read-stream' };
-    for (const name of [...all(names, /'([\w.-]+)'/g), ...all(names, /^ {2}(\w+),/gm).map((constant) => constants[constant] ?? constant)]) {
-      if (!this.options.has(name)) lines.push(`filter option ${name}`);
-    }
+    const declared = new Set([...all(names, /'([\w.-]+)'/g), ...all(names, /^ {2}(\w+),/gm).map((constant) => constants[constant] ?? constant)]);
+    for (const name of declared) if (!this.options.has(name)) lines.push(`filter option ${name}`);
+    for (const name of this.options) if (!declared.has(name)) lines.push(`undeclared filter option ${name}`);
     if (!this.coverage) return [...lines, 'the functions were not looked at: build the bundle with --map (npm run test:sessions)'];
     const needed = new Set();
     for (const { file, line, name, text, ran } of this.coverage.list()) {

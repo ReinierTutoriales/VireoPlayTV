@@ -562,7 +562,7 @@ describe('ClearViewDomObserver against captured live TV client tiles', () => {
     }
   });
 
-  it('restores a card after the replacement data URL hides its only video id', async () => {
+  it.each([false, true])('restores the latest host artwork after a data URL hides the id (late artwork %s)', async (late) => {
     const root = parseHtmlFragment(readFixture('tile-home.html'));
     const [card] = root.querySelectorAll(CLEAR_VIEW_CARD_SELECTOR);
     const title = card?.querySelector('ytlr-tile-metadata-renderer > div > yt-formatted-string');
@@ -584,17 +584,21 @@ describe('ClearViewDomObserver against captured live TV client tiles', () => {
       public disconnect(): void {}
     } as unknown as typeof MutationObserver;
     const clearView = new ClearViewModule({ config: new ConfigurationStore() });
-    const lookup = vi.spyOn(clearView, 'resolveCard').mockImplementation(async (item) => ({
-      ...item,
-      title: 'Community title',
-      thumbnailUrl: 'data:image/png;base64,AAAA',
-      isTitleReplaced: true,
-      isThumbnailReplaced: true,
-    }));
+    const lookup = vi.spyOn(clearView, 'resolveCard').mockImplementation(async (item) => {
+      if (late) thumbnail.style.backgroundImage = originalBackground;
+      return {
+        ...item,
+        title: 'Community title',
+        thumbnailUrl: 'data:image/png;base64,AAAA',
+        isTitleReplaced: true,
+        isThumbnailReplaced: true,
+      };
+    });
     const observer = new ClearViewDomObserver(
       { body: root, activeElement: card, querySelector: () => root } as unknown as Document,
       clearView,
     );
+    if (late) thumbnail.style.backgroundImage = originalBackground.replace('hq720.jpg', 'placeholder.jpg');
     try {
       visible?.([{ target: card as unknown as Element, isIntersecting: true }]);
       await vi.waitFor(() => expect(title.textContent).toBe('Community title'));

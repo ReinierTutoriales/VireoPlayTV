@@ -156,6 +156,13 @@ export class SmartSpeedModule implements FeatureModule {
     }
   }
 
+  /** Some players reset the rate during startup without firing ratechange. */
+  public recoverSilentReset(): void {
+    if (this.startedAt !== null && performance.now() < this.startedAt && !this.isAdShowing()) {
+      this.handleExternalRateChange();
+    }
+  }
+
   public resolveTargetRate(channelId?: string | null): number {
     return targetRate(this.config.get().smartSpeed, channelId ?? this.playback.getSnapshot().channelId);
   }

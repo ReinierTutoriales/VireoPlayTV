@@ -612,6 +612,22 @@ export const scenarios = [
     expect: { seen: true, at: 20, opened: [] },
   },
   {
+    name: 'FluxSpeed: a silent startup reset is recovered on timeupdate at most three times',
+    settings: { smartSpeed: { defaultRate: 1.5 } },
+    run: `
+      await host.playing('requested00');
+      const video = host.video();
+      const rates = [video.playbackRate];
+      // Keep all four resets in one task, before Chromium delivers its queued ratechange events.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        video.playbackRate = 1;
+        video.dispatchEvent(new Event('timeupdate'));
+        rates.push(video.playbackRate);
+      }
+      return rates;`,
+    expect: [1.5, 1.5, 1.5, 1.5, 1],
+  },
+  {
     name: 'FluxSpeed: the chosen speed and sound come back after an ad played faster',
     settings: { smartSpeed: { defaultRate: 1.5 }, contentFilter: { enabled: true, fastForwardPlayerAds: true } },
     run: `
@@ -744,6 +760,26 @@ export const scenarios = [
       await host.until(() => video.currentTime > 28, 20000);
       return { landed };`,
     expect: { landed: [15, 27] },
+  },
+  {
+    name: 'embedded ad: the menu stops the stream reader and jumps, then restores both',
+    native: true,
+    stream: [['requested00', 40], { at: 10, seconds: 15 }],
+    page: { joined: { at: 10, seconds: 15, undeclared: true }, playerConfig: { daiConfig: { enableServerStitchedDai: true } } },
+    run: `
+      await host.playing('requested00');
+      const reads = () => window.nativeOptions?.split(',').includes('ads.read-stream');
+      const video = host.video();
+      const before = reads();
+      await host.press('Ads', 'contentFilter.enabled');
+      const off = reads();
+      video.currentTime = 11;
+      await host.wait(1900);
+      const stayed = video.currentTime > 11 && video.currentTime < 15;
+      await host.press('Ads', 'contentFilter.enabled');
+      const jumped = await host.until(() => video.currentTime >= 24.9, 4500);
+      return { before, off, stayed, restored: reads(), jumped, kept: video.currentTime < 26 };`,
+    expect: { before: true, off: false, stayed: true, restored: true, jumped: true, kept: true },
   },
   {
     name: 'first embedded ad on a TV, in a video announced with joined ads: passed over',

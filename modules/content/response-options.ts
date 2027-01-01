@@ -47,7 +47,7 @@ export function encodeResponseOptions(
   settings: ContentFilterSettings, blockStreamStart = false, adReports = 0, readStream = false,
 ): string {
   const entries: string[] = [];
-  if (readStream) entries.push(READ_STREAM_OPTION);
+  if (settings.enabled && readStream) entries.push(READ_STREAM_OPTION);
   if (blockStreamStart) entries.push(STREAM_START_OPTION);
   if (adReports > 0) entries.push(`${ADS_SEEN_OPTION}=${adReports}`);
   if (settings.hidePaidPromotionOverlay) entries.push('clarity.paid-overlay');

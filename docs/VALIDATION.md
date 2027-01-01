@@ -2,6 +2,20 @@
 
 Host-level automated verification is active for lock/documentation integrity, bundled rule SHA-256 verification, Cobalt sync/build tooling guards, `BridgeGuard` security invariants, `PlaybackStateMachine` session cancellation, `ConfigurationStore` schema migration, functional acceptance of `SmartSpeed`, `SmartSkip` and `ClearView` (`npm run check`), standalone Rust/NDK r28 ARM64 module linkage and exported ABI (`tooling/check-content-filter-android.sh`), and Cobalt GN/Mojo + `adblock-rust` end-to-end request/redirect/toggle/snapshot C++ GTests (`vireoflux_content_engine_unittests`). Physical Android TV playback tests and performance benchmarks have **not** been executed yet. Proposed relative targets against a reproducible hardware baseline: cold startup -20%, PSS RAM -15%, idle CPU -30%; first frame no slower; smaller APK if compatible; zero own unverified remote executable modules, zero redundant permanent polling. Targets require baseline and may be revised with documented rationale.
 
+## Silent startup speed reset in the browser
+
+On `32d5e78` all 245 sessions passed but the function inventory missed `recoverSilentReset`. The new [FluxSpeed session](../tests/browser/scenarios.mjs) resets a playing video to 1× four times in one task, dispatching `timeupdate` before Chromium delivers queued `ratechange` events. Starting at 1.5×, the first three attempts restore 1.5× and the fourth leaves 1×. A temporary bundle with the recovery call removed stayed at 1× on every attempt and failed the test. The simulation does not establish how often the TV omits that event.
+
+Run `npm run test:sessions` without a filter and require exit code 0. The full run passed 246/246 sessions and exercised 1541/1559 functions, with the existing 18 documented exclusions unchanged. The inventory covered 99 menu rows, 113 options, 20 native calls and 18 filter options. `npm run check` passed 625 tests and produced the same 387777-byte bundle.
+
+## Network rules and player events
+
+Starting from `c68ea65`, eight of the thirteen request decisions in `network_rule_boundaries` failed with the previous matcher. The cases cover a final dollar anchor with and without options, exceptions, consecutive separators, literal backslashes, grouped rules and redirect selection. They exercise synthetic rules. No additional blocks from the bundled list have been measured. Keep the [maintenance checks](FLUXSHIELD.md#dependencias-y-adaptaciones-que-hay-que-conservar) when replacing the pinned matcher.
+
+Two host regressions failed before the app changes. A card replaced its placeholder during lookup and the observer remembered the placeholder. Check that the latest host picture returns when the feature stops and that a host reset is retried only once. A video silently returned to normal speed during startup. The existing timeupdate listener now checks for a reset during the three-second startup window. The fourth reset must stand. Verify both event sequences on Android TV.
+
+Host checks passed with Rust 1.101.0 (140 tests, formatting and Clippy), Node 24.22.3 and npm 11.19.1 (`npm run check`, 625 tests). CI uses the project pins. Targeted Chromium sessions passed for ClearView (2), FluxSpeed (2), FluxSkip (20) and embedded ads (14 with the optimized x86-64 reader, hardening and 28 ABI exports checked). The browser uses a simulated client. The full browser suite, Android builds and device tests remain outside this run.
+
 ## FluxShield playback after a92d6ef
 
 The [playback rules](FLUXSHIELD.md) cover a late ad class and a shortened break. In the failing cases a 100–115 s placement still matched at 106 s after the break ended at 105 s, and an early ad class moved a live window from 10 s to 60 s. The regression tests check a following placement and an adjacent segment starting at 6.3 s after a 1.1 s start and 5.2 s duration. A live window can shrink while keeping its source. A separate ad can have the same duration as the original window.
@@ -11,6 +25,14 @@ Run `bash tooling/test-embedded-ads.sh` with the release filter and app bundle. 
 Of seeds 201–300, 99 passed and seed 290 reproduced a navigation fault. After a preroll the client could treat a phone selection in the first second as automatic navigation and replace it with the next channel entry. Clear the previous end on active content playback. The focused browser session failed before the fix and passed afterwards, as did all 12 actions of seed 290. Replay with `node tests/browser/explore.mjs --sessions 1 --seed 290 --trace`. The full 100 seeds were not repeated after that change.
 
 Checks included 579 app tests with two workers, type checking, lint and 13 embedded ad sessions with the native x86_64 filter. One test of randomized placements exceeded its five-second limit under concurrent load. The timeout was unchanged for the successful run.
+
+## Private and unknown viewer records
+
+An explicit guest keeps its own history and resume points. When the client marks a session INCOGNITO or its identity is absent, malformed or inaccessible, local history and resume records are transient. Neither case reads or writes the persistent viewer lists, and neither consumes the legacy shared list. Once a guest or account is positively identified, that viewer can receive the one-time legacy migration. The identity is rechecked on playback state changes as well as route changes, so a change during the same video stops later records from being attributed to the previous viewer.
+
+Checks on this change included 623 app tests and six account sessions. The complete browser run passed 242 of 245 sessions. Frame-rate handoff and repeat passed on their isolated retry. The embedded-break session failed on its first isolated retry and passed on the second. The coverage audit did not observe the frame-rate carry timeout in that full run. Login and account changes have not been checked on a physical TV.
+
+If the client fails to provide its identity, resume and playback history are unavailable until it does. The identifier is a local distinction, not encryption, and settings including hidden channels remain shared by the TV. Client identity format and incognito transitions still need checking with real YouTube on a TV. This does not erase records already written by older versions or control YouTube's own account history.
 
 ## Audit of sign-in and the native bridge on a7dea65 (2026-12-31)
 
@@ -93,6 +115,17 @@ Each finding was checked against the code, and each proposed change against what
 **Checks.** 611 app tests, types, lint, docs, 139 Rust tests in debug and release, Clippy, three host tests, 236 whole sessions with every function used or its reason given, 13 embedded-ad sessions with the x86-64 module, and 192 random sessions (60 fixed; seeds 330000 to 360000).
 
 **Not verified.** No Cobalt build and no TV. If the client loads its next video before it changes the route, our side takes it for the viewer's choice; whether the real one does so is not known, and `playback.clientWentOn` in the log tells.
+## FluxShield and simulator checks after 5f0a6f9
+
+A stream with an announced break retained `ads.read-stream` in the native options after FluxShield was turned off. The [menu regression](../tests/browser/scenarios.mjs) checks both the option and the actual playback position through disable and re-enable. The user can still keep independent filter preferences. See [maintenance](FLUXSHIELD.md).
+
+The audit previously counted an empty options list as a nineteenth name. It now compares the nonempty names with the declarations in both directions. Repeated values of the same setting count once. The random driver now locates a setting once, checks availability there and releases Enter after selecting a title. It also records a Repeat change before watching for a client navigation, since the video can end during that interval.
+
+The simulator caches menu paths from the rendered rows within a session. It looks up each element again after navigation and falls back to discovery if the path is stale. Reading a switch or action no longer counts as using it. The fixed sessions use at most two pages per available processor, capped at nine. The frame-rate handoff and the startup failure tests use their real timeouts. A dedicated session leaves the page before a pending frame-rate request is answered.
+
+A pending FluxSkip question used to return on menu close even when a seek had already left its segment and the next position event had yet to arrive. Recheck the session, ad state and media clock before restoring the question. The browser test checks a still-active prompt, natural expiry and a seek past the end in the same turn as closing the menu.
+
+On the 0.1.31 source with these changes, 622 app tests, type checking, lint and docs passed. The complete browser run passed 241 of 243 sessions. The recovery session used a modified timeout and failed, then passed with its original timing restored. FluxSleep failed once under load and passed on repeat. Fourteen embedded-ad sessions passed with the x86_64 native reader. Sixty random sessions passed. Cobalt and a physical TV were not tested.
 
 ## Every function in the simulator (2026-12-31)
 
@@ -104,7 +137,7 @@ Owner request: the simulator must cover all our technology and stay in step with
 |---|---|---|
 | Menu rows and their options | The menu itself, as it is drawn | 99 rows, 113 options |
 | Native calls | The type of the bridge in `tv-document.ts` | 20 of 20 |
-| Options sent to the filter | `response-options.ts` | 19 of 19 |
+| Options sent to the filter | `response-options.ts` | 18 of 18 |
 | Functions of the app | V8 coverage of the real bundle, named by its source map | 1498 of 1517 |
 
 The 19 functions left are in `tests/browser/without-session.mjs`, each with its reason and the test that runs it. A line there that is no longer true also fails. Nothing is listed by hand elsewhere, so a function, row or call added later is noticed by itself.

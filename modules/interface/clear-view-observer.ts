@@ -10,9 +10,9 @@ interface StoredCardState {
   readonly titleEl: HTMLElement;
   originalTitle: string;
   readonly imgEl: HTMLImageElement | null;
-  readonly originalSrc: string;
+  originalSrc: string;
   readonly bgThumbEl: HTMLElement | null;
-  readonly originalBgImage: string;
+  originalBgImage: string;
   appliedTitle?: string;
   titleRestored?: boolean;
   appliedThumb?: string;
@@ -311,7 +311,7 @@ export class ClearViewDomObserver {
     }
     // A tile can keep its video id while the host replaces its children during lookup.
     const thumb = stored.imgEl ?? stored.bgThumbEl;
-    if (!el.contains(stored.titleEl) || (thumb && !el.contains(thumb))) {
+    if (!el.contains(stored.titleEl) || (!thumb || !el.contains(thumb))) {
       if (!this.extractMetadata(el)) return;
       stored = this.originals.get(el);
       if (!stored) return;
@@ -332,6 +332,11 @@ export class ClearViewDomObserver {
     const current = stored.imgEl?.src ?? (stored.bgThumbEl
       ? extractCssUrl(readBackgroundImageProperty(stored.bgThumbEl)) : '');
     if (current === url || (!resolved.isThumbnailReplaced && current !== stored.appliedThumb)) return;
+    // The host may finish loading the real image on the same node during lookup.
+    if (resolved.isThumbnailReplaced && current !== stored.appliedThumb) {
+      stored.originalSrc = current;
+      if (stored.bgThumbEl) stored.originalBgImage = readBackgroundImageProperty(stored.bgThumbEl);
+    }
     stored.thumbRestored = false;
     if (stored.imgEl) {
       stored.imgEl.src = url;

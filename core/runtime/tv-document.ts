@@ -24,7 +24,7 @@ import { StreamStartGuard } from '../../modules/content/stream-start-guard.js';
 import { effectiveVideoCodec, VireoPlayRuntime } from './vireoplay-runtime.js';
 import { alternateAudioRole, currentAudioTrackId, findPlayerApi, findPlayerWith } from './player-api.js';
 import { SharpThumbnails } from '../../modules/interface/sharp-thumbnails.js';
-import { GUEST } from '../configuration/viewer-records.js';
+import { UNKNOWN_VIEWER } from '../configuration/viewer-records.js';
 import { clientAutoplays, clientViewer } from './client-autoplay.js';
 import { holdAccountQuestion, isHomeRoute, START_PAGE_BROWSE_IDS } from './startup-choices.js';
 import { speedCeiling } from './speed-quality.js';
@@ -672,7 +672,7 @@ function startTvRuntime(
     document: doc,
     storage: settingsStorage,
     getViewer: () => {
-      try { return clientViewer(view.localStorage); } catch { return GUEST; }
+      try { return clientViewer(view.localStorage); } catch { return UNKNOWN_VIEWER; }
     },
     ...(startup.appVersion !== undefined ? { appVersion: startup.appVersion } : {}),
     ...(startup.abi !== undefined ? { abi: startup.abi } : {}),
@@ -768,6 +768,12 @@ function startTvRuntime(
       runtime.ui.showSkipPrompt(runtime.ui.text('skip.prompt', { category }), () => {
         // Through SmartSkip, so the skip can be undone like an automatic one.
         runtime.smartSkip.acceptManualSkip(prompt);
+      }, undefined, () => {
+        // A seek can leave the segment before the next timeupdate reaches FluxSkip.
+        const video = runtime.player.getActiveVideo();
+        return video !== null && !video.ended && !video.error && !runtime.stitchedAds.deferContentActions() &&
+          runtime.playback.getSnapshot().sessionId === prompt.sessionId &&
+          video.currentTime >= prompt.segment.startSec && video.currentTime < prompt.segment.endSec;
       });
     },
     ...(nativeBridge

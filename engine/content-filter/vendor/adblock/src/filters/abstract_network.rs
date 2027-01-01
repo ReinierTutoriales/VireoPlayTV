@@ -143,7 +143,13 @@ impl AbstractNetworkFilter<'_> {
             exception = true;
         }
 
-        let maybe_options_index: Option<usize> = find_char_reverse(b'$', line.as_bytes());
+        // A complete /...$/ expression has no options after the closing slash.
+        let pattern = &line[filter_index_start..];
+        let maybe_options_index = if pattern.starts_with('/') && pattern.ends_with("$/") {
+            None
+        } else {
+            find_char_reverse(b'$', line.as_bytes())
+        };
 
         let mut options = None;
         if let Some(options_index) = maybe_options_index {

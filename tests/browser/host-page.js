@@ -17,6 +17,8 @@
   }
   if (scenario.withoutDigest) SubtleCrypto.prototype.digest = () => Promise.reject(new Error('none'));
   if (scenario.environment) window.environment = scenario.environment;
+  // Discover each path from the live menu. Keep selectors only, since the rows are rebuilt.
+  const menuPaths = new Map();
   const log = { opened: [], seeks: [], loads: [], hostEnds: 0, resumed: [], ranges: [], answersRead: 0, commands: [], used: new Set() };
   let current = 'requested00';
   let video;
@@ -453,15 +455,29 @@
         document.querySelector(step)?.click();
         await wait(30);
       };
+      const locate = (tab, page) => {
+        for (const item of document.querySelectorAll('.vireoplay-setting-row')) {
+          menuPaths.set(item.dataset.id, { tab, page });
+        }
+        if (!row()) return null;
+        if (page) log.used.add(page);
+        return row();
+      };
+      const known = menuPaths.get(id);
+      if (known) {
+        await enter(`[role=tab][data-page="${known.tab}"]`);
+        if (known.page) await enter(`[data-id="${known.page}"]`);
+        const found = locate(known.tab, known.page);
+        if (found) return found;
+      }
       for (const tab of [...document.querySelectorAll('[role=tab]')].map((element) => element.dataset.page)) {
         await enter(`[role=tab][data-page="${tab}"]`);
-        if (row()) return row();
+        const main = locate(tab);
+        if (main) return main;
         for (const page of [...document.querySelectorAll('[data-kind=page]')].map((element) => element.dataset.id)) {
           await enter(`[data-id="${page}"]`);
-          if (row()) {
-            log.used.add(page);
-            return row();
-          }
+          const found = locate(tab, page);
+          if (found) return found;
           await this.tap('Escape');
           await wait(15);
         }
@@ -506,8 +522,9 @@
       const row = await this.find(id);
       // The information of a page arrives after the page.
       await wait(60);
-      log.used.add(id);
-      const shown = (row?.isConnected ? row : document.querySelector(`[data-id="${id}"]`));
+      const shown = row?.isConnected ? row : document.querySelector(`[data-id="${id}"]`);
+      if (!shown) throw new Error(`no row ${id}`);
+      if (shown.dataset.kind === 'info') log.used.add(id);
       const text = shown?.querySelector('.vf-row-state, .vf-value, .vf-row-desc')?.textContent ?? '';
       this.closeMenu();
       await wait(30);
@@ -520,10 +537,14 @@
      * Uses a row of the menu as the viewer does: presses a switch or an action, or takes an option
      * by its place, told by its text or its value. An action that asks is confirmed.
      */
-    async use(id, option, { keep = false } = {}) {
+    async use(id, option, { keep = false, skipDisabled = false } = {}) {
       const row = await this.find(id);
       if (!row) throw new Error(`no row ${id}`);
-      if (row.getAttribute('aria-disabled') === 'true') throw new Error(`${id} is off`);
+      if (row.getAttribute('aria-disabled') === 'true') {
+        if (!skipDisabled) throw new Error(`${id} is off`);
+        if (!keep) this.closeMenu();
+        return;
+      }
       const segments = [...row.querySelectorAll('.vf-segment')];
       const wanted = (element) => element.dataset.value === option || element.textContent.trim() === option;
       if (segments.length && segments.some(wanted)) {
@@ -650,7 +671,7 @@
       const card = [...document.querySelectorAll('ytlr-tile-renderer')]
         .find((element) => element.__instance.props.data.onSelectCommand.watchEndpoint.videoId === id);
       card.focus();
-      this.key('Enter');
+      void this.tap('Enter');
       open(id, 'viewer', scenario.cards?.[id]);
     },
     /** The videos opened after the first one. */

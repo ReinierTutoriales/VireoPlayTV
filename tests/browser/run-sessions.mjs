@@ -9,6 +9,7 @@
 // The browser is CHROME_BIN, or the Chrome or Chromium installed here. Nothing reaches the network.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { Audit } from './audit.mjs';
@@ -19,7 +20,8 @@ import { system } from './system-scenarios.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const BUNDLE = path.join(ROOT, 'dist/modules/vireoplay-modules.js');
-const PARALLEL = 9;
+// Under heavy contention even a healthy first frame can miss a simulated timeout.
+const PARALLEL = Math.min(9, 2 * availableParallelism());
 
 const { values } = parseArgs({ options: {
   bundle: { type: 'string', default: BUNDLE },

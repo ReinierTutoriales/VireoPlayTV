@@ -1380,7 +1380,12 @@ export class FluxUIModule implements FeatureModule {
   private keyController: AbortController | null = null;
   private keyRepeat: KeyRepeatTracker | null = null;
   /** The prompt on screen, or the one that waits for the menu to close. */
-  private skipPrompt: readonly [label: string, onSelect: () => void, durationMs: number] | null = null;
+  private skipPrompt: {
+    label: string;
+    onSelect: () => void;
+    durationMs: number;
+    canRestore: (() => boolean) | undefined;
+  } | null = null;
   private skipPromptPreviousFocus: HTMLElement | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private actionToastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1766,7 +1771,12 @@ export class FluxUIModule implements FeatureModule {
     if (previousFocus?.isConnected && typeof previousFocus.focus === 'function') {
       previousFocus.focus({ preventScroll: true });
     }
-    if (this.skipPrompt) this.showSkipPrompt(...this.skipPrompt);
+    const prompt = this.skipPrompt;
+    if (prompt) {
+      this.skipPrompt = null;
+      const { label, onSelect, durationMs, canRestore } = prompt;
+      if (!canRestore || canRestore()) this.showSkipPrompt(label, onSelect, durationMs, canRestore);
+    }
     for (const listener of [...this.closeListeners]) listener();
   }
 
@@ -2880,12 +2890,12 @@ export class FluxUIModule implements FeatureModule {
     return resized;
   }
 
-  public showSkipPrompt(label: string, onSelect: () => void, durationMs = 6000): void {
+  public showSkipPrompt(label: string, onSelect: () => void, durationMs = 6000, canRestore?: () => boolean): void {
     if (!this.enabled || !this.doc?.body || this.isInputBlocked?.()) {
       return;
     }
     this.clearSkipPrompt();
-    this.skipPrompt = [label, onSelect, durationMs];
+    this.skipPrompt = { label, onSelect, durationMs, canRestore };
     if (this.isOpenState) return;
     this.ensureStyles(this.doc);
     this.ensureFont(this.doc);

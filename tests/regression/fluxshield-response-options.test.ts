@@ -112,6 +112,13 @@ describe('FluxShield response options', () => {
     expect([...ruleOptions].sort()).toEqual([...RESPONSE_OPTION_NAMES].sort());
   });
 
+  it('withdraws the stream reader on disable and keeps independent preferences', async () => {
+    const filter = { ...(await new ConfigurationStore().load()).contentFilter, hideShorts: true };
+    const options = (enabled: boolean) => encodeResponseOptions({ ...filter, enabled }, false, 0, true);
+    expect(options(true)).toBe('ads.read-stream,feed.shorts');
+    expect(options(false)).toBe('feed.shorts');
+  });
+
   it('refuses the combined video start only when the session asks for it', async () => {
     const filter = (await new ConfigurationStore().load()).contentFilter;
     expect(encodeResponseOptions(filter)).toBe('');

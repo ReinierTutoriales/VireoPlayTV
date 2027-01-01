@@ -290,6 +290,10 @@ impl<'a, 'f> NetworkRulesBuilder<'a, 'f> {
                 NetworkFilterListId::Redirects,
                 builder,
             );
+            // A redirect-rule only selects or cancels a redirect for an existing block.
+            if !filter.also_block_redirect() {
+                return;
+            }
         }
         type FilterId = NetworkFilterListId;
 
@@ -303,10 +307,8 @@ impl<'a, 'f> NetworkRulesBuilder<'a, 'f> {
             FilterId::Exceptions
         } else if filter.is_important() {
             FilterId::Importants
-        } else if (filter.is_redirect() && filter.also_block_redirect()) || !filter.is_redirect() {
-            FilterId::Filters
         } else {
-            return;
+            FilterId::Filters
         };
 
         self.add_filter_internal(filter, debug_data, list_id, builder);
