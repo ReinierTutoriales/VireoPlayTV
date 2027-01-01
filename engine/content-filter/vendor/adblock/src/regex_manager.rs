@@ -217,10 +217,28 @@ where
         let pattern = format!("(?:{})", escaped_patterns.join("|"));
         match BytesRegexBuilder::new(&pattern).unicode(false).build() {
             Ok(compiled) => CompiledRegex::Compiled(compiled),
-            Err(e) => {
-                // println!("Regex parsing failed ({:?})", e);
-                CompiledRegex::RegexParsingError(e)
+            Err(e) if is_complete_regex => {
+                // Preserve valid rules if one expression in an optimized group is invalid.
+                let valid: Vec<_> = escaped_patterns
+                    .iter()
+                    .filter(|pattern| {
+                        BytesRegexBuilder::new(pattern)
+                            .unicode(false)
+                            .build()
+                            .is_ok()
+                    })
+                    .map(String::as_str)
+                    .collect();
+                if valid.is_empty() {
+                    return CompiledRegex::RegexParsingError(e);
+                }
+                let combined = format!("(?:{})", valid.join("|"));
+                match BytesRegexBuilder::new(&combined).unicode(false).build() {
+                    Ok(compiled) => CompiledRegex::Compiled(compiled),
+                    Err(error) => CompiledRegex::RegexParsingError(error),
+                }
             }
+            Err(e) => CompiledRegex::RegexParsingError(e),
         }
     }
 }
