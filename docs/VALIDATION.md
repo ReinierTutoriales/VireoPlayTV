@@ -12,6 +12,14 @@ Of seeds 201–300, 99 passed and seed 290 reproduced a navigation fault. After 
 
 Checks included 579 app tests with two workers, type checking, lint and 13 embedded ad sessions with the native x86_64 filter. One test of randomized placements exceeded its five-second limit under concurrent load. The timeout was unchanged for the successful run.
 
+## Private and unknown viewer records
+
+An explicit guest keeps its own history and resume points. When the client marks a session INCOGNITO or its identity is absent, malformed or inaccessible, local history and resume records are transient. Neither case reads or writes the persistent viewer lists, and neither consumes the legacy shared list. Once a guest or account is positively identified, that viewer can receive the one-time legacy migration. The identity is rechecked on playback state changes as well as route changes, so a change during the same video stops later records from being attributed to the previous viewer.
+
+Checks on this change included 623 app tests and six account sessions. The complete browser run passed 242 of 245 sessions. Frame-rate handoff and repeat passed on their isolated retry. The embedded-break session failed on its first isolated retry and passed on the second. The coverage audit did not observe the frame-rate carry timeout in that full run. Login and account changes have not been checked on a physical TV.
+
+If the client fails to provide its identity, resume and playback history are unavailable until it does. The identifier is a local distinction, not encryption, and settings including hidden channels remain shared by the TV. Client identity format and incognito transitions still need checking with real YouTube on a TV. This does not erase records already written by older versions or control YouTube's own account history.
+
 ## Audit of sign-in and the native bridge on a7dea65 (2026-12-31)
 
 Six points, checked against the pinned Cobalt source and the code of the app.

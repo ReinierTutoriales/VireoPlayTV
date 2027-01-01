@@ -51,6 +51,47 @@ export const system = [
     expect: { earlier: 200, other: [0, 0], guest: [0, 0], back: [200, 100], named: false, shared: '' },
   },
   {
+    name: 'accounts: incognito and uncertain identity leave guest and legacy records untouched',
+    native, settings: { ui: { resumePosition: true } }, page: { lengths: { requested00: 600, second00000: 600, third000000: 600 } },
+    storage: { 'vireoplay.resume.v1': () => JSON.stringify([['requested00', 200, Date.now()]]), 'yt.leanback.default::last-identity-used': null },
+    run: dataOf(READY, `
+      const key = 'yt.leanback.default::last-identity-used';
+      const at = async (id) => { host.open(id); await host.playing(id); await host.wait(500); };
+      const shared = localStorage.getItem('vireoplay.resume.v1');
+      const before = localStorage.getItem('vireoplay.resume.v2');
+      await at('second00000');
+      const unknown = [localStorage.getItem('vireoplay.resume.v1'), localStorage.getItem('vireoplay.resume.v2')];
+      localStorage.setItem(key, JSON.stringify({ data: { identityType: 'INCOGNITO' } }));
+      await at('third000000');
+      host.video().currentTime = 150;
+      await host.wait(300);
+      await at('requested00');
+      const privateRecords = [localStorage.getItem('vireoplay.resume.v1'), localStorage.getItem('vireoplay.resume.v2')];
+      host.account(null);
+      await at('second00000');
+      await at('requested00');
+      await host.wait(700);
+      return { legacyKept: unknown[0] === shared && privateRecords[0] === shared, noWrites: before === null && unknown[1] === null && privateRecords[1] === null, guest: Math.round(host.video().currentTime / 100) * 100 };`),
+    expect: { legacyKept: true, noWrites: true, guest: 200 },
+  },
+  {
+    name: 'accounts: changing to incognito while the same video plays stops persistent history',
+    native, settings: { ui: { resumePosition: true } }, page: { lengths: { requested00: 600 } },
+    storage: { 'yt.leanback.default::last-identity-used': JSON.stringify({ data: { identityType: 'GUEST' } }) },
+    run: dataOf(READY, `
+      host.video().currentTime = 100;
+      await host.wait(800);
+      localStorage.setItem('yt.leanback.default::last-identity-used', JSON.stringify({ data: { identityType: 'INCOGNITO' } }));
+      await host.wait(700);
+      const saved = localStorage.getItem('vireoplay.resume.v2');
+      host.video().currentTime = 300;
+      await host.wait(1500);
+      host.video().pause();
+      await host.wait(400);
+      return { unchanged: localStorage.getItem('vireoplay.resume.v2') === saved, guestSaved: Boolean(saved?.includes('guest')) };`),
+    expect: { unchanged: true, guestSaved: true },
+  },
+  {
     name: 'accounts: the queue of one does not play for the next, and signing out counts as a change',
     native,
     run: dataOf(READY, `

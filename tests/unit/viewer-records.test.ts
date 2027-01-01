@@ -9,6 +9,19 @@ const setup = (stored: Record<string, string> = {}) => {
 };
 
 describe('ViewerRecords', () => {
+  it('never reads, writes or migrates persisted records for private and unknown viewers', async () => {
+    const storage = new InMemoryStorageAdapter();
+    await storage.writeAtomic('v1', '[1,2]');
+    const records = new ViewerRecords(storage, 'v2', 'v1', 100);
+    for (const viewer of ['incognito', 'unknown']) {
+      expect(await records.read(viewer)).toEqual([]);
+      await records.write(viewer, [8]);
+      expect(await storage.read('v1')).toBe('[1,2]');
+      expect(await storage.read('v2')).toBeNull();
+    }
+    expect(await records.read('guest')).toEqual([1, 2]);
+  });
+
   it('keeps one list per viewer across starts of the app', async () => {
     const { open } = setup();
     const records = open();

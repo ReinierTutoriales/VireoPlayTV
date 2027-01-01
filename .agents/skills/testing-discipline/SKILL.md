@@ -47,3 +47,5 @@ For track selection, replay missing formats followed by complete metadata in the
 For manual skip prompts test a rewind before and after the media event, and a timer ahead of the last snapshot. Interleave manual and automatic marks in overlap fixtures and preserve real gaps.
 
 For remote selections followed by menu actions, send both key-down and key-up unless testing a held key. For FluxShield verify the native stream option and the actual playback position through disable and re-enable. A disabled jump alone does not show that the reader option was withdrawn.
+
+When testing viewer identity, start with missing, malformed, guest, signed-in and incognito records. Change identity during the same video as well as across routes. Check that transient viewers neither read nor write persistent records and never consume the legacy migration.

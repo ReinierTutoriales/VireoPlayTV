@@ -1,4 +1,4 @@
-import { GUEST } from '../configuration/viewer-records.js';
+import { GUEST, INCOGNITO, UNKNOWN_VIEWER } from '../configuration/viewer-records.js';
 import { isRecord } from '../validation/media-input.js';
 
 const PREFIX = 'yt.leanback.default::';
@@ -28,11 +28,16 @@ function clientAccount(area: Pick<Storage, 'getItem'>): string | undefined {
 
 /**
  * A short local name for whoever uses the client now, for the records kept on this TV. It is made
- * from the account ID and does not contain it. Without a known account it is the guest's.
+ * from the account ID and does not contain it. Private and unknown identities have no persistent records.
  */
 export function clientViewer(area: Pick<Storage, 'getItem'>): string {
+  const identity = storedData(area, IDENTITY);
+  if (!isRecord(identity)) return UNKNOWN_VIEWER;
+  const type = identity['identityType'];
+  if (type === 'INCOGNITO') return INCOGNITO;
+  if (type === 'GUEST' || type === 'SIGNED_OUT') return GUEST;
   const account = clientAccount(area);
-  if (account === undefined) return GUEST;
+  if (account === undefined) return UNKNOWN_VIEWER;
   // FNV-1a on two seeds: only there to tell a few accounts apart.
   return [0x811c9dc5, 0x1b873593].map((seed) => {
     let hash = seed;

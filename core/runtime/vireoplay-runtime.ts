@@ -1259,7 +1259,8 @@ export class VireoPlayRuntime {
     }
 
     this.hudSub = this.playback.on('stateChanged', ({ previous, current }) => {
-      if (previous.sessionId !== current.sessionId) this.syncViewer();
+      // The client can change identity without opening another video.
+      this.syncViewer();
       if (!this.isAdShowing()) this.discovery.observe(previous, current);
       this.resume.observe(previous, current);
       if (current.videoId && current.videoId !== this.repeatOver) {
